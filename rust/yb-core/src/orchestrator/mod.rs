@@ -259,7 +259,11 @@ pub fn store_blob_with_checked(
     // (spec 0031): the new copy, trailer included, goes into objects that
     // are free now, so a YubiKey pulled out mid-write leaves the old copy
     // intact.
-    let needed = chunks_needed(data_len + trailer_len, name_len, store.object_size);
+    let needed = chunks_needed(
+        data_len + trailer_len,
+        name_len,
+        store.layout.max_object_size,
+    );
     if store.free_count() < needed {
         return Ok(false);
     }
@@ -308,10 +312,10 @@ pub fn store_blob_with_checked(
         .unwrap_or_default();
 
     // Calculate how many chunks we need.
-    let head_cap = Object::head_payload_capacity(store.object_size, name_len);
-    let cont_cap = Object::continuation_payload_capacity(store.object_size);
+    let head_cap = Object::head_payload_capacity(store.layout.max_object_size, name_len);
+    let cont_cap = Object::continuation_payload_capacity(store.layout.max_object_size);
 
-    let chunks_needed = chunks_needed(data.len(), name_len, store.object_size);
+    let chunks_needed = chunks_needed(data.len(), name_len, store.layout.max_object_size);
 
     // Allocate chunks and fill them.
     let mut chunk_indices: Vec<u8> = Vec::with_capacity(chunks_needed);
@@ -461,9 +465,8 @@ pub fn fetch_unencrypted(
         bail!("post-quantum stores are not supported on Windows");
     }
     let verifying_key = piv
-        .read_certificate(reader, store.store_key_slot)
+        .read_public_key(reader, store.store_key_slot)
         .ok()
-        .and_then(|der| crate::parse_ec_public_key_from_cert_der(&der).ok())
         .map(|pk| p256::ecdsa::VerifyingKey::from(&pk));
     let verdict = check_blob_signature(head, store, verifying_key.as_ref());
     if verdict == SigVerdict::Corrupted {

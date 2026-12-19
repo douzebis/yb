@@ -5,9 +5,7 @@
 //! Auxiliary helpers: TLV parsing, default-credential checks, PIN-protected
 //! management-key retrieval.
 
-use crate::piv::mgmt::{
-    parse_retries_remaining, GET_METADATA_MGMT, GET_METADATA_PIN, GET_METADATA_PUK,
-};
+use crate::piv::mgmt::{parse_retries_remaining, GET_METADATA_PUK};
 use crate::piv::{MgmtAlgo, PivBackend};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
@@ -21,11 +19,25 @@ pub const OBJ_PRINTED: u32 = 0x5F_C109;
 pub const DEFAULT_PIN: &str = "123456";
 pub const DEFAULT_PUK: &str = "12345678";
 /// Factory-default management key: 3DES before firmware 5.7, AES-192 from
-/// firmware 5.7 on (same bytes).
+/// firmware 5.7 on (same bytes).  A YubiKey's: see
+/// [`default_management_key`] for the device's own.
 pub const DEFAULT_MANAGEMENT_KEY: &str = "010203040506070801020304050607080102030405060708";
 
-// TLV tag that carries the is_default flag (value 0x01 = is default).
-const TAG_IS_DEFAULT: u8 = 0x05;
+/// The factory management key of the device on `reader` (spec 0054 S1).
+pub fn default_management_key(reader: &str, piv: &dyn PivBackend) -> &'static str {
+    piv.family(reader).profile().default_management_key
+}
+
+/// Whether `key` is a factory management key, of any family.
+pub fn is_factory_management_key(key: &str) -> bool {
+    use crate::piv::DeviceFamily;
+    [DeviceFamily::YubiKey, DeviceFamily::ETokenFusion]
+        .iter()
+        .any(|f| {
+            key.trim()
+                .eq_ignore_ascii_case(f.profile().default_management_key)
+        })
+}
 
 // ---------------------------------------------------------------------------
 // TLV parser
@@ -194,28 +206,20 @@ impl DefaultCredentials {
 /// METADATA (firmware 5.3+).  Enforces nothing: the policy is applied per
 /// command (spec 0024).  On firmware without GET METADATA nothing can be
 /// detected, and every credential is reported as not default.
+///
+/// Only a credential the device reports as default counts: one whose
+/// status is unknown (an eToken, spec 0054 S8) is not default.
 pub fn detect_default_credentials(reader: &str, piv: &dyn PivBackend) -> DefaultCredentials {
-    let is_default = |apdu: &[u8]| -> Option<bool> {
-        let resp = piv.send_apdu(reader, apdu).ok()?;
-        Some(
-            parse_tlv_flat(&resp)
-                .get(&TAG_IS_DEFAULT)
-                .map(Vec::as_slice)
-                == Some(&[0x01]),
-        )
-    };
-    match (
-        is_default(&GET_METADATA_PIN),
-        is_default(&GET_METADATA_PUK),
-        is_default(&GET_METADATA_MGMT),
-    ) {
-        (Some(pin), Some(puk), Some(management_key)) => DefaultCredentials {
-            pin,
-            puk,
-            management_key,
-        },
-        // Firmware < 5.3 or APDU not supported — skip silently.
-        _ => DefaultCredentials::default(),
+    DefaultCredentials::from(&piv.credential_status(reader))
+}
+
+impl From<&crate::piv::CredentialStatus> for DefaultCredentials {
+    fn from(status: &crate::piv::CredentialStatus) -> Self {
+        Self {
+            pin: status.pin.known_default(),
+            puk: status.puk.known_default(),
+            management_key: status.mgmt.known_default(),
+        }
     }
 }
 
@@ -449,7 +453,27 @@ pub fn enable_pin_protected_management_key(
 
     // The whole switch under the card lock (spec 0048).
     let _lock = piv.exclusive(reader)?;
-    let admin_payload = admin_data_with_stored_key(reader, piv, sw.clearing_legacy_flag)?;
+    // PRINTED holding something else (spec 0054 S6): never overwritten
+    // without asking.
+    if piv.protection_state(reader).foreign_printed {
+        return Err(crate::errors::YbError::new(
+            "PRINTED holds data that isn't a management key: yb won't overwrite it",
+        )
+        .why("another tool (e.g. a card-management system) wrote the token's PRINTED object")
+        .fix("clear PRINTED with the tool that wrote it, or keep the management key elsewhere")
+        .into());
+    }
+    // A family without ADMIN DATA (an eToken) keeps only PRINTED (S6).
+    let has_admin_data = piv.family(reader).profile().has_admin_data;
+    let admin_payload = if has_admin_data {
+        Some(admin_data_with_stored_key(
+            reader,
+            piv,
+            sw.clearing_legacy_flag,
+        )?)
+    } else {
+        None
+    };
 
     // B1a — save the new key, keeping the old one until the switch is done.
     let both = encode_printed(sw.new_key, Some(sw.old_key))?;
@@ -483,11 +507,13 @@ pub fn enable_pin_protected_management_key(
     }
 
     // B1c — record the stored key in ADMIN DATA.
-    piv.write_object(reader, OBJ_ADMIN_DATA, &admin_payload, sw.new_key)
-        .context(
-            "the management key was changed and saved in PRINTED, but ADMIN DATA could \
-             not be updated",
-        )?;
+    if let Some(admin_payload) = admin_payload {
+        piv.write_object(reader, OBJ_ADMIN_DATA, &admin_payload, sw.new_key)
+            .context(
+                "the management key was changed and saved in PRINTED, but ADMIN DATA could \
+                 not be updated",
+            )?;
+    }
 
     // B1d — drop the old key from PRINTED.  On failure, the next write
     // drops it.

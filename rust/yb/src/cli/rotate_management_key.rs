@@ -34,12 +34,13 @@ pub fn run(ctx: &Context, _args: &RotateManagementKeyArgs) -> Result<()> {
         }
     }
     let (old_key, old_key_in_printed, was_stored) =
-        preflight(ctx).context("nothing was changed on the YubiKey")?;
+        preflight(ctx).with_context(|| format!("nothing was changed on the {}", ctx.family()))?;
 
     // The switch: spec 0022 B1, keeping the card's algorithm (spec 0021 §3).
     let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
     let algo = piv.management_key_algorithm(reader)?;
     let new_key = generate_random_management_key(algo);
+    crate::cli::util::warn_close_sac(ctx);
     enable_pin_protected_management_key(
         reader,
         piv,
@@ -57,11 +58,11 @@ pub fn run(ctx: &Context, _args: &RotateManagementKeyArgs) -> Result<()> {
             eprintln!("Management key rotated ({algo}).");
         } else {
             eprintln!(
-                "Management key replaced, and now kept on the YubiKey, unlocked by your \
-                 PIN ({algo})."
+                "Management key replaced, and now kept on the {}, unlocked by your PIN ({algo}).",
+                ctx.family()
             );
         }
-        eprintln!("{}", read_back_hint());
+        eprintln!("{}", read_back_hint(ctx.family()));
     }
     Ok(())
 }

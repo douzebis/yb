@@ -18,6 +18,7 @@
 //! The PIN is never sent to several devices in turn.
 
 use super::{Device, DeviceInfo, YUBICO_VENDOR_ID};
+use crate::piv::{DeviceFamily, DeviceInfo as PivDevice};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,113 @@ pub fn touch_select(devices: &[Device], timeout: Duration) -> Result<usize> {
     result
 }
 
+/// Open the FIDO2 device of the selected PIV device, following the rules
+/// above (spec 0054 S13.6: the family decides how).  `piv_same_family` is
+/// the number of devices of that family on the PIV side;
+/// `on_touch_select` is called before asking for a selection touch.
+pub fn open_paired(
+    device: &PivDevice,
+    piv_same_family: usize,
+    on_touch_select: &dyn Fn(),
+) -> Result<Device> {
+    match device.family {
+        DeviceFamily::YubiKey => {
+            open_yubikey(yubikey_serial(device)?, piv_same_family, on_touch_select)
+        }
+        DeviceFamily::ETokenFusion => open_etoken(device, piv_same_family),
+    }
+}
+
+/// [`open_paired`] when the device is identified without a touch; `None`
+/// when a touch would be needed to choose.  For reports that must not ask
+/// anything (`yb fsck`, spec 0045).
+pub fn open_paired_without_touch(
+    device: &PivDevice,
+    piv_same_family: usize,
+) -> Result<Option<Device>> {
+    match device.family {
+        DeviceFamily::YubiKey => open_without_touch(yubikey_serial(device)?, piv_same_family),
+        // An eToken is never chosen by touch: same answer either way.
+        DeviceFamily::ETokenFusion => open_etoken(device, piv_same_family).map(Some),
+    }
+}
+
+/// The FIDO2 side of an eToken (spec 0054 S3): the device whose USB serial
+/// is the PIV reader's; else, where the serial can't be read, the only
+/// Thales FIDO2 device when there is only one eToken reader; else refuse,
+/// asking to unplug the other eTokens.  Never by touch.
+fn open_etoken(device: &PivDevice, piv_etokens: usize) -> Result<Device> {
+    #[cfg(all(unix, feature = "test-fixture"))]
+    if let Some(path) = super::socket::socket_path() {
+        // The tests' emulator stands for the only FIDO2 device.
+        return Device::open_with_io_path(&path, &super::socket::SOCKET_IO);
+    }
+    let vendors = device.family.profile().fido2_vendor_ids;
+    let candidates: Vec<DeviceInfo> = super::list_devices()?
+        .into_iter()
+        .filter(|d| vendors.contains(&d.vendor_id))
+        .collect();
+    let serials: Vec<Option<String>> = candidates.iter().map(usb_serial).collect();
+    match decide_by_usb_serial(device.usb_serial.as_deref(), &serials, piv_etokens) {
+        Some(i) => Device::open(&candidates[i].path),
+        None if candidates.is_empty() => Err(super::Fido2Error::NoDevice.into()),
+        None => Err(
+            crate::errors::YbError::new("can't tell which FIDO2 device is this eToken's")
+                .fix("unplug the other eTokens and try again")
+                .into(),
+        ),
+    }
+}
+
+/// Which candidate is the eToken with USB serial `target`: the one with
+/// that serial; else, when no candidate's serial is known, the only one,
+/// with one eToken on the PIV side.
+pub fn decide_by_usb_serial(
+    target: Option<&str>,
+    serials: &[Option<String>],
+    piv_etokens: usize,
+) -> Option<usize> {
+    if let Some(target) = target {
+        if let Some(i) = serials.iter().position(|s| s.as_deref() == Some(target)) {
+            return Some(i);
+        }
+    }
+    match serials {
+        [None] if piv_etokens == 1 => Some(0),
+        _ => None,
+    }
+}
+
+/// A FIDO2 device's USB serial, where the platform tells it: on Linux,
+/// the `serial` of the hidraw device's USB parent in sysfs (the same USB
+/// device as the PIV reader, spec 0054 S3).
+pub fn usb_serial(info: &DeviceInfo) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let name = std::path::Path::new(&info.path).file_name()?;
+        let device = std::path::Path::new("/sys/class/hidraw")
+            .join(name)
+            .join("device")
+            .canonicalize()
+            .ok()?;
+        for dir in device.ancestors() {
+            if dir.join("idVendor").is_file() {
+                let serial = std::fs::read_to_string(dir.join("serial")).ok()?;
+                let serial = serial.trim();
+                return (!serial.is_empty()).then(|| serial.to_owned());
+            }
+        }
+    }
+    let _ = info;
+    None
+}
+
+fn yubikey_serial(device: &PivDevice) -> Result<u32> {
+    device
+        .yubikey_serial()
+        .ok_or_else(|| super::Fido2Error::NoDevice.into())
+}
+
 /// Open the FIDO2 device of the YubiKey with `serial`, following the rules
 /// above.  `piv_yubikeys` is the number of YubiKeys on the PIV side;
 /// `on_touch_select` is called before asking for a selection touch.
@@ -150,7 +258,7 @@ pub fn open_yubikey(
 /// identify it without a touch (by serial, or the only YubiKey on each
 /// side); `None` when a touch would be needed to choose.  For reports that
 /// must not ask anything (`yb fsck`, spec 0045).
-pub fn open_without_touch(serial: u32, piv_yubikeys: usize) -> Result<Option<Device>> {
+fn open_without_touch(serial: u32, piv_yubikeys: usize) -> Result<Option<Device>> {
     #[cfg(all(unix, feature = "test-fixture"))]
     if let Some(path) = super::socket::socket_path() {
         return open_emulator(serial, &path).map(Some);
@@ -200,6 +308,17 @@ mod tests {
         assert_eq!(decide(7, &[Unknown], 1), Pairing::Device(0));
         // Two PIV readers, one FIDO2 device: not necessarily the same key.
         assert_eq!(decide(7, &[Unknown], 2), Pairing::Touch(vec![0]));
+    }
+
+    #[test]
+    fn etoken_by_usb_serial() {
+        let serials = [Some("A 1".to_owned()), Some("B 2".to_owned())];
+        assert_eq!(decide_by_usb_serial(Some("B 2"), &serials, 2), Some(1));
+        assert_eq!(decide_by_usb_serial(Some("C 3"), &serials, 2), None);
+        // Serial unknown: only the single device with a single eToken.
+        assert_eq!(decide_by_usb_serial(Some("A 1"), &[None], 1), Some(0));
+        assert_eq!(decide_by_usb_serial(Some("A 1"), &[None], 2), None);
+        assert_eq!(decide_by_usb_serial(None, &[None, None], 1), None);
     }
 
     #[test]

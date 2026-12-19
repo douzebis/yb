@@ -30,10 +30,9 @@ use yb_core::orchestrator::{check_blob_signature, fetch_unencrypted, NoPinFetchE
 use yb_core::report::StorePresence;
 use yb_core::store::Store;
 use yb_core::{
-    context::OutputOptions, fetch_blob, list_blobs, parse_ec_public_key_from_cert_der,
-    remove_blobs_checked, store_blob_checked, unchanged_since, BeforeWrite, BlobChanged,
-    Compression, Context, ContextOptions, DevicePicker, Encryption, SecretOp, SlotKeyCheck,
-    StoreOptions, Zeroizing,
+    context::OutputOptions, fetch_blob, list_blobs, remove_blobs_checked, store_blob_checked,
+    unchanged_since, BeforeWrite, BlobChanged, Compression, Context, ContextOptions, DevicePicker,
+    Encryption, SecretOp, SlotKeyCheck, StoreOptions, Zeroizing,
 };
 use zeroize::Zeroize;
 
@@ -44,8 +43,9 @@ use zeroize::Zeroize;
 /// The interface's version: 0 until 1.0, where changes may break callers
 /// between minor versions (spec 0039 G7); 1 since `yubiblob_remove` took
 /// `flags` (0.4.0, spec 0049), so that a program built for the old call
-/// refuses the new library rather than call it wrongly.
-pub const YUBIBLOB_ABI_VERSION: u32 = 1;
+/// refuses the new library rather than call it wrongly; 2 since `Device`
+/// gained `serial_text` (0.6.0, spec 0054 S10), which changes its size.
+pub const YUBIBLOB_ABI_VERSION: u32 = 2;
 
 /// What a function returned.
 pub type Status = i32;
@@ -151,11 +151,16 @@ pub const YUBIBLOB_REMOVE_IF_UNCHANGED: u32 = 0x1;
 // Types
 // ---------------------------------------------------------------------------
 
-/// A connected YubiKey.
+/// A connected security key (YubiKey or eToken Fusion).
 #[repr(C)]
 pub struct Device {
+    /// A YubiKey's serial; 0 for other families (use `serial_text`).
     pub serial: u32,
-    /// Firmware version, e.g. "5.7.1".
+    /// The serial as text, for every family: a YubiKey's number
+    /// ("32283437"), an eToken's printed serial ("433RFL61").  Freed with
+    /// the list.
+    pub serial_text: *mut c_char,
+    /// Firmware or applet version, e.g. "5.7.1", "v4.00".
     pub firmware: *mut c_char,
     /// Set up for yb (`yb format`).
     pub has_store: bool,
@@ -216,7 +221,7 @@ impl Session {
             .list_devices()
             .map_err(|e| from_error(e, YUBIBLOB_ERR_NO_DEVICE))?;
         match devices.iter().find(|d| d.reader == self.ctx.reader) {
-            Some(d) if d.serial == self.ctx.serial => Ok(()),
+            Some(d) if d.serial == self.ctx.serial() => Ok(()),
             _ => Err(fail(
                 YUBIBLOB_ERR_NO_DEVICE,
                 "the session's YubiKey is no longer connected",
@@ -560,11 +565,10 @@ fn load_store(ctx: &Context) -> Outcome<Store> {
 }
 
 fn verifying_key(ctx: &Context, store: &Store) -> Option<VerifyingKey> {
-    let cert = ctx
+    let pk = ctx
         .piv
-        .read_certificate(&ctx.reader, store.store_key_slot)
+        .read_public_key(&ctx.reader, store.store_key_slot)
         .ok()?;
-    let pk = parse_ec_public_key_from_cert_der(&cert).ok()?;
     Some(VerifyingKey::from(&pk))
 }
 
@@ -781,7 +785,8 @@ pub unsafe extern "C" fn yubiblob_list_devices(
         let list: Vec<Device> = found
             .iter()
             .map(|d| Device {
-                serial: d.serial,
+                serial: d.yubikey_serial().unwrap_or(0),
+                serial_text: owned_text(&d.serial),
                 firmware: owned_text(&d.version),
                 has_store: matches!(
                     StorePresence::probe(&d.reader, piv.as_ref()),
@@ -804,6 +809,7 @@ pub unsafe extern "C" fn yubiblob_list_devices(
 pub unsafe extern "C" fn yubiblob_devices_free(devices: *mut Device, count: usize) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         for d in take_array(devices, count) {
+            free_text(d.serial_text);
             free_text(d.firmware);
         }
     }));
@@ -813,8 +819,9 @@ pub unsafe extern "C" fn yubiblob_devices_free(devices: *mut Device, count: usiz
 // Sessions
 // ---------------------------------------------------------------------------
 
-/// Open a session on the YubiKey `serial` (0: the only one connected).  No
-/// PIN.  Fails with `YUBIBLOB_ERR_NO_STORE` on a YubiKey not set up for yb.
+/// Open a session on the YubiKey `serial` (0: the only device connected).
+/// No PIN.  Fails with `YUBIBLOB_ERR_NO_STORE` on a device not set up for
+/// yb.  For other families, use `yubiblob_open_serial`.
 ///
 /// # Safety
 /// `session` points to writable storage.
@@ -824,7 +831,42 @@ pub unsafe extern "C" fn yubiblob_open(
     flags: u32,
     session: *mut *mut Session,
 ) -> Status {
+    run(|| open_session((serial != 0).then(|| serial.to_string()), flags, session))
+}
+
+/// Open a session on the device whose serial is `serial`, as text (a
+/// YubiKey's number or an eToken's printed serial; NULL: the only device
+/// connected).  Otherwise as `yubiblob_open`.
+///
+/// # Safety
+/// `serial` is NULL or a NUL-terminated string; `session` points to
+/// writable storage.
+#[no_mangle]
+pub unsafe extern "C" fn yubiblob_open_serial(
+    serial: *const c_char,
+    flags: u32,
+    session: *mut *mut Session,
+) -> Status {
     run(|| {
+        let serial = if serial.is_null() {
+            None
+        } else {
+            Some(text(serial, "serial")?.to_owned())
+        };
+        open_session(serial, flags, session)
+    })
+}
+
+/// The body of `yubiblob_open` and `yubiblob_open_serial`.
+///
+/// # Safety
+/// `session` points to writable storage.
+unsafe fn open_session(
+    serial: Option<String>,
+    flags: u32,
+    session: *mut *mut Session,
+) -> Outcome<()> {
+    {
         not_null(session, "session")?;
         if flags
             & !(YUBIBLOB_OPEN_ALLOW_DEFAULT_CREDENTIALS
@@ -837,7 +879,7 @@ pub unsafe extern "C" fn yubiblob_open(
         let picker: DevicePicker = Box::new(|_, _| Err(SeveralDevices.into()));
         let mut ctx = Context::new(
             ContextOptions {
-                serial: (serial != 0).then_some(serial),
+                serial,
                 allow_defaults: flags & YUBIBLOB_OPEN_ALLOW_DEFAULT_CREDENTIALS != 0,
                 ..ContextOptions::default()
             },
@@ -892,7 +934,7 @@ pub unsafe extern "C" fn yubiblob_open(
             snapshot: snapshot.map(RefCell::new),
         }));
         Ok(())
-    })
+    }
 }
 
 /// Close a session (NULL: nothing).

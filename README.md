@@ -300,6 +300,39 @@ using a linked-chunk format.  Default store configuration:
 
 ---
 
+## Thales eToken Fusion
+
+yb also works with the Thales SafeNet eToken Fusion NFC PIV (USB-A and
+USB-C), on its stock configuration: the store lives in the token's 20
+vendor objects `0x5F_FF20`–`0x5F_FF33` (up to 32,763 bytes each), yb's key
+in slot 9D, without a certificate (so it stays out of the certificate
+lists of browsers and VPN clients), and post-quantum stores pair the PIV
+side with the token's FIDO2 side by USB serial.  The token's printed serial
+is the one `--serial` takes (e.g. `yb --serial 433RFL61 list`).
+
+Differences from a YubiKey:
+
+- The management key is AES-128 and has 16 tries: yb reads the tries left
+  before each authentication and won't try with 3 or fewer left (unless
+  `--allow-low-management-key-attempts`); 16 failures block it for good.
+- The token can't tell whether the PIN or the PUK is still the factory
+  value: guided `yb format` asks.  Resetting it (`yb self-test`) needs the
+  PUK, from `YB_PUK` or confirmed as the factory one.
+- Close SafeNet Authentication Client's tools before yb changes the
+  management key: one still logged in with the old key would spend a try.
+
+On Linux, libfido2's udev rules don't list the eToken's FIDO2 interface
+(`08e6:34d2`), which is then only accessible to root; add the rule
+
+```text
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="08e6", ATTRS{idProduct}=="34d2", TAG+="uaccess", GROUP="plugdev", MODE="0660"
+```
+
+(on NixOS, in `services.udev.extraRules`).  The CCID driver must be 1.5.1
+or later.
+
+---
+
 ## Multiple YubiKeys
 
 ```shell

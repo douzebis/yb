@@ -176,12 +176,41 @@ fn list_devices() {
     assert_eq!(count, 1);
     let d = unsafe { &*devices };
     assert_eq!(d.serial, 88_888_888);
+    assert_eq!(
+        unsafe { CStr::from_ptr(d.serial_text) }.to_str().unwrap(),
+        "88888888"
+    );
     assert!(d.has_store);
     assert_eq!(
         unsafe { CStr::from_ptr(d.firmware) }.to_str().unwrap(),
         "5.4.3"
     );
     unsafe { yubiblob_devices_free(devices, count) };
+}
+
+/// `yubiblob_open_serial` (spec 0054 S10): by the serial as text, NULL for
+/// the only device; an unknown serial is no device.
+#[test]
+fn open_by_serial_text() {
+    let dir = TempDir::new().unwrap();
+    let path = standard_card(&dir);
+    let _lock = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("YB_FIXTURE", &path);
+    for serial in [c"88888888".as_ptr(), ptr::null()] {
+        let mut s = ptr::null_mut();
+        assert_eq!(
+            unsafe { yubiblob_open_serial(serial, 0, &mut s) },
+            YUBIBLOB_OK,
+            "{}",
+            last_error()
+        );
+        unsafe { yubiblob_close(s) };
+    }
+    let mut s = ptr::null_mut();
+    assert_eq!(
+        unsafe { yubiblob_open_serial(c"433RFL61".as_ptr(), 0, &mut s) },
+        YUBIBLOB_ERR_NO_DEVICE
+    );
 }
 
 /// Store, list, stat, fetch, remove: the round trip, the generation

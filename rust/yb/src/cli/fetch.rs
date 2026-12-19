@@ -96,9 +96,8 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
     // any decryption (spec 0033).
     let verifying_key = ctx
         .piv
-        .read_certificate(&ctx.reader, store.store_key_slot)
+        .read_public_key(&ctx.reader, store.store_key_slot)
         .ok()
-        .and_then(|cert_der| yb_core::parse_ec_public_key_from_cert_der(&cert_der).ok())
         .map(|pk| p256::ecdsa::VerifyingKey::from(&pk));
 
     // Every match is checked before anything is written, so that a

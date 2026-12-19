@@ -55,7 +55,7 @@ fn test_list_devices() {
 
     let devices = piv.list_devices().unwrap();
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].serial, 99_999_999);
+    assert_eq!(devices[0].serial, "99999999");
     assert_eq!(devices[0].version, "5.4.3");
 }
 
@@ -218,7 +218,7 @@ fn test_wrong_reader() {
 fn test_fixture_with_key_loaded() {
     let piv = with_key_piv();
     let devices = piv.list_devices().unwrap();
-    assert_eq!(devices[0].serial, 88_888_888);
+    assert_eq!(devices[0].serial, "88888888");
     assert_eq!(devices[0].reader, "Virtual YubiKey 00 01");
 
     // The pre-loaded slot 0x82 should be available for ECDH.
@@ -470,7 +470,7 @@ fn test_compression_raw_path() {
 fn test_context_with_backend() {
     let piv = Arc::new(with_key_piv());
     let ctx = Context::with_backend(piv, Some(WITH_KEY_PIN.to_owned()), false).unwrap();
-    assert_eq!(ctx.serial, 88_888_888);
+    assert_eq!(ctx.serial(), "88888888");
     assert_eq!(ctx.require_pin().unwrap().as_deref(), Some(WITH_KEY_PIN));
 }
 
@@ -519,16 +519,8 @@ fn test_with_backend_multiple_devices_errors() {
         }
         fn list_devices(&self) -> anyhow::Result<Vec<DeviceInfo>> {
             Ok(vec![
-                DeviceInfo {
-                    serial: 1,
-                    version: "5.4.3".to_owned(),
-                    reader: "r0".to_owned(),
-                },
-                DeviceInfo {
-                    serial: 2,
-                    version: "5.4.3".to_owned(),
-                    reader: "r1".to_owned(),
-                },
+                DeviceInfo::yubikey(1, "5.4.3".to_owned(), "r0".to_owned()),
+                DeviceInfo::yubikey(2, "5.4.3".to_owned(), "r1".to_owned()),
             ])
         }
         fn read_object(&self, _r: &str, _id: u32) -> anyhow::Result<Vec<u8>> {
@@ -693,7 +685,7 @@ fn reset_piv_restores_the_factory_state() {
     piv.write_object(&reader, 0x5F_0000, b"data", FACTORY_MGMT)
         .unwrap();
 
-    piv.reset_piv(&reader).unwrap();
+    piv.reset_piv(&reader, &Default::default()).unwrap();
 
     piv.verify_pin(&reader, "123456").unwrap();
     piv.change_reference(&reader, yb_core::piv::PinRef::Puk, "12345678", "12345678")

@@ -4,7 +4,7 @@
 
 //! PIV data-object read/write (GET DATA / PUT DATA).
 
-use super::transport::{transmit_raw_card, PcscSession};
+use super::transport::PcscSession;
 use crate::errors::{CardError, CardOp};
 use crate::piv::tlv::{encode_tlv, parse_tlv53};
 use anyhow::{bail, Result};
@@ -25,7 +25,13 @@ impl PcscSession {
             0x5C, 0x03, id[1], id[2], id[3], // Tag 5C, length 3, 3-byte object ID
             0x00,  // Le
         ];
-        let raw = self.transmit_check(&apdu, op)?;
+        let raw = match self.transmit_check(&apdu, op) {
+            Ok(raw) => raw,
+            Err(e) if self.family == crate::piv::DeviceFamily::ETokenFusion => {
+                return Err(crate::piv::family::etoken::empty_as_absent(e));
+            }
+            Err(e) => return Err(e),
+        };
         // Response is BER-TLV: 53 <len> <data>.  Strip the outer wrapper.
         parse_tlv53(&raw)
     }
@@ -52,6 +58,9 @@ impl PcscSession {
             let sw2 = resp[n - 1];
             if sw1 == 0x6A && sw2 == 0x82 {
                 return Ok(None); // object not found
+            }
+            if sw1 == 0x6A && sw2 == 0x80 && self.family == crate::piv::DeviceFamily::ETokenFusion {
+                return Ok(None); // an eToken's empty object (spec 0054 S5)
             }
             if sw1 == 0x69 && sw2 == 0x82 {
                 return Ok(None); // security condition not met — skip silently
@@ -117,7 +126,7 @@ impl PcscSession {
             apdu.extend_from_slice(&remaining[..chunk_len]);
             remaining = &remaining[chunk_len..];
 
-            let resp = transmit_raw_card(self.card(), &apdu)?;
+            let resp = self.transmit_raw(&apdu)?;
             let n = resp.len();
             if n < 2 {
                 return Err(CardError::protocol(
@@ -174,7 +183,7 @@ impl PcscSession {
             apdu.extend_from_slice(&remaining[..chunk_len]);
             remaining = &remaining[chunk_len..];
 
-            let resp = transmit_raw_card(self.card(), &apdu)?;
+            let resp = self.transmit_raw(&apdu)?;
             let n = resp.len();
             if n < 2 {
                 return Err(CardError::protocol(

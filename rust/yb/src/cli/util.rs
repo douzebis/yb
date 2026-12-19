@@ -157,12 +157,33 @@ pub fn resolve_patterns(
     Ok(result)
 }
 
-/// How to read back the management key yb keeps on the YubiKey, for the
+/// How to read back the management key yb keeps on the device, for the
 /// rare case it is needed.  Never the key itself.
-pub fn read_back_hint() -> String {
-    format!(
-        "To read it back if ever needed: \
-         yubico-piv-tool -a verify-pin -a read-object --id 0x{:06x}",
-        yb_core::auxiliaries::OBJ_PRINTED
-    )
+pub fn read_back_hint(family: yb_core::piv::DeviceFamily) -> String {
+    match family {
+        yb_core::piv::DeviceFamily::YubiKey => format!(
+            "To read it back if ever needed: \
+             yubico-piv-tool -a verify-pin -a read-object --id 0x{:06x}",
+            yb_core::auxiliaries::OBJ_PRINTED
+        ),
+        // yubico-piv-tool selects PIV with the short AID, which the eToken
+        // refuses (spec 0054).
+        yb_core::piv::DeviceFamily::ETokenFusion => format!(
+            "It is kept in the eToken's PRINTED object (0x{:06X}), readable with the PIN.",
+            yb_core::auxiliaries::OBJ_PRINTED
+        ),
+    }
+}
+
+/// Before yb changes an eToken's management key (spec 0054 S2b): a SAC
+/// tool still logged in with the old key would spend one of the token's
+/// 16 tries on its next administrative operation.  Always said, as yb
+/// doesn't try to detect SAC.
+pub fn warn_close_sac(ctx: &yb_core::Context) {
+    if ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion && !ctx.quiet {
+        eprintln!(
+            "Note: close SafeNet Authentication Client's tools first: one still logged in \
+             with the old management key would spend one of the token's 16 tries."
+        );
+    }
 }

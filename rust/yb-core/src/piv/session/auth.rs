@@ -8,7 +8,7 @@ use super::transport::PcscSession;
 use crate::errors::{CardError, CardOp};
 use crate::piv::mgmt::{parse_mgmt_metadata, MgmtAlgo, GET_METADATA_MGMT};
 use crate::piv::tlv::{crypto_ecb, encode_length, encode_tlv, EcbDir};
-use crate::piv::PinRef;
+use crate::piv::{DeviceFamily, PinRef};
 use anyhow::{bail, Context, Result};
 use std::sync::Once;
 use subtle::ConstantTimeEq;
@@ -63,6 +63,11 @@ impl PcscSession {
         if let Some(algo) = self.mgmt_algo {
             return Ok(algo);
         }
+        if self.family == DeviceFamily::ETokenFusion {
+            let algo = self.etoken_management_key_algorithm()?;
+            self.mgmt_algo = Some(algo);
+            return Ok(algo);
+        }
         let op = CardOp::GetMetadata(0x9B);
         let resp = self.transmit_raw(&GET_METADATA_MGMT)?;
         let n = resp.len();
@@ -103,7 +108,10 @@ impl PcscSession {
             zeroize::Zeroizing::new(hex::decode(key_hex).context("decoding management key")?);
         let algo = self.management_key_algorithm()?;
         algo.check_key_len(&key_bytes)?;
-        self.mutual_auth(algo, &key_bytes)?;
+        match self.family {
+            DeviceFamily::YubiKey => self.mutual_auth(algo, &key_bytes)?,
+            DeviceFamily::ETokenFusion => self.etoken_authenticate(algo, &key_bytes)?,
+        }
         self.authenticated = Some(zeroize::Zeroizing::new(key_hex.to_owned()));
         Ok(())
     }

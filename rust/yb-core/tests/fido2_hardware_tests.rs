@@ -101,7 +101,8 @@ fn find_credential_without_touch() {
 #[test]
 #[ignore]
 fn pairing_by_serial() {
-    use yb_core::fido2::pairing::{open_yubikey, probe_serial, yubikeys, SerialProbe};
+    use yb_core::fido2::pairing::{open_paired, probe_serial, yubikeys, SerialProbe};
+    use yb_core::DeviceInfo;
     let serial = match std::env::var("YB_SERIAL") {
         Ok(s) => s.parse().unwrap(),
         Err(_) => match probe_serial(&yubikeys().unwrap()[0]) {
@@ -109,9 +110,10 @@ fn pairing_by_serial() {
             SerialProbe::Unknown => panic!("serial not readable"),
         },
     };
-    let dev = open_yubikey(serial, 1, &|| panic!("no touch expected")).unwrap();
+    let device = |serial: u32| DeviceInfo::yubikey(serial, "", "");
+    let dev = open_paired(&device(serial), 1, &|| panic!("no touch expected")).unwrap();
     println!("serial {serial}: paired; PIN set: {}", dev.has_pin());
-    assert!(open_yubikey(serial.wrapping_add(1), 1, &|| {}).is_err());
+    assert!(open_paired(&device(serial.wrapping_add(1)), 1, &|| {}).is_err());
 }
 
 /// One touch: touch selection on every connected YubiKey.

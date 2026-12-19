@@ -12,19 +12,69 @@ use std::ffi::CString;
 // PcscSession — card handle + helpers for a single PC/SC connection
 // ---------------------------------------------------------------------------
 
-pub(crate) struct PcscSession {
-    /// The connection; `None` only while closing (see `Drop`).
+/// What carries APDUs to a card (spec 0054 S13.3): a PC/SC connection
+/// ([`PcscTransport`]), or, in test builds, a virtual card at the APDU
+/// level.  Everything above it, `PcscSession` and its modules, is the same
+/// code either way.
+pub(crate) trait CardTransport: Send {
+    /// Send one APDU and return the whole response, status word included.
+    fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>>;
+
+    /// Close the connection.  `reset`: reset the card, so that the next
+    /// program doesn't inherit a verified PIN or an authenticated
+    /// management key; else leave it as it is.
+    fn close(&mut self, reset: bool);
+}
+
+/// A PC/SC connection, holding the card's transaction (spec 0048).
+pub(crate) struct PcscTransport {
+    /// The connection; `None` once closed.
     card: Option<pcsc::Card>,
+}
+
+impl PcscTransport {
+    pub(crate) fn new(card: pcsc::Card) -> Self {
+        Self { card: Some(card) }
+    }
+}
+
+impl CardTransport for PcscTransport {
+    fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>> {
+        let card = self.card.as_ref().expect("an open connection");
+        transmit_raw_card(card, apdu)
+    }
+
+    fn close(&mut self, reset: bool) {
+        if let Some(card) = self.card.take() {
+            let disposition = if reset {
+                pcsc::Disposition::ResetCard
+            } else {
+                pcsc::Disposition::LeaveCard
+            };
+            // On failure, the card is dropped, which resets it.
+            let _ = card.disconnect(disposition);
+        }
+    }
+}
+
+pub(crate) struct PcscSession {
+    /// The connection.
+    transport: Box<dyn CardTransport>,
     /// Whether a command may have changed the card's security state (a
     /// PIN verified, the management key authenticated): the card is then
     /// reset when the connection closes.
     secured: bool,
     /// Management key algorithm, detected on first use and cached for the
     /// lifetime of the session (spec 0021 §1).
-    pub(super) mgmt_algo: Option<crate::piv::MgmtAlgo>,
+    pub(crate) mgmt_algo: Option<crate::piv::MgmtAlgo>,
     /// The management key this session last authenticated with, so that a
     /// sequence of writes on one connection authenticates once (spec 0048).
-    pub(super) authenticated: Option<zeroize::Zeroizing<String>>,
+    pub(crate) authenticated: Option<zeroize::Zeroizing<String>>,
+    /// The token's family, which decides the commands that differ (spec
+    /// 0054 S13.3).  Set by the backend after opening; a YubiKey until then.
+    pub(crate) family: crate::piv::DeviceFamily,
+    /// Whether the eToken's admin applet is selected on logical channel 1.
+    pub(crate) admin_selected: bool,
 }
 
 impl PcscSession {
@@ -43,37 +93,48 @@ impl PcscSession {
         let mut attempts = 0;
         loop {
             let card = connect_reader_mode(&ctx, reader, mode)?;
-            let mut session = Self {
-                card: Some(card),
-                secured: false,
-                mgmt_algo: None,
-                authenticated: None,
-            };
-            match session.select_piv() {
-                Ok(()) => return Ok(session),
+            match Self::with_transport(Box::new(PcscTransport::new(card))) {
+                Ok(session) => return Ok(session),
                 Err(e) if attempts < RESET_RETRIES && is_reset(&e) => attempts += 1,
                 Err(e) => return Err(e),
             }
         }
     }
 
-    /// SELECT PIV applet (AID A0 00 00 03 08).
-    pub(crate) fn select_piv(&mut self) -> Result<()> {
-        self.transmit_check(SELECT_PIV, CardOp::SelectPiv)?;
-        Ok(())
+    /// A session over `transport`, with the PIV applet selected.
+    pub(crate) fn with_transport(transport: Box<dyn CardTransport>) -> Result<Self> {
+        let mut session = Self {
+            transport,
+            secured: false,
+            mgmt_algo: None,
+            authenticated: None,
+            family: crate::piv::DeviceFamily::YubiKey,
+            admin_selected: false,
+        };
+        session.select_piv()?;
+        Ok(session)
     }
 
-    /// The connection.
-    pub(crate) fn card(&self) -> &pcsc::Card {
-        self.card.as_ref().expect("an open connection")
+    /// SELECT PIV applet (AID A0 00 00 03 08).  A token that wants the
+    /// whole AID (the eToken Fusion answers `6A82` to the short one, spec
+    /// 0054) is selected with it; a YubiKey's command is unchanged.
+    pub(crate) fn select_piv(&mut self) -> Result<()> {
+        match self.transmit_check(SELECT_PIV, CardOp::SelectPiv) {
+            Ok(_) => Ok(()),
+            Err(e) if is_status(&e, 0x6A82) => {
+                self.transmit_check(SELECT_PIV_FULL, CardOp::SelectPiv)?;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Send an APDU and return the full response (including SW).
     pub(crate) fn transmit_raw(&mut self, apdu: &[u8]) -> Result<Vec<u8>> {
-        if !apdu.get(1).is_some_and(|ins| READ_ONLY_INS.contains(ins)) {
+        if !is_read_only(apdu) {
             self.secured = true;
         }
-        transmit_raw_card(self.card(), apdu)
+        self.transport.transmit(apdu)
     }
 
     /// What this session knows, for error reports (spec 0025 §1).
@@ -109,9 +170,10 @@ impl PcscSession {
                 break; // success
             }
             if sw1 == 0x61 {
-                // More data available: issue GET RESPONSE.
+                // More data available: issue GET RESPONSE, on the
+                // command's logical channel (spec 0054 S2).
                 let le = if sw2 == 0x00 { 0x00u8 } else { sw2 };
-                let get_resp = [0x00, 0xC0, 0x00, 0x00, le];
+                let get_resp = [channel_cla(apdu[0]), 0xC0, 0x00, 0x00, le];
                 resp = self.transmit_raw(&get_resp)?;
                 continue;
             }
@@ -129,21 +191,31 @@ impl PcscSession {
 /// every other program's connection reconnect (spec 0048).
 impl Drop for PcscSession {
     fn drop(&mut self) {
-        if let Some(card) = self.card.take() {
-            let disposition = if self.secured {
-                pcsc::Disposition::ResetCard
-            } else {
-                pcsc::Disposition::LeaveCard
-            };
-            // On failure, the card is dropped, which resets it.
-            let _ = card.disconnect(disposition);
-        }
+        self.transport.close(self.secured);
     }
 }
 
 /// Instructions that change nothing on the card: SELECT, GET DATA, GET
 /// RESPONSE, GET METADATA, GET SERIAL, GET VERSION.
 const READ_ONLY_INS: [u8; 6] = [0xA4, 0xCB, 0xC0, 0xF7, 0xF8, 0xFD];
+
+/// Whether `apdu` changes nothing on the card (spec 0048: such a session
+/// leaves the card as it is when it closes).  Besides [`READ_ONLY_INS`], the
+/// eToken admin applet's `81 26` (why a new PIN was refused, spec 0054 S2),
+/// matched on CLA and INS together.
+pub(crate) fn is_read_only(apdu: &[u8]) -> bool {
+    match apdu {
+        [_, ins, ..] if READ_ONLY_INS.contains(ins) => true,
+        [0x81, 0x26, ..] => true,
+        _ => false,
+    }
+}
+
+/// The CLA of an interindustry command (GET RESPONSE) on the logical
+/// channel of a command whose CLA is `cla` (channels 0–3: its low bits).
+pub(crate) fn channel_cla(cla: u8) -> u8 {
+    cla & 0x03
+}
 
 /// How many times a first command failed by a reset is tried again.
 pub(crate) const RESET_RETRIES: u32 = 10;
@@ -171,6 +243,18 @@ const RESET_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 // ---------------------------------------------------------------------------
 
 pub(crate) const SELECT_PIV: &[u8] = &[0x00, 0xA4, 0x04, 0x00, 0x05, 0xA0, 0x00, 0x00, 0x03, 0x08];
+
+/// SELECT PIV with the whole AID (SP 800-73-4: `A0 00 00 03 08 00 00 10 00
+/// 01 00`), with Le.
+pub(crate) const SELECT_PIV_FULL: &[u8] = &[
+    0x00, 0xA4, 0x04, 0x00, 0x0B, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00,
+    0x00,
+];
+
+/// Whether `e` is the card's status word `sw`.
+pub(crate) fn is_status(e: &anyhow::Error, sw: u16) -> bool {
+    matches!(e.downcast_ref::<CardError>(), Some(CardError::Status { sw: s, .. }) if *s == sw)
+}
 
 /// Transmit an APDU via a `&pcsc::Card` (or anything that derefs to it, like `Transaction`).
 pub(crate) fn transmit_raw_card(card: &pcsc::Card, apdu: &[u8]) -> Result<Vec<u8>> {
@@ -215,4 +299,30 @@ pub(crate) fn connect_reader_mode(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_commands() {
+        assert!(is_read_only(&[0x00, 0xCB, 0x3F, 0xFF]));
+        // The eToken admin applet's GET DATA-class and PIN-refusal reason.
+        assert!(is_read_only(&[0x81, 0xCB, 0xDF, 0x39, 0x04]));
+        assert!(is_read_only(&[0x81, 0x26, 0x00, 0x00, 0x00]));
+        assert!(is_read_only(&[0x01, 0xA4, 0x04, 0x00]));
+        // INS 26 on another CLA is not one of them.
+        assert!(!is_read_only(&[0x00, 0x26, 0x00, 0x80]));
+        assert!(!is_read_only(&[0x00, 0xDB, 0x3F, 0xFF]));
+        assert!(!is_read_only(&[0x00, 0x87, 0x08, 0x9B]));
+    }
+
+    #[test]
+    fn get_response_on_the_commands_channel() {
+        assert_eq!(channel_cla(0x00), 0x00);
+        assert_eq!(channel_cla(0x10), 0x00);
+        assert_eq!(channel_cla(0x01), 0x01);
+        assert_eq!(channel_cla(0x81), 0x01);
+    }
 }

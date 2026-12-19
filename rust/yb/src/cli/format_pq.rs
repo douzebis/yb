@@ -11,7 +11,7 @@
 //! empty chunks, the descriptor last (D13).
 
 use anyhow::{bail, Context as _, Result};
-use yb_core::auxiliaries::{read_printed_keys, ProtectionMode, DEFAULT_MANAGEMENT_KEY};
+use yb_core::auxiliaries::{is_factory_management_key, read_printed_keys, ProtectionMode};
 use yb_core::errors::YbError;
 use yb_core::fido2::{pairing, Device};
 use yb_core::orchestrator::post_quantum::create_post_quantum_store;
@@ -33,7 +33,7 @@ const PIN_WARNING: &str = "The FIDO2 PIN has no unblocking code: 8 wrong PINs bl
 /// The management key, checked: accepted by the card, not the factory key
 /// (D7).  Returns its algorithm.
 fn check_management_key(ctx: &Context, key: &str) -> Result<MgmtAlgo> {
-    if key.trim().eq_ignore_ascii_case(DEFAULT_MANAGEMENT_KEY) {
+    if is_factory_management_key(key) {
         return Err(YbError::new("the management key is the factory default")
             .why("a post-quantum store uses the YubiKey's own management key")
             .fix("change it first, e.g. `ykman piv access change-management-key`")
@@ -84,7 +84,7 @@ fn apply(
         eprintln!(
             "Formatted a post-quantum store of {object_count} objects on YubiKey {}.  Keep \
              backups: a FIDO2 or PIV reset destroys it.",
-            ctx.serial
+            ctx.serial()
         );
     }
     Ok(())
@@ -97,11 +97,10 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
     if args.key_slot.is_some() || args.generate || args.subject.is_some() || args.protect {
         bail!("--key-slot, --generate, --subject and --protect are for legacy stores, not with --post-quantum");
     }
-    let object_count = args
-        .object_count
-        .unwrap_or(yb_core::store::constants::DEFAULT_OBJECT_COUNT);
-    if !(1..=32).contains(&object_count) {
-        bail!("object-count must be 1–32");
+    let max = ctx.family().profile().store.pq_max_chunks;
+    let object_count = args.object_count.unwrap_or(max);
+    if !(1..=max).contains(&object_count) {
+        bail!("object-count must be 1–{max}");
     }
     let Some(key) = ctx.management_key.clone() else {
         return Err(YbError::new("the management key is needed")
@@ -115,7 +114,7 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
             "Plan: a post-quantum store of {object_count} objects on YubiKey {}: create a FIDO2 \
              credential (touch), wrap the management key ({}) with it (touch), erase and \
              write the objects, the descriptor last.",
-            ctx.serial,
+            ctx.serial(),
             algo.name()
         );
         return Ok(());
@@ -144,9 +143,8 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
 /// The guided format, once the user chose a post-quantum store.
 pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence) -> Result<()> {
     // 1. The FIDO2 side of this YubiKey.
-    let piv_yubikeys = ctx.piv.list_devices().map(|d| d.len()).unwrap_or(1);
-    let device =
-        pairing::open_yubikey(ctx.serial, piv_yubikeys, &*ctx.on_touch).context(NOTHING_CHANGED)?;
+    let device = pairing::open_paired(&ctx.device, ctx.piv_same_family(), &*ctx.on_touch)
+        .context(NOTHING_CHANGED)?;
 
     // 2. The FIDO2 PIN.
     p.say("");
@@ -169,7 +167,7 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
     let algo = check_management_key(ctx, &key).context(NOTHING_CHANGED)?;
 
     // 4. Object count, plan, confirmation.
-    let object_count = ask_object_count(p)?;
+    let object_count = ask_object_count(p, ctx.family().profile().store.pq_max_chunks)?;
     p.say("");
     p.say(&format!(
         "Plan for YubiKey {}:\n  - a post-quantum store of {object_count} objects, protected by \
@@ -177,7 +175,7 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
          management key ({}) with it (touch); yb does not change the key\n  - erase the \
          yb objects and write the new store\n  - backups are mandatory: a FIDO2 or PIV reset \
          destroys the store",
-        ctx.serial,
+        ctx.serial(),
         if new_pin { "set the FIDO2 PIN, " } else { "" },
         algo.name()
     ));
@@ -187,7 +185,7 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
              PIV PIN can delete blobs, though not read or forge them",
         );
     }
-    confirm(ctx.serial, store, p)?;
+    confirm(ctx.serial(), store, p)?;
 
     // 5. Execution.
     if new_pin {
@@ -237,22 +235,23 @@ fn ask_management_key(ctx: &Context, p: &mut dyn Prompter) -> Result<Zeroizing<S
     ))
 }
 
-fn ask_object_count(p: &mut dyn Prompter) -> Result<u8> {
-    let default = yb_core::store::constants::DEFAULT_OBJECT_COUNT;
+/// Ask for the number of chunks, 1 to `max` (the device's limit, spec
+/// 0054 S5), `max` by default.
+fn ask_object_count(p: &mut dyn Prompter, max: u8) -> Result<u8> {
     loop {
-        let answer = p.ask(&format!("Number of objects (1–32) [{default}]: "))?;
+        let answer = p.ask(&format!("Number of objects (1–{max}) [{max}]: "))?;
         let answer = answer.trim();
         if answer.is_empty() {
-            return Ok(default);
+            return Ok(max);
         }
         match answer.parse::<u8>() {
-            Ok(n) if (1..=32).contains(&n) => return Ok(n),
-            _ => p.say("Please enter a number from 1 to 32."),
+            Ok(n) if (1..=max).contains(&n) => return Ok(n),
+            _ => p.say(&format!("Please enter a number from 1 to {max}.")),
         }
     }
 }
 
-fn confirm(serial: u32, store: &StorePresence, p: &mut dyn Prompter) -> Result<()> {
+fn confirm(serial: &str, store: &StorePresence, p: &mut dyn Prompter) -> Result<()> {
     let destroys = match EraseStep::from_store(store) {
         EraseStep::Blobs(names) => Some(format!("{} blob(s)", names.len())),
         EraseStep::Unreadable => Some("an unreadable store".to_owned()),
@@ -263,7 +262,7 @@ fn confirm(serial: u32, store: &StorePresence, p: &mut dyn Prompter) -> Result<(
         Some(what) => {
             p.say(&format!("This will destroy {what} on YubiKey {serial}."));
             let answer = p.ask("Type the serial number of this YubiKey to confirm: ")?;
-            if answer.trim() != serial.to_string() {
+            if answer.trim() != serial {
                 p.say("Cancelled: nothing was changed.");
                 return Err(cancelled());
             }

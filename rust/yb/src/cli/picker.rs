@@ -126,7 +126,12 @@ fn render(
         style::ResetColor,
         style::SetBackgroundColor(Color::DarkGreen),
         style::SetForegroundColor(Color::White),
-        style::Print(format!(" YubiKey {}  (v{}) ", dev.serial, dev.version)),
+        style::Print(format!(
+            " {} {}  ({}) ",
+            dev.family,
+            dev.serial,
+            version_label(dev)
+        )),
         style::ResetColor,
         style::SetForegroundColor(Color::DarkYellow),
         style::Print(format!(" \u{2192}  [{}/{}]", idx + 1, n)), // →
@@ -135,4 +140,14 @@ fn render(
     )?;
     out.flush()?;
     Ok(())
+}
+
+/// A device's version as listed: "v5.7.1" for a YubiKey's firmware, the
+/// eToken's own "v4.00".
+pub fn version_label(dev: &DeviceInfo) -> String {
+    if dev.version.starts_with('v') {
+        dev.version.clone()
+    } else {
+        format!("v{}", dev.version)
+    }
 }

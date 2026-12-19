@@ -11,6 +11,7 @@
 use anyhow::{Context as _, Result};
 use std::fmt;
 use std::io::{BufRead as _, Write as _};
+use yb_core::piv::FamilyProfile;
 use yb_core::Zeroizing;
 use yb_core::{
     auxiliaries::{DEFAULT_PIN, DEFAULT_PUK},
@@ -18,7 +19,7 @@ use yb_core::{
     errors::{render, CardError, RenderEnv, YbError},
     list_blobs,
     report::{CardReport, SlotCertificate, StorePresence},
-    store::constants::{DEFAULT_KEY_SLOT, DEFAULT_OBJECT_COUNT, DEFAULT_SUBJECT},
+    store::constants::DEFAULT_SUBJECT,
     Context, PinRef, SlotKeyCheck,
 };
 
@@ -83,7 +84,7 @@ fn cancel(p: &mut dyn Prompter) -> anyhow::Error {
 
 /// Run the guided format.
 pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
-    let slot = DEFAULT_KEY_SLOT;
+    let slot = ctx.family().profile().default_key_slot;
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     let report = CardReport::build(ctx, slot);
 
@@ -110,7 +111,7 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     let mut prepared = resolve_management_key(ctx, &pin.current, p)?;
 
     // 6. Object count.
-    let object_count = ask_object_count(p)?;
+    let object_count = ask_object_count(p, ctx.family().profile())?;
 
     let settings = Settings {
         object_count,
@@ -120,7 +121,8 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
         protect: true,
     };
     let plan = FormatPlan {
-        serial: ctx.serial,
+        family: ctx.family(),
+        serial: ctx.serial().to_owned(),
         change_pin: pin.new.is_some(),
         change_puk: new_puk.is_some(),
         management: ManagementStep::new(ctx, &settings, &prepared)?,
@@ -133,7 +135,7 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     // Plan and confirmation (spec 0023 §5).
     p.say("");
     p.say(&plan.render());
-    confirm(ctx.serial, &plan, p)?;
+    confirm(ctx.serial(), &plan, p)?;
 
     // Execution (spec 0023 §6).
     let mut done = Vec::new();
@@ -288,6 +290,29 @@ fn ask_pin(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) -> Result<P
 }
 
 fn ask_puk(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) -> Result<Option<String>> {
+    // A device that can't tell (an eToken, spec 0054 S8): the user says,
+    // knowing what a wrong answer costs.
+    if report.puk.is_none() {
+        if let Some((left, _)) = report.credentials.puk.tries.filter(|(left, _)| *left > 0) {
+            let answer = p.ask(&format!(
+                "Is the PUK still the factory default ({DEFAULT_PUK})?  The token can't \
+                 tell, and if not, changing it costs one of its {left} tries. [y/N] "
+            ))?;
+            if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                return Ok(None);
+            }
+            if ctx.allow_defaults {
+                p.say("Keeping the factory PUK (--allow-defaults).");
+                return Ok(None);
+            }
+            p.say(
+                "The factory PUK must be changed (with it, anyone holding the token can \
+                 set a new PIN).",
+            );
+            return ask_new_value(p, PinRef::Puk).map(Some);
+        }
+        return Ok(None);
+    }
     // A blocked PUK cannot be changed, and cannot reset the PIN either.
     if !report
         .puk
@@ -348,7 +373,7 @@ fn ask_slot_key(
         )),
         SlotCertificate::None | SlotCertificate::P256 { .. } => {
             match ctx.check_slot_key(slot).context(NOTHING_CHANGED)? {
-                SlotKeyCheck::NoCertificate => {
+                SlotKeyCheck::NoCertificate | SlotKeyCheck::NoKey => {
                     p.say(&format!(
                         "A new key will be generated in slot 0x{slot:02x}."
                     ));
@@ -420,22 +445,25 @@ fn is_key_not_found(e: &anyhow::Error) -> bool {
     })
 }
 
-fn ask_object_count(p: &mut dyn Prompter) -> Result<u8> {
-    p.say(
-        "The store holds at most this many objects of ~3 KB each.  Empty objects use \
-         almost no space on the YubiKey, so the maximum is the usual choice.",
-    );
+/// Ask for the number of objects, 1 to the device's limit (spec 0054
+/// S5), the limit by default.
+fn ask_object_count(p: &mut dyn Prompter, profile: &FamilyProfile) -> Result<u8> {
+    let max = profile.store.legacy_max;
+    let kb = profile.store.max_object_size.div_ceil(1024);
+    p.say(&format!(
+        "The store holds at most this many objects of ~{kb} KB each.  Empty \
+         objects use almost no space on the {}, so the maximum is the usual choice.",
+        profile.display_name
+    ));
     loop {
-        let answer = p.ask(&format!(
-            "Number of objects (1–32) [{DEFAULT_OBJECT_COUNT}]: "
-        ))?;
+        let answer = p.ask(&format!("Number of objects (1–{max}) [{max}]: "))?;
         let answer = answer.trim();
         if answer.is_empty() {
-            return Ok(DEFAULT_OBJECT_COUNT);
+            return Ok(max);
         }
         match answer.parse::<u8>() {
-            Ok(n) if (1..=32).contains(&n) => return Ok(n),
-            _ => p.say("Please enter a number from 1 to 32."),
+            Ok(n) if (1..=max).contains(&n) => return Ok(n),
+            _ => p.say(&format!("Please enter a number from 1 to {max}.")),
         }
     }
 }
@@ -448,12 +476,12 @@ fn is_yes(answer: &str) -> bool {
 // Confirmation (spec 0023 §5)
 // ---------------------------------------------------------------------------
 
-fn confirm(serial: u32, plan: &FormatPlan, p: &mut dyn Prompter) -> Result<()> {
+fn confirm(serial: &str, plan: &FormatPlan, p: &mut dyn Prompter) -> Result<()> {
     match plan.destroys() {
         Some(what) => {
             p.say(&format!("This will destroy {what} on YubiKey {serial}."));
             let answer = p.ask("Type the serial number of this YubiKey to confirm: ")?;
-            if answer.trim() != serial.to_string() {
+            if answer.trim() != serial {
                 return Err(cancel(p));
             }
         }
@@ -517,7 +545,7 @@ fn summary(
         SlotStep::Generate | SlotStep::Replace => "new",
     };
     let mut lines = vec![
-        format!("Done.  YubiKey {} is ready.", ctx.serial),
+        format!("Done.  {} {} is ready.", ctx.family(), ctx.serial()),
         format!(
             "  Store: {} objects, empty.  Key: slot 0x{:02x} ({key}).",
             settings.object_count, settings.slot
@@ -526,9 +554,10 @@ fn summary(
     match management {
         ManagementStep::Protect(algo) => {
             lines.push(format!(
-                "  Management key: new ({algo}), kept on the YubiKey, unlocked by your PIN."
+                "  Management key: new ({algo}), kept on the {}, unlocked by your PIN.",
+                ctx.family()
             ));
-            lines.push(format!("  {}", read_back_hint()));
+            lines.push(format!("  {}", read_back_hint(ctx.family())));
         }
         ManagementStep::KeepProtected(algo) => lines.push(format!(
             "  Management key ({algo}): kept on the YubiKey, unlocked by your PIN."

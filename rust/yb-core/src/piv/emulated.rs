@@ -70,11 +70,11 @@ impl PivBackend for EmulatedPiv {
 
     fn list_devices(&self) -> Result<Vec<DeviceInfo>> {
         let _card = self.card.command()?;
-        Ok(vec![DeviceInfo {
-            serial: self.serial,
-            version: self.version.clone(),
-            reader: self.reader.clone(),
-        }])
+        Ok(vec![DeviceInfo::yubikey(
+            self.serial,
+            self.version.clone(),
+            self.reader.clone(),
+        )])
     }
 
     fn read_object(&self, reader: &str, id: u32) -> Result<Vec<u8>> {

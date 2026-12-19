@@ -92,8 +92,12 @@ fn run(cli: Cli) -> Result<()> {
         },
     )?;
 
-    let _ = FIRMWARE.set(ctx.firmware.clone());
+    let _ = FIRMWARE.set(ctx.firmware().to_owned());
 
+    // Before any card command: the guard is process-wide (spec 0054 S4).
+    yb_core::piv::family::etoken::set_allow_low_management_key_attempts(
+        cli.allow_low_management_key_attempts,
+    );
     let mut ctx = ctx;
     // Post-quantum stores (spec 0028): the FIDO2 PIN's own prompt, the
     // touch message, the attempts flag.
@@ -108,7 +112,8 @@ fn run(cli: Cli) -> Result<()> {
         Ok(None)
     });
     if !cli.quiet {
-        ctx.on_touch = Box::new(|| eprintln!("Touch your YubiKey…"));
+        let family = ctx.family();
+        ctx.on_touch = Box::new(move || eprintln!("Touch your {family}…"));
     }
     ctx.allow_low_pin_attempts = cli.allow_low_pin_attempts;
     let result = match cli.command {
@@ -151,11 +156,11 @@ fn make_device_picker() -> DevicePicker {
         })
     } else {
         Box::new(|_piv: &Arc<dyn PivBackend>, devices: &[DeviceInfo]| {
-            eprintln!("Multiple YubiKeys found. Use --serial to select one:");
+            eprintln!("Multiple security keys found. Use --serial to select one:");
             for d in devices {
                 eprintln!(
-                    "  serial={} version={} reader={}",
-                    d.serial, d.version, d.reader
+                    "  {} serial={} version={} reader={}",
+                    d.family, d.serial, d.version, d.reader
                 );
             }
             anyhow::bail!("ambiguous device selection — use --serial or --reader")

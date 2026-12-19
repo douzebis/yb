@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0004 — A Store Refused for Room Writes Nothing
 
-**Sources:** spec 0031, spec 0032, spec 0034 G6, spec 0038
+**Sources:** spec 0031, spec 0032, spec 0034 G6, spec 0038, spec 0054 S5
 
 ## Invariant
 
@@ -30,10 +30,14 @@ An age that wrapped to 0 would make an object look empty.
 ## Limits
 
 - The count uses the size before compression (an upper bound).
-- **Card memory is not counted.**  The card does not report its free
-  memory (measuring it means filling it, and certificates and other
+- **Card memory is not counted on a YubiKey.**  It does not report its
+  free memory (measuring it means filling it, and certificates and other
   objects share it), so a store can still run out of memory while
   writing; invariant 0001 covers that case (spec 0038).
+- **On a device that reports its free memory** (an eToken, spec 0054
+  S5), card memory is counted too: the new copies, with their object
+  headers, must fit the free memory minus a 1,024-byte margin, replayed
+  as the objects are; else nothing is written (exit status 3).
 
 ## Post-quantum stores (spec 0028)
 
@@ -49,3 +53,4 @@ legacy stores too, for a refused signature.
 - `rust/yb-piv-harness/src/bin/yb_cli_tests.rs`: `pq_refused_touch`
 - `rust/yb/tests/cli_tests.rs`: `replace_without_room_for_both_copies_is_refused_cleanly`, `replace_with_room_for_both_copies_succeeds`, `multi_file_store_that_does_not_fit_stores_nothing`, `store_refused_when_ages_run_out`
 - `rust/yb/tests/exit_status_tests.rs`: `store_full_is_status_3_and_other_errors_1`
+- `rust/yb/tests/etoken_cli_tests.rs`: `memory_check_writes_nothing`

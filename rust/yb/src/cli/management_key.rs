@@ -37,7 +37,6 @@ fn set(_: &Context) -> Result<()> {
 #[cfg(not(windows))]
 fn set(ctx: &Context) -> Result<()> {
     use anyhow::Context as _;
-    use yb_core::auxiliaries::DEFAULT_MANAGEMENT_KEY;
     use yb_core::errors::YbError;
     use yb_core::orchestrator::post_quantum::rewrap_management_key;
     use yb_core::store::Store;
@@ -63,7 +62,7 @@ fn set(ctx: &Context) -> Result<()> {
                 .into())
         }
     };
-    if key.eq_ignore_ascii_case(DEFAULT_MANAGEMENT_KEY) {
+    if yb_core::auxiliaries::is_factory_management_key(&key) {
         return Err(YbError::new("the management key is the factory default")
             .why("a post-quantum store uses the YubiKey's own management key")
             .fix("change it first, e.g. `ykman piv access change-management-key`")

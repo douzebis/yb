@@ -18,7 +18,8 @@ use crate::piv::mgmt::{
     ALGO_ECCP256, GET_METADATA_MGMT, GET_METADATA_PIN, GET_METADATA_PUK,
 };
 use crate::piv::PivBackend;
-use crate::store::{constants::OBJECT_ID_ZERO, Store};
+use crate::piv::{Credential, CredentialStatus, DeviceFamily, MgmtAlgo};
+use crate::store::Store;
 
 /// How serious a report item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,7 +82,7 @@ impl StorePresence {
     pub fn probe(reader: &str, piv: &dyn PivBackend) -> Self {
         match Store::from_device_raw(reader, piv) {
             Ok(store) => Self::Present(store),
-            Err(e) => match piv.object_size(reader, OBJECT_ID_ZERO) {
+            Err(e) => match piv.object_size(reader, piv.family(reader).profile().store.base) {
                 Ok(Some(_)) => Self::Unreadable(format!("{e:#}")),
                 _ => Self::None,
             },
@@ -131,8 +132,7 @@ pub struct Fido2Report {
 /// touch (spec 0045).
 #[cfg(not(windows))]
 pub fn fido2_state(ctx: &Context) -> Fido2State {
-    let piv_yubikeys = ctx.piv.list_devices().map(|d| d.len()).unwrap_or(1);
-    match crate::fido2::pairing::open_without_touch(ctx.serial, piv_yubikeys) {
+    match crate::fido2::pairing::open_paired_without_touch(&ctx.device, ctx.piv_same_family()) {
         Ok(Some(dev)) if !dev.has_pin() => Fido2State::PinNotSet,
         Ok(Some(dev)) => match dev.pin_retries() {
             Ok(retries) => Fido2State::Pin { retries },
@@ -164,13 +164,25 @@ pub struct Item {
 /// The state of a YubiKey, from read-only APDUs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardReport {
-    pub serial: u32,
+    /// The token's family (spec 0054): a YubiKey reports through GET
+    /// METADATA, an eToken through its admin applet.
+    pub family: DeviceFamily,
+    pub serial: String,
     pub firmware: String,
+    /// The family-neutral credential status: tries, and whether each is
+    /// the factory value when the device says (an eToken doesn't).
+    pub credentials: CredentialStatus,
+    /// The management key's algorithm, where GET METADATA isn't there to
+    /// tell it (an eToken).
+    pub management_algo: Option<MgmtAlgo>,
     /// `None` on firmware without GET METADATA (< 5.3).
     pub pin: Option<CredentialMetadata>,
     pub puk: Option<CredentialMetadata>,
     pub management_key: Option<MgmtMetadata>,
     pub protection: ProtectionMode,
+    /// PRINTED holds data that isn't a management key (an eToken whose
+    /// PRINTED another tool wrote, spec 0054 S6).
+    pub foreign_printed: bool,
     pub slot: SlotReport,
     /// The key/certificate match check, when the caller ran it.
     pub key_check: Option<SlotKeyCheck>,
@@ -188,14 +200,50 @@ impl CardReport {
     /// slot.  Read-only; no PIN.
     pub fn build(ctx: &Context, slot: u8) -> Self {
         let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
+        let family = ctx.family();
+        if family == DeviceFamily::ETokenFusion {
+            // No GET METADATA: the admin applet's metadata, and the key
+            // itself for the slot (no certificate, spec 0054 S11).
+            let key = piv
+                .read_public_key(reader, slot)
+                .ok()
+                .map(|_| SlotMetadata {
+                    algorithm: ALGO_ECCP256,
+                    origin: None,
+                });
+            return Self {
+                family,
+                serial: ctx.serial().to_owned(),
+                firmware: ctx.firmware().to_owned(),
+                credentials: piv.credential_status(reader),
+                management_algo: piv.management_key_algorithm(reader).ok(),
+                pin: None,
+                puk: None,
+                management_key: None,
+                protection: ctx.protection,
+                foreign_printed: ctx.foreign_printed,
+                slot: SlotReport {
+                    slot,
+                    key,
+                    certificate: read_slot_certificate(reader, piv, slot),
+                },
+                key_check: None,
+                store: ReportStore::None,
+                fido2: None,
+            };
+        }
         let metadata = |apdu: &[u8]| piv.send_apdu(reader, apdu).ok();
         Self {
-            serial: ctx.serial,
-            firmware: ctx.firmware.clone(),
+            family,
+            serial: ctx.serial().to_owned(),
+            firmware: ctx.firmware().to_owned(),
+            credentials: CredentialStatus::default(),
+            management_algo: None,
             pin: metadata(&GET_METADATA_PIN).and_then(|d| parse_credential_metadata(&d).ok()),
             puk: metadata(&GET_METADATA_PUK).and_then(|d| parse_credential_metadata(&d).ok()),
             management_key: metadata(&GET_METADATA_MGMT).and_then(|d| parse_mgmt_metadata(&d).ok()),
             protection: ctx.protection,
+            foreign_printed: ctx.foreign_printed,
             slot: SlotReport {
                 slot,
                 key: metadata(&get_metadata_apdu(slot)).and_then(|d| parse_slot_metadata(&d).ok()),
@@ -214,23 +262,25 @@ impl CardReport {
 
     pub fn pin_blocked(&self) -> bool {
         self.pin.is_some_and(|m| m.retries_left == 0)
+            || self.credentials.pin.tries_left() == Some(0)
     }
 
     pub fn puk_blocked(&self) -> bool {
         self.puk.is_some_and(|m| m.retries_left == 0)
+            || self.credentials.puk.tries_left() == Some(0)
     }
 
     /// The PIV application's lines, in display order.  `key_check_hint`
     /// is shown on the Key/certificate line when the check did not run;
     /// `None` omits the line.
     pub fn items(&self, key_check_hint: Option<&str>) -> Vec<Item> {
-        let mut pin = credential_item("PIN", self.pin);
+        let mut pin = credential_item("PIN", self.pin, self.credentials.pin);
         if self.store == ReportStore::PostQuantum {
             pin.text.push_str(" — not used by this store");
         }
         let mut items = vec![
             pin,
-            credential_item("PUK", self.puk),
+            credential_item("PUK", self.puk, self.credentials.puk),
             self.management_key_item(),
         ];
         if self.store == ReportStore::PostQuantum {
@@ -244,6 +294,7 @@ impl CardReport {
                 Severity::Error,
             )),
             Some(SlotKeyCheck::NoCertificate) => Some(("no certificate".to_owned(), Severity::Ok)),
+            Some(SlotKeyCheck::NoKey) => Some(("no key".to_owned(), Severity::Ok)),
             None => key_check_hint.map(|hint| (format!("not checked ({hint})"), Severity::Ok)),
         };
         if let Some((text, severity)) = check {
@@ -343,7 +394,10 @@ impl CardReport {
     /// The YubiKey section (spec 0023 §2), by application (spec 0045): one
     /// line per item, followed by the item's hint lines when `hints` is set.
     pub fn render(&self, key_check_hint: Option<&str>, hints: bool) -> String {
-        let mut out = format!("YubiKey {} — firmware {}\n", self.serial, self.firmware);
+        let mut out = format!(
+            "{} {} — firmware {}\n",
+            self.family, self.serial, self.firmware
+        );
         let (piv_role, fido2_role) = match self.store {
             ReportStore::None => ("", None),
             ReportStore::Legacy => (" — protects this store", Some(" — not used by this store")),
@@ -363,6 +417,9 @@ impl CardReport {
 
     fn management_key_item(&self) -> Item {
         const LABEL: &str = "Management key";
+        if self.family == DeviceFamily::ETokenFusion {
+            return self.etoken_management_key_item();
+        }
         let algo = match self.management_key {
             Some(md) => md.algo.to_string(),
             None => "unknown algorithm (firmware < 5.3)".to_owned(),
@@ -435,6 +492,42 @@ impl CardReport {
         item
     }
 
+    /// An eToken's management key: algorithm, tries (16 failures block it
+    /// for good), where it is kept; whether it is the factory key is
+    /// unknown (spec 0054 S8).
+    fn etoken_management_key_item(&self) -> Item {
+        let mut parts = Vec::new();
+        let mut severity = Severity::Ok;
+        if let Some((left, max)) = self.credentials.mgmt.tries {
+            if left == 0 {
+                return item(
+                    "Management key",
+                    format!("blocked, 0/{max} tries left (only Thales can recover it)"),
+                    Severity::Error,
+                );
+            }
+            parts.push(format!("{left}/{max} tries left"));
+            if left <= crate::piv::family::etoken::MANAGEMENT_KEY_LOW_TRIES {
+                severity = Severity::Error;
+            } else if left < max {
+                severity = Severity::Warning;
+            }
+        }
+        if let Some(algo) = self.management_algo {
+            parts.push(algo.to_string());
+        }
+        parts.push(match (self.protection, self.foreign_printed) {
+            (ProtectionMode::Standard, _) => {
+                "kept on the eToken (PRINTED), unlocked by the PIV PIN".to_owned()
+            }
+            (_, true) => "not stored on the eToken (PRINTED holds other data)".to_owned(),
+            _ => {
+                "not stored on the eToken (factory key, or given with YB_MANAGEMENT_KEY)".to_owned()
+            }
+        });
+        item("Management key", parts.join(", "), severity)
+    }
+
     fn slot_item(&self) -> Item {
         const LABEL: &str = "Store key";
         let slot = format!("slot 0x{:02x}:", self.slot.slot);
@@ -502,9 +595,26 @@ fn item(label: &str, text: String, severity: Severity) -> Item {
 /// not report it).
 const FIDO2_MAX_TRIES: u32 = 8;
 
-fn credential_item(label: &str, md: Option<CredentialMetadata>) -> Item {
+fn credential_item(label: &str, md: Option<CredentialMetadata>, status: Credential) -> Item {
     let Some(md) = md else {
-        return item(label, "unknown (firmware < 5.3)".to_owned(), Severity::Ok);
+        // An eToken: tries, but no default status (spec 0054 S8).
+        return match status.tries {
+            Some((0, max)) => item(
+                label,
+                format!("blocked, 0/{max} tries left"),
+                if label == "PIN" {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                },
+            ),
+            Some((left, max)) => item(
+                label,
+                format!("{left}/{max} tries left (whether it is the factory value is unknown)"),
+                Severity::Ok,
+            ),
+            None => item(label, "unknown (firmware < 5.3)".to_owned(), Severity::Ok),
+        };
     };
     // The state first, then the tries (spec 0051 S4).
     let tries = format!("{}/{} tries left", md.retries_left, md.retries_total);
@@ -662,8 +772,13 @@ mod tests {
             StorePresence::probe(&reader, &piv),
             StorePresence::None
         ));
-        piv.write_object(&reader, OBJECT_ID_ZERO, b"garbage", MGMT)
-            .unwrap();
+        piv.write_object(
+            &reader,
+            crate::store::constants::OBJECT_ID_ZERO,
+            b"garbage",
+            MGMT,
+        )
+        .unwrap();
         assert!(matches!(
             StorePresence::probe(&reader, &piv),
             StorePresence::Unreadable(_)

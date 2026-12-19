@@ -304,11 +304,11 @@ mod tests {
             Ok(vec!["mock".to_owned()])
         }
         fn list_devices(&self) -> Result<Vec<crate::piv::DeviceInfo>> {
-            Ok(vec![crate::piv::DeviceInfo {
-                serial: 1,
-                version: "5.4.3".to_owned(),
-                reader: "mock".to_owned(),
-            }])
+            Ok(vec![crate::piv::DeviceInfo::yubikey(
+                1,
+                "5.4.3".to_owned(),
+                "mock".to_owned(),
+            )])
         }
         fn read_object(&self, _r: &str, _id: u32) -> Result<Vec<u8>> {
             bail!("mock")
@@ -366,11 +366,11 @@ mod tests {
             Ok(vec!["r".to_owned()])
         }
         fn list_devices(&self) -> Result<Vec<crate::piv::DeviceInfo>> {
-            Ok(vec![crate::piv::DeviceInfo {
-                serial: 1,
-                version: "5.4.3".to_owned(),
-                reader: "r".to_owned(),
-            }])
+            Ok(vec![crate::piv::DeviceInfo::yubikey(
+                1,
+                "5.4.3".to_owned(),
+                "r".to_owned(),
+            )])
         }
         fn read_object(&self, _r: &str, _id: u32) -> Result<Vec<u8>> {
             bail!("mock")

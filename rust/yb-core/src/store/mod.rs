@@ -6,11 +6,13 @@
 
 pub mod constants;
 pub mod descriptor;
+pub mod layout;
 
 pub use descriptor::Descriptor;
 
 use anyhow::{bail, Context, Result};
 use constants::*;
+use layout::{StoreLayout, LARGEST_OBJECT_SIZE};
 use std::collections::{HashMap, HashSet};
 
 use crate::orchestrator::BLOB_SIZE_C_BIT;
@@ -71,10 +73,10 @@ impl Object {
     /// (`YBLOB_MAGIC` or `PQ_MAGIC`).
     pub fn from_bytes_with_magic(index: u8, data: &[u8], expected_magic: u32) -> Result<Self> {
         let object_size = data.len();
-        if !(OBJECT_MIN_SIZE..=OBJECT_MAX_SIZE).contains(&object_size) {
+        if !(OBJECT_MIN_SIZE..=LARGEST_OBJECT_SIZE).contains(&object_size) {
             bail!(
                 "object {index}: invalid size {object_size} \
-                 (expected {OBJECT_MIN_SIZE}..={OBJECT_MAX_SIZE})"
+                 (expected {OBJECT_MIN_SIZE}..={LARGEST_OBJECT_SIZE})"
             );
         }
 
@@ -180,7 +182,8 @@ impl Object {
     /// - Head chunk: `0x17 + name_len + payload_len` bytes.
     /// - Continuation chunk: `0x0B + payload_len` bytes.
     ///
-    /// The result is always in the range `OBJECT_MIN_SIZE`..=`OBJECT_MAX_SIZE`.
+    /// The result is always in the range `OBJECT_MIN_SIZE`..=`LARGEST_OBJECT_SIZE`;
+    /// the store's layout keeps it within the device's maximum.
     pub fn to_bytes(&self) -> Vec<u8> {
         if self.age == 0 {
             // Empty-slot sentinel: 9-byte common header only.
@@ -196,7 +199,7 @@ impl Object {
             // Head chunk: headers + name + payload.
             let name_bytes = self.blob_name.as_bytes();
             let total = (BLOB_NAME_O + name_bytes.len() + self.payload.len())
-                .clamp(OBJECT_MIN_SIZE, OBJECT_MAX_SIZE);
+                .clamp(OBJECT_MIN_SIZE, LARGEST_OBJECT_SIZE);
             let mut buf = vec![0u8; total];
             write_u32_le(&mut buf, MAGIC_O, self.yblob_magic);
             buf[OBJECT_COUNT_O] = self.object_count;
@@ -222,7 +225,7 @@ impl Object {
         } else {
             // Continuation chunk: headers + payload.
             let total = (CONTINUATION_PAYLOAD_O + self.payload.len())
-                .clamp(OBJECT_MIN_SIZE, OBJECT_MAX_SIZE);
+                .clamp(OBJECT_MIN_SIZE, LARGEST_OBJECT_SIZE);
             let mut buf = vec![0u8; total];
             write_u32_le(&mut buf, MAGIC_O, self.yblob_magic);
             buf[OBJECT_COUNT_O] = self.object_count;
@@ -267,20 +270,17 @@ impl Object {
         };
     }
 
-    /// Maximum payload capacity in a head chunk given a name of `name_len` bytes.
-    ///
-    /// Uses `OBJECT_MAX_SIZE` (the hard limit) regardless of the `object_size`
-    /// argument, which is ignored and retained only for call-site compatibility.
-    pub fn head_payload_capacity(_object_size: usize, name_len: usize) -> usize {
-        OBJECT_MAX_SIZE.saturating_sub(BLOB_NAME_O + name_len)
+    /// Maximum payload capacity in a head chunk given a name of `name_len`
+    /// bytes, in objects of at most `max_object_size` bytes (the layout's
+    /// limit, spec 0054 S5).
+    pub fn head_payload_capacity(max_object_size: usize, name_len: usize) -> usize {
+        max_object_size.saturating_sub(BLOB_NAME_O + name_len)
     }
 
-    /// Maximum payload capacity in a continuation chunk.
-    ///
-    /// Uses `OBJECT_MAX_SIZE` (the hard limit).  The `object_size` argument is
-    /// ignored and retained only for call-site compatibility.
-    pub fn continuation_payload_capacity(_object_size: usize) -> usize {
-        OBJECT_MAX_SIZE.saturating_sub(CONTINUATION_PAYLOAD_O)
+    /// Maximum payload capacity in a continuation chunk, in objects of at
+    /// most `max_object_size` bytes.
+    pub fn continuation_payload_capacity(max_object_size: usize) -> usize {
+        max_object_size.saturating_sub(CONTINUATION_PAYLOAD_O)
     }
 
     /// Returns `BLOB_SIZE_C_BIT` when the blob is compressed, 0 otherwise.
@@ -381,12 +381,18 @@ impl StoreKind {
         }
     }
 
-    /// The object ID of chunk 0.
-    pub fn first_object_id(&self) -> u32 {
+    /// The layout index of chunk 0: a post-quantum store's descriptor
+    /// takes object 0 (spec 0028, D13).
+    pub fn first_index(&self) -> u8 {
         match self {
-            Self::Legacy => OBJECT_ID_ZERO,
-            Self::PostQuantum(_) => PQ_FIRST_CHUNK_ID,
+            Self::Legacy => 0,
+            Self::PostQuantum(_) => 1,
         }
+    }
+
+    /// The object ID of chunk 0 in `layout`.
+    pub fn first_object_id(&self, layout: &StoreLayout) -> u32 {
+        layout.object_id(self.first_index())
     }
 
     pub fn is_post_quantum(&self) -> bool {
@@ -399,6 +405,9 @@ impl StoreKind {
 pub struct Store {
     pub kind: StoreKind,
     pub reader: String,
+    /// Where the store's objects are on this token family, and their limits
+    /// (spec 0054 S13.5).
+    pub layout: StoreLayout,
     pub object_size: usize,
     pub object_count: u8,
     pub store_key_slot: u8,
@@ -437,21 +446,25 @@ impl Store {
         // A whole read under the card lock sees the store between two
         // writes, never in the middle of one (spec 0048).
         let _lock = piv.exclusive(reader)?;
-        let first_id = OBJECT_ID_ZERO;
+        let layout = piv.family(reader).profile().store;
+        let first_id = layout.base;
         let raw = match piv.read_object(reader, first_id) {
             Ok(raw) => raw,
             // No store header: a YubiKey not set up for yb (as `yb fsck`
             // reports it), not an unexpected card error.
             Err(e) if is_absent(&e) => {
-                return Err(crate::errors::YbError::new("no store on this YubiKey")
-                    .why("it is not set up for yb")
-                    .fix("run `yb format` to create one")
-                    .into())
+                return Err(crate::errors::YbError::new(format!(
+                    "no store on this {}",
+                    piv.family(reader)
+                ))
+                .why("it is not set up for yb")
+                .fix("run `yb format` to create one")
+                .into())
             }
             Err(e) => return Err(e.context(format!("reading object 0x{first_id:06x}"))),
         };
         if raw.len() >= 4 && read_u32_le(&raw, MAGIC_O)? == PQ_MAGIC {
-            return Self::from_device_post_quantum(reader, piv, &raw);
+            return Self::from_device_post_quantum(reader, piv, layout, &raw);
         }
 
         let first =
@@ -463,8 +476,14 @@ impl Store {
 
         let mut objects = vec![first.clone()];
         let mut missing = Vec::new();
+        if object_count > layout.objects {
+            bail!(
+                "the store header records {object_count} objects, more than the {} this device has",
+                layout.objects
+            );
+        }
         for i in 1..object_count {
-            let id = OBJECT_ID_ZERO + i as u32;
+            let id = layout.object_id(i);
             let raw = match piv.read_object(reader, id) {
                 Ok(raw) => raw,
                 // A write the card refused for lack of memory deletes its
@@ -488,6 +507,7 @@ impl Store {
         Ok(Self {
             kind: StoreKind::Legacy,
             reader: reader.to_owned(),
+            layout,
             object_size,
             object_count,
             store_key_slot,
@@ -498,12 +518,23 @@ impl Store {
     }
 
     /// Read a post-quantum store whose descriptor (object 0) is `raw0`.
-    fn from_device_post_quantum(reader: &str, piv: &dyn PivBackend, raw0: &[u8]) -> Result<Self> {
+    fn from_device_post_quantum(
+        reader: &str,
+        piv: &dyn PivBackend,
+        layout: StoreLayout,
+        raw0: &[u8],
+    ) -> Result<Self> {
         let descriptor = Descriptor::from_bytes(raw0).context("parsing the store descriptor")?;
         let object_count = descriptor.object_count;
+        if object_count >= layout.objects {
+            bail!(
+                "the store descriptor records {object_count} chunks, more than this device has room for"
+            );
+        }
         let mut store = Self {
             kind: StoreKind::PostQuantum(Box::new(descriptor)),
             reader: reader.to_owned(),
+            layout,
             object_size: OBJECT_MIN_SIZE,
             object_count,
             store_key_slot: 0,
@@ -539,7 +570,7 @@ impl Store {
 
     /// The PIV object ID of chunk `index`.
     pub fn object_id(&self, index: u8) -> u32 {
-        self.kind.first_object_id() + u32::from(index)
+        self.kind.first_object_id(&self.layout) + u32::from(index)
     }
 
     /// The post-quantum descriptor, if this is a post-quantum store.
@@ -563,10 +594,18 @@ impl Store {
         management_key: &str,
     ) -> Result<Self> {
         let _lock = piv.exclusive(reader)?;
+        let layout = piv.family(reader).profile().store;
+        if object_count > layout.legacy_max {
+            bail!(
+                "a store on this device has at most {} objects, not {object_count}",
+                layout.legacy_max
+            );
+        }
         // Build a temporary store (no objects yet) so we can use make_object.
         let mut store = Self {
             kind: StoreKind::Legacy,
             reader: reader.to_owned(),
+            layout,
             object_size: OBJECT_MIN_SIZE,
             object_count,
             store_key_slot,
@@ -600,11 +639,19 @@ impl Store {
         management_key: &str,
     ) -> Result<Self> {
         let _lock = piv.exclusive(reader)?;
+        let layout = piv.family(reader).profile().store;
         let object_count = descriptor.object_count;
+        if object_count > layout.pq_max_chunks {
+            bail!(
+                "a post-quantum store on this device has at most {} chunks, not {object_count}",
+                layout.pq_max_chunks
+            );
+        }
         let descriptor_bytes = descriptor.to_bytes();
         let mut store = Self {
             kind: StoreKind::PostQuantum(Box::new(descriptor)),
             reader: reader.to_owned(),
+            layout,
             object_size: OBJECT_MIN_SIZE,
             object_count,
             store_key_slot: 0,
@@ -623,7 +670,7 @@ impl Store {
         store.write_dirty(piv, management_key, false, &[])?;
         // Objects of an earlier, larger store would stay behind, holding
         // card memory: delete them, but only objects yb wrote (a yb magic).
-        for id in store.object_id(object_count)..=LAST_YB_OBJECT_ID {
+        for id in store.object_id(object_count)..=layout.last_object_id() {
             if let Ok(raw) = piv.read_object(reader, id) {
                 let magic = (raw.len() >= 4)
                     .then(|| read_u32_le(&raw, MAGIC_O).ok())
@@ -634,7 +681,7 @@ impl Store {
                 }
             }
         }
-        piv.write_object(reader, OBJECT_ID_ZERO, &descriptor_bytes, management_key)
+        piv.write_object(reader, layout.base, &descriptor_bytes, management_key)
             .context("writing the store descriptor")?;
         Ok(store)
     }
@@ -764,7 +811,7 @@ impl Store {
 
         for (written, idx) in dirty.iter().enumerate() {
             let obj = &mut self.objects[*idx as usize];
-            let id = self.kind.first_object_id() + obj.index as u32;
+            let id = self.kind.first_object_id(&self.layout) + obj.index as u32;
             let data = obj.to_bytes();
             let result = piv.write_object(&self.reader, id, &data, management_key);
             if note_partial && written > 0 {

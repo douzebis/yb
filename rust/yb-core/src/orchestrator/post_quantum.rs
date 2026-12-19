@@ -446,7 +446,7 @@ pub fn rewrap_management_key(
     updated.mgmt_wrapped = wrapped;
     // Under the card lock, the descriptor must still be the one read
     // (spec 0048): else another program rewrote it meanwhile.
-    let zero = crate::store::constants::OBJECT_ID_ZERO;
+    let zero = piv.family(reader).profile().store.base;
     let _lock = piv.exclusive(reader)?;
     if piv.read_object(reader, zero)? != descriptor.to_bytes() {
         bail!("the store descriptor changed meanwhile; nothing was written");

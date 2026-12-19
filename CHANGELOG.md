@@ -12,6 +12,25 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Thales SafeNet eToken Fusion NFC PIV support** (spec 0054): detected
+  next to YubiKeys, listed with its family, printed serial and label;
+  every command works on it (legacy and post-quantum stores, `--protect`,
+  rotation, `fsck`, `self-test`), with its own object layout (20 objects
+  of up to 32,763 bytes), slot 9D without a certificate, the AES-128
+  challenge flow, a guard on the management key's 16 tries
+  (`--allow-low-management-key-attempts`), a reset that leaves no private
+  key, and a memory check before each store.
+- **libyubiblob 0.6.0** (ABI version 2): `Device.serial_text`, and
+  `yubiblob_open_serial` for a serial given as text.
+
+### Changed
+
+- **Serials are text:** `--serial` takes an eToken's printed serial as
+  well as a YubiKey's number; two devices showing the same serial are
+  never picked at random.
+
 ## [0.7.2] — 2026-10-22
 
 No change to yb, yb-core or libyubiblob: this release is for packagers.

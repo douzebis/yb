@@ -35,6 +35,9 @@ test named there exists.
 | [0019](0019-unencrypted-blobs-are-readable-without-any-pin.md) | Unencrypted Blobs Are Readable Without Any PIN |
 | [0020](0020-operations-are-serializable.md) | yb's Operations Are Serializable |
 | [0021](0021-a-snapshot-never-plans-a-write.md) | A Snapshot Never Plans a Write |
+| [0022](0022-a-reset-leaves-no-private-key.md) | A Reset Leaves No Private Key |
+| [0023](0023-no-try-is-spent-to-learn-a-default.md) | No Try Is Spent to Learn a Default |
+| [0024](0024-the-management-key-is-not-tried-with-few-attempts-left.md) | The Management Key Is Not Tried With Few Attempts Left |
 
 ## Not guaranteed
 

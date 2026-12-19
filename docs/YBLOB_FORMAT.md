@@ -51,6 +51,15 @@ Chunks are stored in consecutive PIV data object IDs starting at `0x5F_0000`:
 
 The default store uses 32 objects (`0x5F_0000`–`0x5F_001F`).
 
+Where a store's objects live, and how many there may be, depends on the
+device family, not on the format (spec 0054): nothing in the objects
+records it.
+
+| Family | Object IDs | Legacy store | Post-quantum store |
+|---|---|---|---|
+| YubiKey | from `0x5F_0000` | up to 32 objects | descriptor + up to 32 chunks (`0x5F_0000`–`0x5F_0020`) |
+| Thales eToken Fusion | `0x5F_FF20`–`0x5F_FF33` | up to 20 objects | descriptor + up to 19 chunks |
+
 ### Object size
 
 Each PIV object is written at exactly the size its content requires:
@@ -58,11 +67,15 @@ Each PIV object is written at exactly the size its content requires:
 | Chunk type | Minimum | Maximum |
 |---|---|---|
 | Empty sentinel | 9 bytes | 9 bytes |
-| Head chunk | 23 + name_len + 1 bytes | 3,063 bytes |
-| Continuation chunk | 12 bytes | 3,063 bytes |
+| Head chunk | 23 + name_len + 1 bytes | the device's maximum |
+| Continuation chunk | 12 bytes | the device's maximum |
 
-The maximum of 3,063 bytes derives from the YubiKey APDU buffer (3,072 bytes)
-minus 9 bytes of BER-TLV framing overhead (`5C 03 …` + `53 82 HH LL`).
+The device's maximum object size is 3,063 bytes on a YubiKey: its APDU
+buffer (3,072 bytes) minus 9 bytes of BER-TLV framing overhead (`5C 03 …`
++ `53 82 HH LL`).  It is 32,763 bytes on a Thales eToken Fusion (tested),
+whose free memory (about 110 KB, reported by the token) bounds the whole
+store instead.  Blob sizes are 24-bit, so larger objects need no format
+change.
 
 Object sizes are not encoded in the chunk header; each object's length is
 inferred from the byte length returned by the PIV `GET DATA` command.

@@ -38,7 +38,8 @@ pub type DevicePicker = Box<
 /// Plain configuration options for `Context::new`.
 #[derive(Debug, Default)]
 pub struct ContextOptions {
-    pub serial: Option<u32>,
+    /// The serial to select, as text (spec 0054 S10).
+    pub serial: Option<String>,
     pub reader: Option<String>,
     pub management_key: Option<Zeroizing<String>>,
     pub pin: Option<String>,
@@ -100,7 +101,12 @@ pub const MANAGEMENT_KEY_NOT_FOUND: &str =
 /// Outcome of [`Context::check_slot_key`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKeyCheck {
+    /// A family that keeps yb's public key in a certificate (YubiKey) has
+    /// none in the slot.
     NoCertificate,
+    /// A family that writes no certificate (eToken, spec 0054 S11) has no
+    /// key in the slot.
+    NoKey,
     Match,
     Mismatch,
 }
@@ -155,10 +161,9 @@ impl PostQuantumSession {
 
 pub struct Context {
     pub reader: String,
-    pub serial: u32,
-    /// Firmware version of the selected YubiKey, as reported by the device
-    /// list (e.g. "5.4.3").  Only the unexpected-error report uses it.
-    pub firmware: String,
+    /// The selected device, as listed (family, serial, version; spec 0054
+    /// S13.2).
+    pub device: DeviceInfo,
     /// Held in zeroizing memory (spec 0034 G1).
     pub management_key: Option<Zeroizing<String>>,
     /// Which factory-default credentials were still active at startup.
@@ -191,8 +196,12 @@ pub struct Context {
     pub piv: Arc<dyn PivBackend>,
     pub debug: bool,
     pub quiet: bool,
-    /// How the management key is protected, from ADMIN DATA at startup.
+    /// How the management key is protected, from ADMIN DATA (or, on an
+    /// eToken, PRINTED's metadata) at startup.
     pub protection: ProtectionMode,
+    /// PRINTED holds data that isn't a management key (an eToken whose
+    /// PRINTED another tool wrote, spec 0054 S6).
+    pub foreign_printed: bool,
     /// The management key for writes, once resolved (see
     /// [`Context::management_key_for_write`]).
     resolved: RefCell<Option<ResolvedKey>>,
@@ -203,6 +212,31 @@ pub struct Context {
 }
 
 impl Context {
+    /// The selected device's serial, as text (spec 0054 S10).
+    pub fn serial(&self) -> &str {
+        &self.device.serial
+    }
+
+    /// The selected device's firmware or applet version ("5.4.3",
+    /// "v4.00").  Only reports use it.
+    pub fn firmware(&self) -> &str {
+        &self.device.version
+    }
+
+    /// How many connected PIV devices are of the selected device's family
+    /// (FIDO2 pairing, spec 0054 S3); 1 if they can't be listed.
+    pub fn piv_same_family(&self) -> usize {
+        self.piv
+            .list_devices()
+            .map(|d| d.iter().filter(|d| d.family == self.device.family).count())
+            .unwrap_or(1)
+    }
+
+    /// The selected device's family.
+    pub fn family(&self) -> crate::piv::DeviceFamily {
+        self.device.family
+    }
+
     /// Build a Context from global CLI options, selecting the device.
     ///
     /// `pin` is the PIN resolved from non-interactive sources (env var, stdin,
@@ -229,12 +263,11 @@ impl Context {
             &*device_picker,
         )?;
 
-        let (defaults, protection) = probe_card(&selected_reader, piv.as_ref());
+        let (defaults, protection_state) = probe_card(&selected_reader, piv.as_ref());
 
         Ok(Self {
             reader: selected_reader,
-            serial: device.serial,
-            firmware: device.version.clone(),
+            device: device.clone(),
             management_key: opts.management_key,
             defaults,
             allow_defaults: opts.allow_defaults,
@@ -249,7 +282,8 @@ impl Context {
             piv,
             debug,
             quiet,
-            protection,
+            protection: protection_state.mode,
+            foreign_printed: protection_state.foreign_printed,
             resolved: RefCell::new(None),
             flash_handle,
         })
@@ -277,12 +311,11 @@ impl Context {
             _ => bail!("multiple devices in backend — use Context::new with --serial"),
         };
         let reader = device.reader.clone();
-        let (defaults, protection) = probe_card(&reader, backend.as_ref());
+        let (defaults, protection_state) = probe_card(&reader, backend.as_ref());
 
         Ok(Self {
             reader,
-            serial: device.serial,
-            firmware: device.version.clone(),
+            device: device.clone(),
             management_key: None,
             defaults,
             allow_defaults: false,
@@ -297,7 +330,8 @@ impl Context {
             piv: backend,
             debug,
             quiet: false,
-            protection,
+            protection: protection_state.mode,
+            foreign_printed: protection_state.foreign_printed,
             resolved: RefCell::new(None),
             flash_handle: None,
         })
@@ -372,9 +406,11 @@ impl Context {
     /// FIDO2 side"), its attempts checked, and the FIDO2 PIN.
     #[cfg(not(windows))]
     pub fn post_quantum_session(&self) -> Result<PostQuantumSession> {
-        let piv_yubikeys = self.piv.list_devices().map(|d| d.len()).unwrap_or(1);
-        let device =
-            crate::fido2::pairing::open_yubikey(self.serial, piv_yubikeys, &*self.on_touch)?;
+        let device = crate::fido2::pairing::open_paired(
+            &self.device,
+            self.piv_same_family(),
+            &*self.on_touch,
+        )?;
         self.check_fido2_pin_attempts(&device)?;
         let Some(pin) = self.require_fido2_pin()? else {
             bail!("the FIDO2 PIN is required (prompt, --pin-stdin or YB_PIN)");
@@ -445,6 +481,12 @@ impl Context {
             return Ok(r.key.clone());
         }
         self.ensure_supported_protection()?;
+        if self.foreign_printed && !self.quiet {
+            eprintln!(
+                "yb: warning: PRINTED holds data that isn't a management key (written by \
+                 another tool); yb leaves it alone"
+            );
+        }
         let resolved = self.resolve_management_key()?;
         let key = resolved.key.clone();
         *self.resolved.borrow_mut() = Some(resolved);
@@ -487,6 +529,15 @@ impl Context {
         };
         let has_printed_keys = printed.current.is_some() || printed.previous.is_some();
 
+        // The factory key, unless a failure would cost a try that might
+        // not be regained: on a family whose management key has a retry
+        // counter (an eToken), only with every try left (spec 0054 S4).
+        let factory = auxiliaries::default_management_key(&self.reader, piv);
+        let factory_allowed = !self.family().profile().management_key_tries
+            || matches!(
+                piv.credential_status(&self.reader).mgmt.tries,
+                Some((left, max)) if left == max
+            );
         let candidates = [
             (
                 printed.current.as_ref().map(|k| k.as_str()),
@@ -497,7 +548,7 @@ impl Context {
                 KeySource::PrintedPrevious,
             ),
             (
-                Some(auxiliaries::DEFAULT_MANAGEMENT_KEY),
+                factory_allowed.then_some(factory),
                 KeySource::FactoryDefault,
             ),
         ];
@@ -505,7 +556,7 @@ impl Context {
             let Some(key) = key.filter(|k| accepts(k)) else {
                 continue;
             };
-            let repairs = if key == auxiliaries::DEFAULT_MANAGEMENT_KEY {
+            let repairs = if key == factory {
                 // The factory key needs no protection: drop any key left in
                 // PRINTED (e.g. a switch from the factory key that did not
                 // take effect).
@@ -529,9 +580,16 @@ impl Context {
             };
             return Ok(ResolvedKey::new(key, source, repairs));
         }
-        Err(YbError::new(MANAGEMENT_KEY_NOT_FOUND)
-            .fix("set YB_MANAGEMENT_KEY")
-            .into())
+        let error = YbError::new(MANAGEMENT_KEY_NOT_FOUND).fix("set YB_MANAGEMENT_KEY");
+        if !factory_allowed {
+            return Err(error
+                .why(
+                    "yb tries the factory key only while the management key has every \
+                     try left; a failure would cost one of its 16 tries",
+                )
+                .into());
+        }
+        Err(error.into())
     }
 
     /// Whether the management key is already PIN-protected (spec 0023
@@ -544,7 +602,10 @@ impl Context {
     /// as for a key read from PRINTED.
     pub fn management_key_protected(&self) -> Result<bool> {
         let key = self.management_key_for_write()?;
-        if key.eq_ignore_ascii_case(auxiliaries::DEFAULT_MANAGEMENT_KEY) {
+        if key.eq_ignore_ascii_case(auxiliaries::default_management_key(
+            &self.reader,
+            self.piv.as_ref(),
+        )) {
             return Ok(false);
         }
         match self.management_key_source() {
@@ -638,7 +699,7 @@ impl Context {
             }
         };
 
-        if repairs.flags {
+        if repairs.flags && self.family().profile().has_admin_data {
             match auxiliaries::admin_data_with_stored_key(reader, piv, true)
                 .and_then(|data| piv.write_object(reader, auxiliaries::OBJ_ADMIN_DATA, &data, &key))
             {
@@ -675,12 +736,21 @@ impl Context {
     pub fn check_slot_key(&self, slot: u8) -> Result<SlotKeyCheck> {
         use p256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
 
-        let Ok(cert_der) = self.piv.read_certificate(&self.reader, slot) else {
-            return Ok(SlotKeyCheck::NoCertificate);
+        let public_key = if self.family().profile().writes_certificate {
+            let Ok(cert_der) = self.piv.read_certificate(&self.reader, slot) else {
+                return Ok(SlotKeyCheck::NoCertificate);
+            };
+            parse_ec_public_key_from_cert_der(&cert_der).with_context(|| {
+                format!("the certificate in slot 0x{slot:02x} does not hold an EC P-256 key")
+            })?
+        } else {
+            // The public key comes from the key itself: the check proves
+            // the key works and is P-256 (invariant 0008, spec 0054 S11).
+            match self.piv.read_public_key(&self.reader, slot) {
+                Ok(pk) => pk,
+                Err(_) => return Ok(SlotKeyCheck::NoKey),
+            }
         };
-        let public_key = parse_ec_public_key_from_cert_der(&cert_der).with_context(|| {
-            format!("the certificate in slot 0x{slot:02x} does not hold an EC P-256 key")
-        })?;
         let digest: [u8; 32] = rand::random();
         let pin = self.require_pin()?;
         let raw = self
@@ -709,11 +779,9 @@ impl Context {
 
     /// Retrieve the YubiKey's public key from the given PIV slot.
     pub fn get_public_key(&self, slot: u8) -> Result<PublicKey> {
-        let cert_der = self
-            .piv
-            .read_certificate(&self.reader, slot)
-            .with_context(|| format!("reading certificate from slot 0x{slot:02x}"))?;
-        parse_ec_public_key_from_cert_der(&cert_der)
+        self.piv
+            .read_public_key(&self.reader, slot)
+            .with_context(|| format!("reading the public key of slot 0x{slot:02x}"))
     }
 }
 
@@ -729,13 +797,13 @@ impl Context {
 fn probe_card(
     reader: &str,
     piv: &dyn PivBackend,
-) -> (auxiliaries::DefaultCredentials, ProtectionMode) {
+) -> (auxiliaries::DefaultCredentials, crate::piv::ProtectionState) {
     let defaults = if std::env::var("YB_SKIP_DEFAULT_CHECK").is_ok() {
         auxiliaries::DefaultCredentials::default()
     } else {
         auxiliaries::detect_default_credentials(reader, piv)
     };
-    (defaults, auxiliaries::detect_protection_mode(reader, piv))
+    (defaults, piv.protection_state(reader))
 }
 
 /// The PIN a `Context` starts with: an explicit one always wins; otherwise
@@ -755,7 +823,7 @@ fn initial_pin(
 #[allow(clippy::type_complexity)]
 fn select_device(
     devices: &[DeviceInfo],
-    serial: Option<&u32>,
+    serial: Option<&String>,
     reader: Option<&str>,
     piv: &Arc<dyn PivBackend>,
     device_picker: &dyn Fn(
@@ -766,11 +834,30 @@ fn select_device(
     >,
 ) -> Result<(DeviceInfo, String, Option<Box<dyn crate::piv::FlashHandle>>)> {
     if let Some(s) = serial {
-        let dev = devices.iter().find(|d| &d.serial == s).ok_or_else(|| {
-            // Not echoing the serial: it would end up in pasted reports.
-            YbError::new("no connected YubiKey has the requested serial number")
-                .fix("`ykman list --serials` lists the connected YubiKeys")
-        })?;
+        let matching: Vec<&DeviceInfo> = devices.iter().filter(|d| &d.serial == s).collect();
+        let dev = match matching.as_slice() {
+            [] => {
+                // Not echoing the serial: it would end up in pasted reports.
+                return Err(YbError::new(
+                    "no connected security key has the requested serial number",
+                )
+                .fix("`yb list-readers` lists the connected security keys")
+                .into());
+            }
+            [d] => *d,
+            // Two devices showing the same serial (an eToken's printed
+            // serial can be rewritten): never pick one (spec 0054 S10,
+            // invariant 0007).
+            several => {
+                let readers: Vec<&str> = several.iter().map(|d| d.reader.as_str()).collect();
+                return Err(YbError::new(format!(
+                    "several connected security keys show this serial: {}",
+                    readers.join(", ")
+                ))
+                .fix("select the device with --reader")
+                .into());
+            }
+        };
         return Ok((dev.clone(), dev.reader.clone(), None));
     }
 

@@ -5,10 +5,16 @@
 //! Hardware PIV backend — communicates directly with the YubiKey PIV applet
 //! via PC/SC APDUs (NIST SP 800-73-4).  No external subprocesses required.
 
-use super::{session, tlv, CardLock, DeviceInfo, FlashHandle, MgmtAlgo, PinRef, PivBackend};
+use super::virtual_etoken::{VirtualETokenState, VirtualETokenTransport, VIRTUAL_ETOKEN_READER};
+use super::{
+    session, tlv, CardLock, CredentialStatus, DeviceFamily, DeviceInfo, FlashHandle, MemoryReport,
+    MgmtAlgo, PinRef, PivBackend, ProtectionState, ResetCredentials,
+};
+use crate::auxiliaries::ProtectionMode;
 use crate::errors::{CardError, CardOp, PcscOp};
 use anyhow::{bail, Context, Result};
-use session::{serial_from_reader, version_from_reader, PcscSession, SELECT_PIV};
+use session::{PcscSession, SELECT_PIV};
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -25,6 +31,11 @@ use std::thread::ThreadId;
 /// that one, locked connection.
 pub struct HardwarePiv {
     held: Mutex<Vec<Held>>,
+    /// Each reader's family, from discovery or first use (spec 0054
+    /// S13.2).
+    families: Mutex<HashMap<String, DeviceFamily>>,
+    /// A virtual eToken in place of PC/SC (tests, spec 0054 S13.7).
+    virtual_etoken: Option<Arc<Mutex<VirtualETokenState>>>,
 }
 
 /// A connection kept open by [`PivBackend::exclusive`].
@@ -39,7 +50,59 @@ impl HardwarePiv {
     pub fn new() -> Self {
         Self {
             held: Mutex::new(Vec::new()),
+            families: Mutex::new(HashMap::new()),
+            virtual_etoken: None,
         }
+    }
+
+    /// A backend whose only reader holds a virtual eToken (spec 0054
+    /// S13.7): the same code as on a real token, below the APDUs.
+    pub fn virtual_etoken(state: VirtualETokenState) -> Self {
+        Self {
+            virtual_etoken: Some(Arc::new(Mutex::new(state))),
+            ..Self::new()
+        }
+    }
+
+    /// The virtual eToken's state (tests).
+    pub fn virtual_etoken_state(&self) -> Option<VirtualETokenState> {
+        self.virtual_etoken
+            .as_ref()
+            .map(|s| s.lock().unwrap().clone())
+    }
+
+    /// A connection to `reader`: PC/SC, or the virtual eToken.
+    fn connect(&self, reader: &str) -> Result<PcscSession> {
+        match &self.virtual_etoken {
+            Some(state) if reader == VIRTUAL_ETOKEN_READER => PcscSession::with_transport(
+                Box::new(VirtualETokenTransport::new(Arc::clone(state))),
+            ),
+            Some(_) => Err(CardError::Pcsc {
+                op: PcscOp::Connect,
+                code: crate::errors::PcscCode::NoReaders,
+            }
+            .into()),
+            None => PcscSession::open(reader),
+        }
+    }
+
+    /// Open a session on `reader` with its family set: the cached one, or
+    /// detected on this very session.
+    fn open_session(&self, reader: &str) -> Result<PcscSession> {
+        let mut session = self.connect(reader)?;
+        let known = self.families.lock().unwrap().get(reader).copied();
+        session.family = match known {
+            Some(family) => family,
+            None => {
+                let family = detect_family(&mut session)?;
+                self.families
+                    .lock()
+                    .unwrap()
+                    .insert(reader.to_owned(), family);
+                family
+            }
+        };
+        Ok(session)
     }
 
     /// Run `f` on the calling thread's held connection to `reader`, or on
@@ -65,7 +128,7 @@ impl HardwarePiv {
         if find_held(&mut self.held.lock().unwrap(), reader).is_some() {
             bail!("a second connection to the YubiKey while holding it (bug)");
         }
-        PcscSession::open(reader)
+        self.open_session(reader)
     }
 }
 
@@ -104,7 +167,7 @@ impl PivBackend for HardwarePiv {
             h.depth += 1;
             return Ok(CardLock::new(release));
         }
-        let session = PcscSession::open(reader)?;
+        let session = self.open_session(reader)?;
         self.held.lock().unwrap().push(Held {
             reader: reader.to_owned(),
             thread: std::thread::current().id(),
@@ -115,6 +178,9 @@ impl PivBackend for HardwarePiv {
     }
 
     fn list_readers(&self) -> Result<Vec<String>> {
+        if self.virtual_etoken.is_some() {
+            return Ok(vec![VIRTUAL_ETOKEN_READER.to_owned()]);
+        }
         let ctx = pcsc::Context::establish(pcsc::Scope::User)
             .map_err(|e| CardError::pcsc(PcscOp::Establish, e))?;
         let mut buf = vec![0u8; 65536];
@@ -132,16 +198,83 @@ impl PivBackend for HardwarePiv {
         let readers = self.list_readers()?;
         let mut devices = Vec::new();
         for reader in &readers {
-            if let Ok(serial) = serial_from_reader(reader) {
-                let version = version_from_reader(reader).unwrap_or_else(|| "unknown".to_owned());
-                devices.push(DeviceInfo {
-                    serial,
-                    version,
-                    reader: reader.clone(),
-                });
+            // A reader holding no supported token is ignored, as before.
+            if let Ok(info) = self.with_session(reader, |s| identify(s, reader)) {
+                devices.push(info);
             }
         }
         Ok(devices)
+    }
+
+    fn save_fixture(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(state) = &self.virtual_etoken {
+            let yaml = state.lock().unwrap().to_yaml()?;
+            std::fs::write(path, yaml).with_context(|| format!("writing fixture {path:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn load_fixture(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(state) = &self.virtual_etoken {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading fixture {path:?}"))?;
+            *state.lock().unwrap() = VirtualETokenState::from_yaml(&text)?;
+        }
+        Ok(())
+    }
+
+    fn family(&self, reader: &str) -> DeviceFamily {
+        if let Some(family) = self.families.lock().unwrap().get(reader) {
+            return *family;
+        }
+        self.with_session(reader, |s| Ok(s.family))
+            .unwrap_or_default()
+    }
+
+    fn read_public_key(&self, reader: &str, slot: u8) -> Result<p256::PublicKey> {
+        match self.family(reader) {
+            DeviceFamily::YubiKey => {
+                let cert_der = self.read_certificate(reader, slot)?;
+                crate::context::parse_ec_public_key_from_cert_der(&cert_der)
+            }
+            DeviceFamily::ETokenFusion => {
+                let point = self.with_session(reader, |s| s.etoken_read_public_key(slot))?;
+                p256::PublicKey::from_sec1_bytes(&point)
+                    .with_context(|| format!("the key in slot 0x{slot:02x} is not an EC P-256 key"))
+            }
+        }
+    }
+
+    fn credential_status(&self, reader: &str) -> CredentialStatus {
+        match self.family(reader) {
+            DeviceFamily::YubiKey => yubikey_credential_status(self, reader),
+            DeviceFamily::ETokenFusion => self
+                .with_session(reader, |s| s.etoken_credential_status())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn protection_state(&self, reader: &str) -> ProtectionState {
+        match self.family(reader) {
+            DeviceFamily::YubiKey => super::default_protection_state(self, reader),
+            DeviceFamily::ETokenFusion => self
+                .with_session(reader, etoken_protection_state)
+                .unwrap_or(ProtectionState {
+                    mode: ProtectionMode::Invalid,
+                    foreign_printed: false,
+                }),
+        }
+    }
+
+    fn memory(&self, reader: &str) -> Result<Option<MemoryReport>> {
+        match self.family(reader) {
+            DeviceFamily::YubiKey => Ok(None),
+            DeviceFamily::ETokenFusion => self.with_session(reader, |s| {
+                Ok(Some(MemoryReport {
+                    free: s.admin_free_memory()?,
+                }))
+            }),
+        }
     }
 
     fn read_object(&self, reader: &str, id: u32) -> Result<Vec<u8>> {
@@ -172,10 +305,41 @@ impl PivBackend for HardwarePiv {
     }
 
     fn change_reference(&self, reader: &str, which: PinRef, old: &str, new: &str) -> Result<()> {
-        self.with_session(reader, |session| session.change_reference(which, old, new))
+        self.with_session(reader, |session| match session.family {
+            DeviceFamily::YubiKey => session.change_reference(which, old, new),
+            DeviceFamily::ETokenFusion => session.etoken_change_reference(which, old, new),
+        })
+    }
+
+    fn reset_piv(&self, reader: &str, credentials: &ResetCredentials) -> Result<()> {
+        match self.family(reader) {
+            DeviceFamily::YubiKey => {
+                super::block_reference(|wrong| self.verify_pin(reader, wrong))?;
+                super::block_reference(|wrong| {
+                    self.change_reference(reader, PinRef::Puk, wrong, wrong)
+                })?;
+                self.reset_blocked_piv(reader)
+            }
+            // Never by blocking: an eToken's PUK only Thales can unblock
+            // (spec 0054 S7).
+            DeviceFamily::ETokenFusion => {
+                let (Some(key), Some(puk)) = (&credentials.management_key, &credentials.puk) else {
+                    bail!("resetting an eToken needs its management key and its PUK");
+                };
+                let store = DeviceFamily::ETokenFusion.profile().store;
+                let note = self.with_session(reader, |s| s.etoken_reset(key, puk, &store))?;
+                if let Some(note) = note {
+                    eprintln!("yb: note: {note}");
+                }
+                Ok(())
+            }
+        }
     }
 
     fn reset_blocked_piv(&self, reader: &str) -> Result<()> {
+        if self.family(reader) != DeviceFamily::YubiKey {
+            bail!("this device has no RESET command");
+        }
         self.with_session(reader, |session| {
             session.transmit_check(&[0x00, 0xFB, 0x00, 0x00], CardOp::ResetPiv)?;
             Ok(())
@@ -270,6 +434,20 @@ impl PivBackend for HardwarePiv {
         algo.check_key_len(&new_bytes)?;
         self.with_session(reader, |session| {
             session.authenticate_management_key(old_key_hex)?;
+            if session.family == DeviceFamily::ETokenFusion {
+                // Same algorithm and length only (spec 0054 S4).
+                let current = session.management_key_algorithm()?;
+                if current != algo {
+                    bail!(
+                        "an eToken keeps its management key's algorithm ({}), not {}",
+                        current.name(),
+                        algo.name()
+                    );
+                }
+                session.etoken_set_management_key(algo, &new_bytes)?;
+                session.forget_authentication();
+                return Ok(());
+            }
             // SET MANAGEMENT KEY: INS=0xFF, P1=0xFF, P2=0xFF (no touch)
             // Data: <algorithm id> 9B (management key tag) <len> <key bytes>
             let mut apdu = vec![
@@ -380,6 +558,15 @@ impl PivBackend for HardwarePiv {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop);
         let reader_owned = reader.to_owned();
+        if self.virtual_etoken.is_some() {
+            return Box::new(super::NoopFlash);
+        }
+        if self.family(reader) == DeviceFamily::ETokenFusion {
+            let _ = std::thread::Builder::new()
+                .name("yb-flash".to_owned())
+                .spawn(move || etoken_flash_loop(&reader_owned, &stop_clone));
+            return Box::new(HardwareFlash { stop });
+        }
 
         let _ = std::thread::Builder::new()
             .name("yb-flash".to_owned())
@@ -389,6 +576,146 @@ impl PivBackend for HardwarePiv {
 
         Box::new(HardwareFlash { stop })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Family detection and identity (spec 0054 S13.2)
+// ---------------------------------------------------------------------------
+
+/// The family of the token on `session`: a YubiKey answers GET SERIAL; an
+/// eToken Fusion's admin applet answers on channel 1.  Only SELECT and GET
+/// DATA-class commands, no try spent, nothing written (S1).
+fn detect_family(session: &mut PcscSession) -> Result<DeviceFamily> {
+    if yubikey_serial(session).is_some() {
+        return Ok(DeviceFamily::YubiKey);
+    }
+    if session.detect_etoken().is_some() {
+        return Ok(DeviceFamily::ETokenFusion);
+    }
+    bail!("not a supported security key")
+}
+
+/// GET SERIAL (Yubico, `00 F8`).
+fn yubikey_serial(session: &mut PcscSession) -> Option<u32> {
+    let resp = session.transmit_raw(&[0x00, 0xF8, 0x00, 0x00, 0x00]).ok()?;
+    match resp.as_slice() {
+        [a, b, c, d, 0x90, 0x00] => Some(u32::from_be_bytes([*a, *b, *c, *d])),
+        _ => None,
+    }
+}
+
+/// GET VERSION (Yubico, `00 FD`).
+fn yubikey_version(session: &mut PcscSession) -> Option<String> {
+    let resp = session.transmit_raw(&[0x00, 0xFD, 0x00, 0x00, 0x00]).ok()?;
+    match resp.as_slice() {
+        [a, b, c, 0x90, 0x00] => Some(format!("{a}.{b}.{c}")),
+        _ => None,
+    }
+}
+
+/// The device on `session`, as listed.
+fn identify(session: &mut PcscSession, reader: &str) -> Result<DeviceInfo> {
+    match session.family {
+        DeviceFamily::YubiKey => {
+            let serial =
+                yubikey_serial(session).ok_or_else(|| anyhow::anyhow!("GET SERIAL failed"))?;
+            let version = yubikey_version(session).unwrap_or_else(|| "unknown".to_owned());
+            Ok(DeviceInfo::yubikey(serial, version, reader))
+        }
+        DeviceFamily::ETokenFusion => {
+            let version = session.admin_version()?;
+            let usb_serial = usb_serial_from_reader(reader);
+            let text = |session: &mut PcscSession, id| {
+                session.get_data(id).ok().and_then(|raw| printable(&raw))
+            };
+            // The serial printed on the token; else the USB serial (S10).
+            let serial = text(session, ETOKEN_SERIAL)
+                .or_else(|| usb_serial.clone())
+                .ok_or_else(|| anyhow::anyhow!("an eToken without a serial"))?;
+            Ok(DeviceInfo {
+                family: DeviceFamily::ETokenFusion,
+                serial,
+                version,
+                reader: reader.to_owned(),
+                usb_serial,
+                label: session
+                    .get_data(ETOKEN_LABEL)
+                    .ok()
+                    .and_then(|raw| etoken_label(&raw)),
+            })
+        }
+    }
+}
+
+/// The eToken's printed serial (ASCII, e.g. "433RFL61") and label.
+const ETOKEN_SERIAL: u32 = 0x5F_FF13;
+const ETOKEN_LABEL: u32 = 0x5F_FF12;
+
+/// The label of an eToken, from its `5FFF12` record: a header, then
+/// entries `80 00 11 <id> <len> <text>` (entry 01: the product name, 02:
+/// the part number; tested on both tokens), e.g. "eToken Fusion NFC PIV
+/// (FUSANPIV40F21)".
+fn etoken_label(raw: &[u8]) -> Option<String> {
+    let mut entries = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while i + 5 <= raw.len() {
+        if raw[i..i + 3] == [0x80, 0x00, 0x11] {
+            let (id, len) = (raw[i + 3], usize::from(raw[i + 4]));
+            if let Some(value) = raw.get(i + 5..i + 5 + len) {
+                entries.insert(id, printable(value));
+                i += 5 + len;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let name = entries.get(&0x01).cloned().flatten()?;
+    Some(match entries.get(&0x02).cloned().flatten() {
+        Some(part) => format!("{name} ({part})"),
+        None => name,
+    })
+}
+
+/// `raw` as text, if it is non-empty printable ASCII.
+fn printable(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?.trim_end_matches('\0').trim();
+    (!text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() || c == ' '))
+        .then(|| text.to_owned())
+}
+
+/// The USB serial in a reader name such as "SafeNet eToken Fusion
+/// (130017000BH0S 37K) 00 00": what is between the parentheses (S3).
+pub(crate) fn usb_serial_from_reader(reader: &str) -> Option<String> {
+    let start = reader.find('(')? + 1;
+    let end = start + reader[start..].find(')')?;
+    let serial = reader[start..end].trim();
+    (!serial.is_empty()).then(|| serial.to_owned())
+}
+
+/// An eToken's protection, from PRINTED's metadata (internal tag
+/// `FFF309`), which needs neither PIN nor management key (spec 0054 S6):
+/// empty → not protected; holding a management-key record's size for the
+/// key's algorithm (`4 + n` or `6 + 2n` bytes) → protected, confirmed when
+/// the key is read; anything else → written by another tool.
+fn etoken_protection_state(session: &mut PcscSession) -> Result<ProtectionState> {
+    let md = session.admin_metadata(0xFF_F309)?;
+    let n = session.management_key_algorithm()?.key_len() as u32;
+    let (mode, foreign_printed) = match (md.state(), md.last_size) {
+        (Some(session::ObjectState::Empty), _) => (ProtectionMode::None, false),
+        (Some(session::ObjectState::Present), Some(size)) if size == 4 + n || size == 6 + 2 * n => {
+            (ProtectionMode::Standard, false)
+        }
+        _ => (ProtectionMode::None, true),
+    };
+    Ok(ProtectionState {
+        mode,
+        foreign_printed,
+    })
+}
+
+/// A YubiKey's credential status (GET METADATA).
+fn yubikey_credential_status(piv: &HardwarePiv, reader: &str) -> CredentialStatus {
+    super::metadata_credential_status(&|apdu| piv.send_apdu(reader, apdu).ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +843,33 @@ fn flash_loop(reader: &str, on_ms: u64, off_ms: u64, stop: &AtomicBool) {
     }
 }
 
+/// Blink an eToken's connector LED (spec 0054 S9): its LED flickers with
+/// PIV traffic, so a GET DATA on an empty object every 250 ms makes it
+/// blink (tested; it reads better than faster).  Each read on its own
+/// shared connection, with a transaction, and the card left as it is: SAC
+/// may hold the token too (S2b).  Any error ends the loop.
+fn etoken_flash_loop(reader: &str, stop: &AtomicBool) {
+    const GET_EMPTY: [u8; 11] = [
+        0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xFF, 0x33, 0x00,
+    ];
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(mut session) = PcscSession::open(reader) else {
+            return;
+        };
+        let _ = session.transmit_raw(&GET_EMPTY);
+        drop(session);
+        for _ in 0..25 {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // PIV slot → object ID mapping
 // ---------------------------------------------------------------------------
@@ -548,5 +902,39 @@ pub fn slot_to_object_id(slot: u8) -> Result<u32> {
         0x94 => Ok(0x5F_C11F),
         0x95 => Ok(0x5F_C120),
         _ => bail!("unsupported PIV slot 0x{slot:02x}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usb_serial_from_the_reader_name() {
+        assert_eq!(
+            usb_serial_from_reader("SafeNet eToken Fusion (130017000BH0S 37K) 00 00").as_deref(),
+            Some("130017000BH0S 37K")
+        );
+        assert_eq!(
+            usb_serial_from_reader("Yubico YubiKey OTP+FIDO+CCID 00 00"),
+            None
+        );
+    }
+
+    /// The USB-A token's `5FFF12`, as read (2026-12-19).
+    #[test]
+    fn etoken_label_record() {
+        let raw = hex::decode(
+            "FFFF00060400 01AF7880 001101 15 65546F6B656E20467573696F6E204E4643205049 56\
+             800011020D 46555341 4E504956 34304632 31 8000115904 47333232"
+                .split_whitespace()
+                .collect::<String>(),
+        )
+        .unwrap();
+        assert_eq!(
+            etoken_label(&raw).as_deref(),
+            Some("eToken Fusion NFC PIV (FUSANPIV40F21)")
+        );
+        assert_eq!(etoken_label(b"garbage"), None);
     }
 }

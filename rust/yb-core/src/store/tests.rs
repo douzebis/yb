@@ -169,6 +169,7 @@ fn make_store_in_memory(object_count: u8, object_size: usize) -> Store {
     Store {
         kind: StoreKind::Legacy,
         reader: "mock".to_owned(),
+        layout: crate::store::layout::StoreLayout::YUBIKEY,
         object_size,
         object_count,
         store_key_slot: 0x82,
@@ -297,11 +298,11 @@ fn format_zero_objects() {
             Ok(vec!["r".to_owned()])
         }
         fn list_devices(&self) -> anyhow::Result<Vec<DeviceInfo>> {
-            Ok(vec![DeviceInfo {
-                serial: 1,
-                version: "5.4.3".to_owned(),
-                reader: "r".to_owned(),
-            }])
+            Ok(vec![DeviceInfo::yubikey(
+                1,
+                "5.4.3".to_owned(),
+                "r".to_owned(),
+            )])
         }
         fn read_object(&self, _r: &str, _id: u32) -> anyhow::Result<Vec<u8>> {
             bail!("null")

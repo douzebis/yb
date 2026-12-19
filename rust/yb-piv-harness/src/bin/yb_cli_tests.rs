@@ -922,7 +922,7 @@ fn pq_piv_reset_exits_4() {
                 .map(|r| (0x5F_0000 + i, r))
         })
         .collect();
-    piv.reset_piv(&reader).unwrap();
+    piv.reset_piv(&reader, &Default::default()).unwrap();
     for (id, raw) in &saved {
         piv.write_object(
             &reader,

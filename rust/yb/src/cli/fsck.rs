@@ -9,13 +9,9 @@ use std::io::Write;
 use yb_core::{
     errors::YbError,
     orchestrator::uses_legacy_encryption,
-    parse_ec_public_key_from_cert_der,
     report::{CardReport, Fido2Report, ReportStore, Severity, StorePresence},
     scan_store_memory,
-    store::{
-        constants::{DEFAULT_KEY_SLOT, OBJECT_ID_ZERO},
-        Object, Store, MAX_AGE,
-    },
+    store::{Object, Store, MAX_AGE},
     Context,
 };
 
@@ -64,7 +60,7 @@ pub fn check(ctx: &Context, args: &FsckArgs, out: &mut dyn Write) -> Result<bool
     let presence = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     let slot = match presence {
         StorePresence::Present(ref store) => store.store_key_slot,
-        _ => DEFAULT_KEY_SLOT,
+        _ => ctx.family().profile().default_key_slot,
     };
     let post_quantum =
         matches!(&presence, StorePresence::Present(store) if store.kind.is_post_quantum());
@@ -128,9 +124,8 @@ fn check_store(ctx: &Context, args: &FsckArgs, store: &Store, out: &mut dyn Writ
     // Fetch public key from the store's key slot certificate — no PIN needed.
     let verifying_key = ctx
         .piv
-        .read_certificate(&ctx.reader, store.store_key_slot)
+        .read_public_key(&ctx.reader, store.store_key_slot)
         .ok()
-        .and_then(|cert_der| parse_ec_public_key_from_cert_der(&cert_der).ok())
         .map(|pk| {
             use p256::ecdsa::VerifyingKey;
             VerifyingKey::from(&pk)
@@ -207,7 +202,7 @@ fn check_store(ctx: &Context, args: &FsckArgs, store: &Store, out: &mut dyn Writ
             out,
             "warning: object 0x{:06X} is absent from the card (a write ran out of card \
              memory); the next write recreates it",
-            OBJECT_ID_ZERO + u32::from(idx)
+            store.object_id(idx)
         )?;
     }
 
@@ -523,6 +518,21 @@ fn check_post_quantum_store(
 /// the end, after any touch (spec 0048: nothing waits for the user under
 /// it).
 fn write_nvm(ctx: &Context, out: &mut dyn Write) -> Result<()> {
+    // A token that reports its memory (an eToken, spec 0054 S5): its free
+    // bytes, and the store's objects' sizes.
+    if let Some(memory) = ctx.piv.memory(&ctx.reader)? {
+        let store_bytes: usize = Store::from_device_raw(&ctx.reader, ctx.piv.as_ref())
+            .map(|store| store.objects.iter().map(|o| o.to_bytes().len()).sum())
+            .unwrap_or(0);
+        writeln!(
+            out,
+            "\n{} memory: {} bytes used by the store, {} bytes free (reported by the token)",
+            ctx.family(),
+            store_bytes,
+            memory.free
+        )?;
+        return Ok(());
+    }
     match scan_store_memory(&ctx.reader, ctx.piv.as_ref()) {
         Ok(usage) => writeln!(
             out,

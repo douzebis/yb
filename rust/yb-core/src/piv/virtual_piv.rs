@@ -497,11 +497,11 @@ impl PivBackend for VirtualPiv {
     fn list_devices(&self) -> Result<Vec<DeviceInfo>> {
         let _card = self.card.command()?;
         let s = self.state.lock().unwrap();
-        Ok(vec![DeviceInfo {
-            serial: s.serial,
-            version: s.version.clone(),
-            reader: s.reader.clone(),
-        }])
+        Ok(vec![DeviceInfo::yubikey(
+            s.serial,
+            s.version.clone(),
+            s.reader.clone(),
+        )])
     }
 
     fn read_object(&self, reader: &str, id: u32) -> Result<Vec<u8>> {

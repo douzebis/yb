@@ -8,6 +8,8 @@ use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use yb_core::piv::ResetCredentials;
+use yb_core::Zeroizing;
 use yb_core::{
     auxiliaries::read_printed_keys,
     piv::{PinRef, PivBackend},
@@ -103,7 +105,7 @@ impl Output {
 /// and reloaded after it.
 struct Executor<'a> {
     yb_bin: PathBuf,
-    serial: u32,
+    serial: String,
     piv: &'a dyn PivBackend,
     fixture: Option<PathBuf>,
 }
@@ -253,8 +255,8 @@ const OBJECT_COUNT: &str = "20";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
-    let serial = ctx.serial;
-    let version = ctx.firmware.clone();
+    let serial = ctx.serial().to_owned();
+    let version = ctx.firmware().to_owned();
     let quiet = ctx.quiet;
     let say = |line: &str| {
         if !quiet {
@@ -263,7 +265,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     };
 
     // Confirmation prompt — flash the LED at 5 Hz while waiting for 'yes'.
-    print_warning(serial, &version, args.count);
+    print_warning(&serial, &version, args.count);
 
     let _flash: Option<Box<dyn yb_core::piv::FlashHandle>> = if !args.no_flash {
         eprintln!("YubiKey LED is flashing to help you identify the correct device.");
@@ -278,6 +280,15 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         }
     } else {
         drop(ctx.take_flash()); // stop picker flash if --no-flash
+        None
+    };
+
+    // An eToken is reset with its PUK, which yb can't check without
+    // spending a try (spec 0054 S7): from YB_PUK, or the user confirms the
+    // factory PUK; else stop before touching it.
+    let etoken_puk = if ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion {
+        Some(etoken_puk()?)
+    } else {
         None
     };
 
@@ -296,7 +307,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
     let executor = Executor {
         yb_bin: std::env::current_exe()?,
-        serial,
+        serial: serial.clone(),
         piv,
         fixture: yb_core::fixture_path(),
     };
@@ -307,7 +318,14 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     // up the configuration users run: own PIN and PUK, management key kept
     // on the YubiKey, unlocked by the PIN.
     say("Resetting the PIV application...");
-    piv.reset_piv(reader)?;
+    let credentials = match etoken_puk {
+        Some(puk) => ResetCredentials {
+            management_key: Some(ctx.management_key_for_write()?),
+            puk: Some(puk),
+        },
+        None => ResetCredentials::default(),
+    };
+    piv.reset_piv(reader, &credentials)?;
     piv.change_reference(reader, PinRef::Pin, FACTORY_PIN, PIN)?;
     piv.change_reference(reader, PinRef::Puk, FACTORY_PUK, PUK)?;
     say(&format!("PIN set to {PIN}, PUK to {PUK}."));
@@ -335,6 +353,12 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         .ok_or_else(|| anyhow!("the management key is not kept on the YubiKey"))?;
 
     let measure = |when: &str| -> Result<Option<usize>> {
+        // A token that reports its free memory (an eToken) is asked.
+        if let Some(memory) = piv.memory(reader)? {
+            say(&format!("Free memory {when}: {} bytes.", memory.free));
+            say("");
+            return Ok(Some(memory.free));
+        }
         if !measure_nvm {
             return Ok(None);
         }
@@ -437,7 +461,15 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
             say("");
         }
         say("Resetting the PIV application...");
-        piv.reset_piv(reader)?;
+        let credentials = if piv.family(reader) == yb_core::piv::DeviceFamily::ETokenFusion {
+            ResetCredentials {
+                management_key: Some(mgmt_key.clone()),
+                puk: Some(Zeroizing::new(PUK.to_owned())),
+            }
+        } else {
+            ResetCredentials::default()
+        };
+        piv.reset_piv(reader, &credentials)?;
         if let Some(path) = &executor.fixture {
             piv.save_fixture(path)?;
         }
@@ -450,7 +482,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
 
     // Report.
     eprintln!();
-    print_report(&stats, serial, &version, args, completed, duration);
+    print_report(&stats, &serial, &version, args, completed, duration);
 
     if !stats.all_passed() {
         std::process::exit(1);
@@ -539,7 +571,7 @@ fn run_op(
     }
 }
 
-fn print_warning(serial: u32, version: &str, count: usize) {
+fn print_warning(serial: &str, version: &str, count: usize) {
     let bar = "═".repeat(70);
     eprintln!("{bar}");
     eprintln!("WARNING: DESTRUCTIVE OPERATION");
@@ -563,9 +595,29 @@ fn print_warning(serial: u32, version: &str, count: usize) {
     eprintln!();
 }
 
+/// The PUK of an eToken, for its reset: `YB_PUK`, or the factory PUK once
+/// the user confirms it, knowing that a wrong confirmation costs one of the
+/// PUK's 5 tries (spec 0054 S7).
+fn etoken_puk() -> Result<Zeroizing<String>> {
+    if let Ok(puk) = std::env::var("YB_PUK") {
+        return Ok(Zeroizing::new(puk));
+    }
+    eprintln!("Resetting an eToken needs its PUK.  yb can't tell whether it is still the");
+    eprintln!("factory PUK ({FACTORY_PUK}) without trying it, and a wrong one costs one of");
+    eprintln!("the PUK's 5 tries (set YB_PUK to give it instead).");
+    eprint!("Is the PUK still {FACTORY_PUK}? Type 'yes' to confirm: ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    if line.trim() != "yes" {
+        anyhow::bail!("no PUK for the eToken's reset (set YB_PUK); nothing was changed");
+    }
+    Ok(Zeroizing::new(FACTORY_PUK.to_owned()))
+}
+
 fn print_report(
     stats: &Stats,
-    serial: u32,
+    serial: &str,
     version: &str,
     args: &SelfTestArgs,
     completed: usize,

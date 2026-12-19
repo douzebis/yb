@@ -19,9 +19,10 @@ pub fn command() -> clap::Command {
 #[derive(Parser, Debug)]
 #[command(name = "yb", about = "Secure blob storage on a YubiKey", version)]
 pub struct Cli {
-    /// YubiKey serial number.
+    /// Serial number of the security key (a YubiKey's number, an eToken's
+    /// printed serial).
     #[arg(short = 's', long = "serial", add = ArgValueCompleter::new(complete_serials))]
-    pub serial: Option<u32>,
+    pub serial: Option<String>,
 
     /// PC/SC reader name (legacy; prefer --serial).
     #[arg(short = 'r', long = "reader")]
@@ -48,6 +49,11 @@ pub struct Cli {
     /// stores): a blocked FIDO2 PIN cannot be unblocked.
     #[arg(long = "allow-low-pin-attempts")]
     pub allow_low_pin_attempts: bool,
+
+    /// Try an eToken's management key even with 3 tries or fewer left:
+    /// 16 failures block it for good, but a success resets the counter.
+    #[arg(long = "allow-low-management-key-attempts")]
+    pub allow_low_management_key_attempts: bool,
 
     /// Removed in yb 0.7: refused with a message naming its replacement.
     #[arg(long = "pin", hide = true)]

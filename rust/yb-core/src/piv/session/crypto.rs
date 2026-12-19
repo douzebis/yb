@@ -66,6 +66,9 @@ impl PcscSession {
     /// Returns the uncompressed public key point (65 bytes).
     /// Caller must authenticate management key first.
     pub(crate) fn generate_key(&mut self, slot: u8) -> Result<Vec<u8>> {
+        if self.family == crate::piv::DeviceFamily::ETokenFusion {
+            return self.etoken_generate_key(slot);
+        }
         // Data: AC 03 80 01 11 (algorithm = ECC P-256)
         let apdu = [
             0x00, 0x47, 0x00, slot, 0x05, 0xAC, 0x03, 0x80, 0x01, 0x11, 0x00,

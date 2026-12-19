@@ -105,6 +105,7 @@ pub fn run(ctx: &Context, args: &StoreArgs) -> Result<()> {
 
     if post_quantum {
         check_capacity(&store, &entries, encrypted)?;
+        check_memory(ctx, &store, &entries, encrypted)?;
         return store_post_quantum(ctx, &mut store, &entries, encrypted, compression);
     }
 
@@ -117,6 +118,7 @@ pub fn run(ctx: &Context, args: &StoreArgs) -> Result<()> {
     let mgmt_key = ctx.management_key_for_write()?;
 
     check_capacity(&store, &entries, encrypted)?;
+    check_memory(ctx, &store, &entries, encrypted)?;
 
     // Refuse to write blobs that the slot key could not decrypt or whose
     // signatures would not verify (spec 0022 §6).
@@ -251,6 +253,57 @@ fn check_capacity(store: &Store, entries: &[(String, Vec<u8>)], encrypted: bool)
     Ok(())
 }
 
+/// Room kept in the token's memory beyond the new copies: the token's
+/// transient and one-time allocations (spec 0054 S5).
+pub const MEMORY_MARGIN: usize = 1_024;
+
+/// All-or-nothing memory check, on a token that reports its free memory
+/// (an eToken; a YubiKey doesn't, and is not counted, invariant 0004):
+/// replaying the stores in order, each blob's new copy, with its object
+/// headers, must fit in the free memory left at that point, minus
+/// [`MEMORY_MARGIN`], old copies still counted as occupied.  Read before
+/// the first write, nothing written.
+fn check_memory(
+    ctx: &Context,
+    store: &Store,
+    entries: &[(String, Vec<u8>)],
+    encrypted: bool,
+) -> Result<()> {
+    let Some(memory) = ctx.piv.memory(&ctx.reader)? else {
+        return Ok(());
+    };
+    let mut free = memory.free;
+    for (name, payload) in entries {
+        let needed = bytes_for(store, name, payload.len(), encrypted);
+        if needed + MEMORY_MARGIN > free {
+            let message = format!(
+                "not enough memory on the token for '{name}' (need about {needed} bytes, \
+                 {free} free, {MEMORY_MARGIN} kept in reserve); nothing was stored"
+            );
+            return Err(StatusError::new(ExitStatus::StoreFull, message).into());
+        }
+        // An old copy's memory isn't counted as coming back: the token
+        // may keep an object's memory when it is rewritten smaller
+        // (observed, spec 0054), so the check stays an upper bound.
+        free -= needed;
+    }
+    Ok(())
+}
+
+/// Bytes a blob's new copy takes on the token, as the memory check counts
+/// them (an upper bound): its payload with the overheads of
+/// [`objects_for`], plus a head's headers in every object.
+pub fn bytes_for(store: &Store, name: &str, payload_len: usize, encrypted: bool) -> usize {
+    let objects = objects_for(store, name, payload_len, encrypted);
+    let name_len = name.len().min(MAX_NAME_LEN);
+    let overhead = if encrypted {
+        yb_core::crypto::GCM_OVERHEAD.max(256)
+    } else {
+        0
+    };
+    payload_len + overhead + 256 + objects * (yb_core::store::constants::BLOB_NAME_O + name_len)
+}
+
 /// Objects a blob needs, as the capacity check counts them: the payload
 /// before compression, encryption overhead and trailer included (an upper
 /// bound).  `yb self-test` uses it to check a "store full".
@@ -266,7 +319,7 @@ pub fn objects_for(store: &Store, name: &str, payload_len: usize, encrypted: boo
         } else {
             payload_len + PQ_TRAILER_LEN_PLAIN
         };
-        return yb_core::orchestrator::chunks_needed(len, name_len, store.object_size);
+        return yb_core::orchestrator::chunks_needed(len, name_len, store.layout.max_object_size);
     }
     let enc_len = if encrypted {
         // Approximate: actual encrypted size = payload + GCM overhead.
@@ -274,5 +327,5 @@ pub fn objects_for(store: &Store, name: &str, payload_len: usize, encrypted: boo
     } else {
         payload_len
     };
-    yb_core::orchestrator::objects_needed(enc_len, name_len, store.object_size)
+    yb_core::orchestrator::objects_needed(enc_len, name_len, store.layout.max_object_size)
 }

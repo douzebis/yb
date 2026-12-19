@@ -33,7 +33,7 @@ pub fn complete_serials(incomplete: &OsStr) -> Vec<CompletionCandidate> {
 /// Device selection options found on the command line being completed.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Selector {
-    serial: Option<u32>,
+    serial: Option<String>,
     reader: Option<String>,
 }
 
@@ -48,11 +48,11 @@ fn parse_selector<I: IntoIterator<Item = String>>(words: I) -> Selector {
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         if let Some(v) = word.strip_prefix("--serial=") {
-            sel.serial = v.parse().ok();
+            sel.serial = Some(v.to_owned());
         } else if let Some(v) = word.strip_prefix("--reader=") {
             sel.reader = Some(v.to_owned());
         } else if word == "--serial" || word == "-s" {
-            sel.serial = words.next().and_then(|v| v.parse().ok());
+            sel.serial = words.next();
         } else if word == "--reader" || word == "-r" {
             sel.reader = words.next();
         }
@@ -64,8 +64,8 @@ fn parse_selector<I: IntoIterator<Item = String>>(words: I) -> Selector {
 /// by `--serial`/`--reader`, or the only connected device.  With several
 /// devices and no selector, return `None` rather than guess.
 fn select_device<'a>(sel: &Selector, devices: &'a [DeviceInfo]) -> Option<&'a DeviceInfo> {
-    if let Some(serial) = sel.serial {
-        return devices.iter().find(|d| d.serial == serial);
+    if let Some(ref serial) = sel.serial {
+        return devices.iter().find(|d| &d.serial == serial);
     }
     if let Some(ref reader) = sel.reader {
         return devices.iter().find(|d| &d.reader == reader);
@@ -110,11 +110,7 @@ mod tests {
     }
 
     fn device(serial: u32, reader: &str) -> DeviceInfo {
-        DeviceInfo {
-            serial,
-            version: "5.7.1".to_owned(),
-            reader: reader.to_owned(),
-        }
+        DeviceInfo::yubikey(serial, "5.7.1".to_owned(), reader.to_owned())
     }
 
     #[test]
@@ -124,7 +120,11 @@ mod tests {
             "-- yb --serial=32283437 fetch ssh",
             "-- yb -s 32283437 fetch ssh",
         ] {
-            assert_eq!(parse_selector(words(line)).serial, Some(32283437), "{line}");
+            assert_eq!(
+                parse_selector(words(line)).serial,
+                Some("32283437".to_owned()),
+                "{line}"
+            );
         }
     }
 
@@ -148,7 +148,7 @@ mod tests {
     fn selects_by_serial_among_several() {
         let devices = [device(23028855, "R0"), device(32283437, "R1")];
         let sel = Selector {
-            serial: Some(32283437),
+            serial: Some("32283437".to_owned()),
             reader: None,
         };
         assert_eq!(select_device(&sel, &devices).unwrap().reader, "R1");
@@ -161,7 +161,7 @@ mod tests {
             serial: None,
             reader: Some("R0".to_owned()),
         };
-        assert_eq!(select_device(&sel, &devices).unwrap().serial, 1);
+        assert_eq!(select_device(&sel, &devices).unwrap().serial, "1");
     }
 
     #[test]
@@ -171,7 +171,7 @@ mod tests {
             select_device(&Selector::default(), &devices)
                 .unwrap()
                 .serial,
-            1
+            "1"
         );
     }
 
@@ -185,7 +185,7 @@ mod tests {
     fn unknown_serial_gives_nothing() {
         let devices = [device(1, "R0")];
         let sel = Selector {
-            serial: Some(9),
+            serial: Some("9".to_owned()),
             reader: None,
         };
         assert!(select_device(&sel, &devices).is_none());

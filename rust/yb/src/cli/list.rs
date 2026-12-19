@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Local, Utc};
 use clap::Args;
 use clap_complete::engine::ArgValueCompleter;
 use globset::GlobBuilder;
-use yb_core::{orchestrator, parse_ec_public_key_from_cert_der, store::Store, Context};
+use yb_core::{orchestrator, store::Store, Context};
 
 use crate::cli::util::{check_blob_signature, quote_name, SigVerdict};
 use crate::complete::complete_blob_names;
@@ -52,9 +52,8 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
     // Fetch verifying key from the store's key slot certificate — no PIN needed.
     let verifying_key = ctx
         .piv
-        .read_certificate(&ctx.reader, store.store_key_slot)
+        .read_public_key(&ctx.reader, store.store_key_slot)
         .ok()
-        .and_then(|cert_der| parse_ec_public_key_from_cert_der(&cert_der).ok())
         .map(|pk| {
             use p256::ecdsa::VerifyingKey;
             VerifyingKey::from(&pk)

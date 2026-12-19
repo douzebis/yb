@@ -261,7 +261,7 @@ fn piv_reset_is_detected() {
         .filter_map(|&id| s.piv.read_object(&s.reader, id).ok().map(|raw| (id, raw)))
         .collect();
 
-    s.piv.reset_piv(&s.reader).unwrap();
+    s.piv.reset_piv(&s.reader, &Default::default()).unwrap();
     s.piv
         .change_reference(&s.reader, yb_core::PinRef::Pin, "123456", PIN)
         .ok();

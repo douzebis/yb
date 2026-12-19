@@ -5,15 +5,20 @@
 //! PIV backend trait and implementations.
 
 pub mod emulated;
+pub mod family;
 pub mod hardware;
 pub mod lock;
 pub mod mgmt;
 pub mod session;
+pub mod status;
 pub(crate) mod tlv;
+pub mod virtual_etoken;
 pub mod virtual_piv;
 
+pub use family::{DeviceFamily, FamilyProfile};
 pub use lock::{set_wait_notice, CardLock, CardScheduler};
 pub use mgmt::MgmtAlgo;
+pub use status::{Credential, CredentialStatus, MemoryReport, ProtectionState, ResetCredentials};
 pub use virtual_piv::{Fault, VirtualPiv};
 
 use anyhow::Result;
@@ -37,11 +42,51 @@ impl FlashHandle for NoopFlash {}
 // ---------------------------------------------------------------------------
 
 /// Device info returned by list_devices.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
-    pub serial: u32,
+    /// The token's family, detected at discovery (spec 0054 S13.2).
+    pub family: DeviceFamily,
+    /// The serial users see: a YubiKey's decimal serial, an eToken's
+    /// printed serial (`5FFF13`), as text (S10).
+    pub serial: String,
+    /// Firmware or applet version ("5.7.1", "v4.00").
     pub version: String,
+    /// The PC/SC reader name.
     pub reader: String,
+    /// The USB serial number, when the reader name carries it (eToken:
+    /// pairs the PIV reader with its FIDO2 interface, S3).
+    pub usb_serial: Option<String>,
+    /// The token's label, when it has one (eToken: `5FFF12`, S10).
+    pub label: Option<String>,
+}
+
+impl DeviceInfo {
+    /// A YubiKey, identified by its numeric serial.
+    pub fn yubikey(serial: u32, version: impl Into<String>, reader: impl Into<String>) -> Self {
+        Self {
+            family: DeviceFamily::YubiKey,
+            serial: serial.to_string(),
+            version: version.into(),
+            reader: reader.into(),
+            usb_serial: None,
+            label: None,
+        }
+    }
+
+    /// A YubiKey's numeric serial; `None` for other families (or a serial
+    /// that isn't a number).
+    pub fn yubikey_serial(&self) -> Option<u32> {
+        match self.family {
+            DeviceFamily::YubiKey => self.serial.parse().ok(),
+            DeviceFamily::ETokenFusion => None,
+        }
+    }
+
+    /// The family and version, as listed ("YubiKey 5.7.1", "eToken Fusion
+    /// v4.00").
+    pub fn model(&self) -> String {
+        format!("{} {}", self.family, self.version)
+    }
 }
 
 /// The credential changed by [`PivBackend::change_reference`].
@@ -89,6 +134,13 @@ pub trait PivBackend: Send + Sync {
         Ok(CardLock::none())
     }
 
+    /// The family of the device on `reader` (spec 0054 S13.2).  The default
+    /// is a YubiKey, for backends that model one.
+    fn family(&self, reader: &str) -> DeviceFamily {
+        let _ = reader;
+        DeviceFamily::YubiKey
+    }
+
     /// Read a PIV data object by its numeric ID.
     fn read_object(&self, reader: &str, id: u32) -> Result<Vec<u8>>;
 
@@ -111,7 +163,7 @@ pub trait PivBackend: Send + Sync {
     fn send_apdu(&self, reader: &str, apdu: &[u8]) -> Result<Vec<u8>>;
 
     /// ECDH key agreement: given the peer's uncompressed P-256 point (65 bytes),
-    /// return the shared secret point (65 bytes).
+    /// return the shared secret: its x-coordinate (32 bytes).
     fn ecdh(&self, reader: &str, slot: u8, peer_point: &[u8], pin: Option<&str>)
         -> Result<Vec<u8>>;
 
@@ -214,20 +266,64 @@ pub trait PivBackend: Send + Sync {
         Ok(())
     }
 
-    /// Reset the PIV application to its factory state, as `ykman piv
-    /// reset` does: block the PIN and the PUK with wrong values, then
-    /// RESET (`00 FB 00 00`).  Erases every PIV key, certificate and data
-    /// object; the PIN, PUK and management key return to their factory
-    /// values.  OTP, FIDO2 and OATH are unaffected.
-    fn reset_piv(&self, reader: &str) -> Result<()> {
+    /// The public key of the key in `slot` (spec 0054 S11, S13.4).  The
+    /// default reads it from the slot's certificate, as on a YubiKey; a
+    /// family that writes no certificate reads it from the key itself.
+    fn read_public_key(&self, reader: &str, slot: u8) -> Result<p256::PublicKey> {
+        let cert_der = self.read_certificate(reader, slot)?;
+        crate::context::parse_ec_public_key_from_cert_der(&cert_der)
+    }
+
+    /// The PIN's, PUK's and management key's tries and default status,
+    /// without spending a try (spec 0054 S13.4).  The default asks a
+    /// YubiKey with GET METADATA (firmware 5.3+); without it, nothing is
+    /// known.
+    fn credential_status(&self, reader: &str) -> CredentialStatus {
+        metadata_credential_status(&|apdu| self.send_apdu(reader, apdu).ok())
+    }
+
+    /// How the management key is protected (spec 0054 S6, S13.4).  The
+    /// default reads ADMIN DATA, as on a YubiKey.
+    fn protection_state(&self, reader: &str) -> ProtectionState {
+        ProtectionState {
+            mode: admin_data_mode(self.read_object(reader, crate::auxiliaries::OBJ_ADMIN_DATA)),
+            foreign_printed: false,
+        }
+    }
+
+    /// The token's free memory, when it reports it (spec 0054 S5).  The
+    /// default reports nothing (a YubiKey doesn't).
+    fn memory(&self, reader: &str) -> Result<Option<MemoryReport>> {
+        let _ = reader;
+        Ok(None)
+    }
+
+    /// Reset the PIV application to its factory state (spec 0054 S7).  On
+    /// a YubiKey, as `ykman piv reset` does: block the PIN and the PUK
+    /// with wrong values, then RESET (`00 FB 00 00`); `credentials` are
+    /// not needed.  Erases every PIV key, certificate and data object; the
+    /// PIN, PUK and management key return to their factory values.  OTP,
+    /// FIDO2 and OATH are unaffected.
+    ///
+    /// Blocking is unrecoverable on a family whose PUK only its vendor can
+    /// unblock: such a family overrides this method (an eToken).
+    fn reset_piv(&self, reader: &str, credentials: &ResetCredentials) -> Result<()> {
+        let _ = credentials;
+        if self.family(reader) != DeviceFamily::YubiKey {
+            anyhow::bail!("this device can't be reset by blocking its PIN and PUK");
+        }
         block_reference(|wrong| self.verify_pin(reader, wrong))?;
         block_reference(|wrong| self.change_reference(reader, PinRef::Puk, wrong, wrong))?;
         self.reset_blocked_piv(reader)
     }
 
     /// The RESET command itself; the card accepts it only once the PIN and
-    /// the PUK are blocked.
+    /// the PUK are blocked.  A YubiKey's command: refused, without sending
+    /// anything, on other families (spec 0054 S7).
     fn reset_blocked_piv(&self, reader: &str) -> Result<()> {
+        if self.family(reader) != DeviceFamily::YubiKey {
+            anyhow::bail!("this device has no RESET command");
+        }
         self.send_apdu(reader, &[0x00, 0xFB, 0x00, 0x00])
             .map(|_| ())
     }
@@ -246,6 +342,57 @@ pub trait PivBackend: Send + Sync {
     /// are unaffected.
     fn start_flash(&self, _reader: &str, _on_ms: u64, _off_ms: u64) -> Box<dyn FlashHandle> {
         Box::new(NoopFlash)
+    }
+}
+
+/// The protection mode ADMIN DATA records, from its read: a missing object
+/// reads as empty (as `detect_protection_mode`).
+fn admin_data_mode(read: Result<Vec<u8>>) -> crate::auxiliaries::ProtectionMode {
+    use crate::auxiliaries::{AdminData, ProtectionMode};
+    match read {
+        Err(_) => AdminData::default().protection_mode(),
+        Ok(raw) => AdminData::parse(&raw)
+            .map(|a| a.protection_mode())
+            .unwrap_or(ProtectionMode::Invalid),
+    }
+}
+
+/// [`PivBackend::protection_state`]'s default, for backends that override
+/// it per family: ADMIN DATA, as on a YubiKey.
+pub(crate) fn default_protection_state(piv: &dyn PivBackend, reader: &str) -> ProtectionState {
+    ProtectionState {
+        mode: admin_data_mode(piv.read_object(reader, crate::auxiliaries::OBJ_ADMIN_DATA)),
+        foreign_printed: false,
+    }
+}
+
+/// A YubiKey's credential status from GET METADATA (firmware 5.3+), sent
+/// through `send`; nothing is known without it.
+pub(crate) fn metadata_credential_status(
+    send: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
+) -> CredentialStatus {
+    let (Some(pin), Some(puk), Some(mgmt)) = (
+        send(&mgmt::GET_METADATA_PIN),
+        send(&mgmt::GET_METADATA_PUK),
+        send(&mgmt::GET_METADATA_MGMT),
+    ) else {
+        return CredentialStatus::default();
+    };
+    let reference = |data: &[u8]| match mgmt::parse_credential_metadata(data) {
+        Ok(m) => Credential {
+            tries: Some((m.retries_left, m.retries_total)),
+            is_default: Some(m.is_default),
+        },
+        Err(_) => Credential::default(),
+    };
+    CredentialStatus {
+        pin: reference(&pin),
+        puk: reference(&puk),
+        mgmt: Credential {
+            // A YubiKey's management key has no retry counter.
+            tries: None,
+            is_default: mgmt::parse_mgmt_metadata(&mgmt).ok().map(|m| m.is_default),
+        },
     }
 }
 
@@ -270,6 +417,14 @@ fn fixture_path_from(var: Option<std::ffi::OsString>) -> Option<std::path::PathB
 pub fn open_backend() -> Result<std::sync::Arc<dyn PivBackend>> {
     #[cfg(feature = "test-fixture")]
     if let Some(path) = fixture_path() {
+        // A virtual eToken's fixture names its family (spec 0054 S13.7).
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| anyhow::anyhow!("reading fixture {path:?}: {e}"))?;
+        if let Ok(state) = virtual_etoken::VirtualETokenState::from_yaml(&text) {
+            return Ok(std::sync::Arc::new(hardware::HardwarePiv::virtual_etoken(
+                state,
+            )));
+        }
         return Ok(std::sync::Arc::new(VirtualPiv::from_fixture(&path)?));
     }
     Ok(std::sync::Arc::new(hardware::HardwarePiv::new()))
@@ -278,7 +433,7 @@ pub fn open_backend() -> Result<std::sync::Arc<dyn PivBackend>> {
 /// Present wrong values until the card reports the PIN or PUK blocked
 /// (`SW 6983`).  A "wrong" value that turns out to be the right one is
 /// replaced by the next.
-fn block_reference(mut attempt: impl FnMut(&str) -> Result<()>) -> Result<()> {
+pub(crate) fn block_reference(mut attempt: impl FnMut(&str) -> Result<()>) -> Result<()> {
     const WRONG: [&str; 3] = ["00000000", "99999999", "13579246"];
     let mut wrong = 0;
     // A PIV retry counter is at most 255.

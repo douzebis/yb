@@ -13,6 +13,7 @@
 use anyhow::{bail, Context as _, Result};
 use clap::Args;
 use std::io::Write;
+use yb_core::piv::FamilyProfile;
 use yb_core::Zeroizing;
 use yb_core::{
     auxiliaries::{
@@ -22,10 +23,7 @@ use yb_core::{
     errors::YbError,
     list_blobs,
     report::{CardReport, StorePresence},
-    store::{
-        constants::{DEFAULT_KEY_SLOT, DEFAULT_OBJECT_COUNT, DEFAULT_SUBJECT},
-        Store,
-    },
+    store::{constants::DEFAULT_SUBJECT, Store},
     Context, MgmtAlgo, SecretOp, SlotKeyCheck,
 };
 
@@ -108,18 +106,20 @@ pub fn run(ctx: &Context, args: &FormatArgs) -> Result<()> {
 
 /// [`run`], writing the `--plan` output to `out`.
 pub fn run_with_output(ctx: &Context, args: &FormatArgs, out: &mut dyn Write) -> Result<()> {
-    let settings = Settings::from_args(args)?;
+    let settings = Settings::from_args(args, ctx.family().profile())?;
     let report = args.plan.then(|| CardReport::build(ctx, settings.slot));
     if let Some(ref report) = report {
         writeln!(out, "{}", report.render(None, false))?;
     }
-    let prepared = preflight(ctx, &settings).context("nothing was changed on the YubiKey")?;
+    let prepared = preflight(ctx, &settings)
+        .with_context(|| format!("nothing was changed on the {}", ctx.family()))?;
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
 
     if let Some(report) = report {
         let occupied = report.slot.is_occupied();
         let plan = FormatPlan {
-            serial: ctx.serial,
+            family: ctx.family(),
+            serial: ctx.serial().to_owned(),
             change_pin: false,
             change_puk: false,
             management: ManagementStep::new(ctx, &settings, &prepared)?,
@@ -161,15 +161,28 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    fn from_args(args: &FormatArgs) -> Result<Self> {
-        let object_count = args.object_count.unwrap_or(DEFAULT_OBJECT_COUNT);
-        if !(1..=32).contains(&object_count) {
-            bail!("object-count must be 1–32");
+    fn from_args(args: &FormatArgs, profile: &FamilyProfile) -> Result<Self> {
+        let max = profile.store.legacy_max;
+        let object_count = args.object_count.unwrap_or(max);
+        if !(1..=max).contains(&object_count) {
+            bail!("object-count must be 1–{max}");
         }
         let slot = match args.key_slot {
             Some(ref s) => parse_slot(s)?,
-            None => DEFAULT_KEY_SLOT,
+            None => profile.default_key_slot,
         };
+        if args.generate
+            && profile
+                .generate_slots
+                .is_some_and(|slots| !slots.contains(&slot))
+        {
+            return Err(YbError::new(format!(
+                "this {} can't generate a key in slot 0x{slot:02x}",
+                profile.display_name
+            ))
+            .fix("use slot 9d (the default), 9a or 9c, or an existing key without --generate")
+            .into());
+        }
         let standard_slots: &[u8] = &[0x9A, 0x9C, 0x9D, 0x9E];
         if !standard_slots.contains(&slot) && !(0x80u8..=0x95u8).contains(&slot) {
             eprintln!("Warning: slot 0x{slot:02x} is not a standard PIV key slot");
@@ -277,7 +290,9 @@ pub(crate) enum SlotStep {
 }
 
 pub(crate) struct FormatPlan {
-    pub serial: u32,
+    /// The device's family, which names it in the plan.
+    pub family: yb_core::piv::DeviceFamily,
+    pub serial: String,
     pub change_pin: bool,
     pub change_puk: bool,
     pub management: ManagementStep,
@@ -337,7 +352,7 @@ impl FormatPlan {
     }
 
     pub fn render(&self) -> String {
-        let mut out = format!("Plan for YubiKey {}:\n", self.serial);
+        let mut out = format!("Plan for {} {}:\n", self.family, self.serial);
         for (i, step) in self.steps().iter().enumerate() {
             out.push_str(&format!("  {}. {step}\n", i + 1));
         }
@@ -413,6 +428,11 @@ fn preflight(ctx: &Context, settings: &Settings) -> Result<Prepared> {
                     .fix("add --generate to create a key and its certificate")
                     .into());
             }
+            SlotKeyCheck::NoKey => {
+                return Err(YbError::new(format!("no key in slot 0x{slot:02x}"))
+                    .fix("add --generate to create one")
+                    .into());
+            }
             SlotKeyCheck::Mismatch => {
                 return Err(YbError::new(format!(
                     "the key in slot 0x{slot:02x} does not match its certificate"
@@ -449,7 +469,9 @@ pub(crate) fn apply(
         // Keep the card's current algorithm (spec 0021 §3).
         let algo = piv.management_key_algorithm(reader)?;
         let new_key = generate_random_management_key(algo);
-        phase.run("storing a new management key on the YubiKey", "", || {
+        crate::cli::util::warn_close_sac(ctx);
+        let storing = format!("storing a new management key on the {}", ctx.family());
+        phase.run(&storing, "", || {
             enable_pin_protected_management_key(
                 reader,
                 piv,
@@ -464,11 +486,17 @@ pub(crate) fn apply(
         })?;
         management_key = new_key;
         if !ctx.quiet {
-            eprintln!("New management key ({algo}) kept on the YubiKey, unlocked by the PIN.");
+            eprintln!(
+                "New management key ({algo}) kept on the {}, unlocked by the PIN.",
+                ctx.family()
+            );
         }
     } else if settings.protect && !ctx.quiet {
         let algo = piv.management_key_algorithm(reader)?;
-        eprintln!("The management key ({algo}) is already kept on the YubiKey; keeping it.");
+        eprintln!(
+            "The management key ({algo}) is already kept on the {}; keeping it.",
+            ctx.family()
+        );
     }
 
     // B2 — erase the store before its key can be replaced.
@@ -495,13 +523,18 @@ pub(crate) fn apply(
                  Do not store data.  Run `yb format --generate` again."
             ),
             || {
-                piv.generate_certificate(
-                    reader,
-                    slot,
-                    &settings.subject,
-                    &management_key,
-                    Some(&prepared.pin),
-                )?;
+                if ctx.family().profile().writes_certificate {
+                    piv.generate_certificate(
+                        reader,
+                        slot,
+                        &settings.subject,
+                        &management_key,
+                        Some(&prepared.pin),
+                    )?;
+                } else {
+                    // No certificate on an eToken (spec 0054 S11).
+                    piv.generate_key(reader, slot, Some(&management_key))?;
+                }
                 match ctx.check_slot_key(slot)? {
                     SlotKeyCheck::Match => Ok(()),
                     _ => Err(YbError::new(

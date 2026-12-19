@@ -21,9 +21,9 @@ pub(super) fn append_trailer(store: &mut Store, trailer: &[u8]) -> anyhow::Resul
 
     let last_obj = &store.objects[last_idx as usize];
     let last_max_payload = if last_obj.chunk_pos == 0 {
-        Object::head_payload_capacity(store.object_size, last_obj.blob_name.len())
+        Object::head_payload_capacity(store.layout.max_object_size, last_obj.blob_name.len())
     } else {
-        Object::continuation_payload_capacity(store.object_size)
+        Object::continuation_payload_capacity(store.layout.max_object_size)
     };
     let last_payload_len = last_obj.payload.len();
     let space_in_last = last_max_payload.saturating_sub(last_payload_len);
