@@ -123,7 +123,13 @@ product manager's permission.  Details and sources:
   `5C 03 <FF90xx> 7F 48 00`, then `… 7F 49 00` → the slot refuses
   GENERAL AUTHENTICATE (`6A86`).  Container state (metadata `8A`): `03`
   empty, `05` key present (`04` after a rejected GENERATE, back to `03`
-  after delete).
+  after delete).  The curve parameters go with the key: a GENERATE after
+  a delete needs them loaded again (else `6A80`); loading them twice
+  reserves memory once (688 bytes for P-256).  **The public key can be
+  read back at any time, without PIN or management key:**
+  `00 CB 3F FF 05 5C 03 FF 90 0D 00` → `7F49 {86 <point>}` (tested).
+  PIN logout `00 20 FF 80` → `9000`; the key then refuses ECDH (`6982`);
+  the PIN's tries are unaffected (tested).
 - **No reset command.**  SAC's "Initialize Token" authenticates with the
   management key, deletes data objects and key containers one by one,
   then sets PIN and PUK.  **SAC's list omits `FF900E`: the 9E private key
@@ -241,7 +247,13 @@ chosen once per session, after SELECT PIV:
 ### S2b. Coexistence with SAC
 
 From the static analysis of SAC 10.9 (claude-ida; `gemkey-guide.md`
-§12), not yet verified at runtime:
+§12), partly confirmed at runtime (2026-12-19: SAC 10.9 for Linux in a
+container, `pkcs11-tool` listing and one login on a token; SAC's traces
+show connect, transactions, disconnect, no reconnect or reset, reads
+only, and a PIN logout after the session; lock files
+`/tmp/eToken.lock/<reader name>.lock`; one cache file per token in
+`/var/tmp/eToken.cache/`; the token was unchanged afterwards; SAC labels
+the token with its printed serial, "IDPrime PIV #433RFL61"):
 
 - SAC's libraries, inside each PKCS#11 client, connect **shared** and
   stay connected; each operation takes a file lock
@@ -261,15 +273,28 @@ From the static analysis of SAC 10.9 (claude-ida; `gemkey-guide.md`
 - SAC caches object and key state, in each process and in
   `/var/tmp/eToken.cache/`, and detects changes by a marker: by default
   an MD5 over CHUID and the certificate and key-history objects.  yb's
-  writes to its store, PRINTED and key containers don't change it, but
-  SAC doesn't use those objects either; yb's certificate write (`5FC10B`)
-  does change it, so SAC sees the new key.
+  writes to its store, PRINTED and key containers don't change it, and
+  SAC doesn't use those objects either.  yb writes no certificate on an
+  eToken (S11), so SAC never lists yb's key: a stale SAC cache can't
+  mislead about it.
 - **Management key rotation:** a SAC process logged in with the old key
   would spend a 9B try on its next admin operation.  yb's
   `rotate-management-key` and `format` on an eToken warn the user to
   close SAC's tools first.
 - SAC never reads or writes `5FFF20`–`5FFF33`, `5FFF40`–`5FFF44` or
-  PRINTED (no constant for them in its code).
+  PRINTED (no constant for them in its code, on any platform).
+- Windows: the installer registers the token's ATR twice, for
+  Microsoft's inbox PIV minidriver (`msclmd.dll`, read-only for PIV
+  cards: it reads CHUID, certificates and discovery) and for SAC's own
+  CSP/KSP (the same PIV engine as on Linux).  Neither holds the reader
+  exclusively (inferred).  Windows identifies the card by its CHUID, so
+  two tokens carrying SAC's fixed CHUID template may be confused by
+  Windows' smart-card cache (not yb's concern, open question 2).
+- macOS: SAC's CryptoTokenKit extensions are a read-only keychain view
+  over SAC's PKCS#11 library; Apple's built-in PIV token driver may also
+  claim the token.  Both read on insertion; neither writes.
+- SAC's reset omits the 9E key (`FF900E`) on all three platforms (S7):
+  to report to Thales.
 
 ### S3. FIDO2 pairing
 
@@ -306,6 +331,14 @@ From the static analysis of SAC 10.9 (claude-ida; `gemkey-guide.md`
 - Rotation (`yb rotate-management-key`, `yb format`) uses PUT DATA
   `FF840B` with a new key of the same algorithm and length.
 - On `6985` or `6982`, stop: never retry authentication automatically.
+  This matters more on an eToken than on a YubiKey: a management key
+  blocked after 16 failures can only be recovered through Thales's
+  "Reinit" (SAC SDK, with Thales's or an administrator's keys); the token
+  can't be reset by its owner the way a YubiKey can.  yb reads the
+  remaining tries (`FF840B`, tag `9B`) before every authentication and
+  refuses to try when fewer than 3 remain, saying why.
+- The PUK's retry counter can't be changed, and a blocked PUK needs
+  Thales's challenge-response unlock (SAC documentation).
 - `yb management-key` (post-quantum stores) is unchanged.
 
 ### S5. Store objects on an eToken
@@ -412,7 +445,13 @@ and checking costs a try when it isn't.
   `FF8180` and `FF8181`): on the stock token, the PIN is 6–8 digits and
   the PUK **exactly 8 characters**, any characters.  yb reads the policy
   and checks a new value before sending it (guided `yb format` changes
-  both), so a policy refusal never costs a try.
+  both), so a policy refusal never costs a try.  If the token still
+  refuses a new PIN (`6A80`), yb asks why with `81 26 00 00 00` on the
+  admin applet (no authentication; from SAC and FIPS SP #5532, not yet
+  tested): one byte, `01` too short, `02` too long, `03` characters,
+  `04` mandatory character set, `05`/`06` complexity, `07` adjacent
+  repeats, `08` history, `09` sequence, `0A` number of adjacent
+  characters, `0B` try limit; and says so in its error message.
 
 ### S9. Touch and LED
 
@@ -475,16 +514,24 @@ and checking costs a try when it isn't.
   slot's key container (9D: `FF900D`) before GENERATE, every time (as
   SAC does); ECDH and signing are unchanged (standard GENERAL
   AUTHENTICATE, after VERIFY PIN).
-- yb's self-signed certificate goes to the slot's standard certificate
-  container (9D: `5FC10B`), as on a YubiKey.
-- Consequence on an eToken: SAC's PKCS#11 library exposes a PIV private
-  key to applications only when its certificate container holds a real
-  DER certificate (claude-ida, `gemkey-guide.md` §12.6).  With yb's
-  certificate, the 9D key appears in browsers, VPN clients and Windows
-  as a "Key Management" key with a "YBLOB" certificate.  Using it needs
-  the PIN, but an application could offer it for decryption, and users
-  may wonder what it is.  Whether yb writes the certificate on an eToken
-  is open question 4.
+- **Certificate (decided, open question 4): on an eToken, yb writes no
+  certificate for its key.**  On a YubiKey, yb keeps writing its
+  self-signed certificate (`CN=YBLOB ECCP256`), as today: PIV has no
+  standard command to read a public key back, so the certificate is
+  where yb finds it.
+  - On an eToken, the key container returns the public key at any time,
+    without PIN or management key (tested):
+    `00 CB 3F FF 05 5C 03 FF 90 0D 00` → `7F49 {86 <point>}`.  yb reads it
+    there to encrypt blobs, and `yb fsck --check` compares the key with
+    it instead of a certificate.
+  - Why: SAC's PKCS#11 library exposes a PIV private key to applications
+    only when its certificate container holds a real certificate
+    (claude-ida, `gemkey-guide.md` §12.6).  Without a certificate, yb's
+    key stays out of the certificate pickers of browsers, VPN clients,
+    Windows and Outlook, where the same token's login and VPN
+    certificates live.
+  - The certificate container (9D: `5FC10B`) is left untouched; if it
+    holds something, yb doesn't overwrite or delete it.
 - A rejected GENERATE leaves the container in state `04`; yb deletes the
   key (`7F48`, `7F49`) before retrying, which brings it back to `03`.
 
@@ -517,8 +564,12 @@ and checking costs a try when it isn't.
 ## Open questions
 
 1. **Objects:** are `5FFF20`–`5FFF33` (used for now, S5) free for
-   applications, or reserved (e.g. for the minidriver)?  Would Thales
-   rather provision `0x5F0000`…?  The user asks CDI.
+   applications, or reserved?  Would Thales rather provision
+   `0x5F0000`…?  The user asks CDI.  Static analysis of SAC 10.9 on
+   Linux, Windows and macOS (PIV engines, PKCS#11, CSP/KSP, minidrivers,
+   tools, CryptoTokenKit extensions): no Thales software references
+   `5FFF20`–`5FFF33` or `5FFF40`–`5FFF44`; their purpose isn't
+   documented (probably spares for customer profiles).
 2. ~~**CHUID**~~ (decided 2026-12-19): **yb leaves the CHUID alone** on
    every token: it never writes, replaces or deletes it, and yb's reset
    (S7) skips it.  The CHUID is the token's identity for operating
@@ -526,18 +577,22 @@ and checking costs a try when it isn't.
    concern; SAC writes a fixed template when none exists (the same GUID
    on every token, expiry 2024-07-15) and watches the CHUID for changes.
    If Thales thinks yb should write a proper one, it can be added later.
-3. **Coexistence with SAC:** the static analysis is done (S2b).  Still
-   to do: a runtime test with SAC installed and its log on (every PC/SC
-   call appears under "PCSC" in `/tmp/eToken.log`), and a discussion with
+3. **Coexistence with SAC:** the static analysis is done and a first
+   runtime test confirms it (S2b).  Still to do: decoding SAC's binary
+   traces (share mode, dispositions), a test with SAC and yb working on
+   the same token at once (once yb supports the eToken), and a
+   discussion with
    Thales so that future SAC versions and yb stay compatible (object
    ranges, cache markers, the management key).
-4. **Certificate for yb's key (phase 2):** on an eToken, write yb's
+4. ~~**Certificate for yb's key**~~ (decided 2026-12-19: option B, no
+   certificate on an eToken; S11).  Original question: on an eToken, write yb's
    self-signed certificate to `5FC10B` (as on a YubiKey; the key then
    becomes visible to applications through SAC, S11), or skip it (yb
    needs only the public key, which the token returns without
-   conditions, so nothing but yb would see the key)?  If skipped, yb
-   reads the public key from the key container's metadata instead of
-   the certificate.
+   conditions, so nothing but yb would see the key)?  Option B is
+   feasible (tested 2026-12-19): GET DATA on the key container (9D:
+   `FF900D`) returns the public key without PIN or management key, so yb
+   would read it there instead of from a certificate.  Recommended: B.
 5. ~~**FIDO2 reset**~~ (answered 2026-12-19, by test): allowed on our
    tokens shortly after power-up, with a touch (`authenticatorReset`
    accepted 11.8 s after the token reappeared; refused with
@@ -549,7 +604,8 @@ and checking costs a try when it isn't.
    (For Thales.)
 6. ~~**Free memory drift**~~ (resolved 2026-12-19): one-time
    allocations on first use of a feature (first FIDO2 PIN 12 bytes,
-   first credential 12, first P-384 key/ECDH/signature 112, …), kept by
+   first credential 12, first P-384 key/ECDH/signature 112, first
+   key-container read or PIN logout 316, …), kept by
    the applets; repeating operations costs nothing, and both tokens
    settle at the same free memory (110,316 bytes) once every feature has
    been used.  Free memory also moves transiently during operations, so
