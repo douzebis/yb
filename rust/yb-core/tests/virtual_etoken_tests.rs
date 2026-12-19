@@ -274,3 +274,50 @@ fn store_on_the_etoken_layout() {
         .unwrap();
     assert_eq!(fetched, payload);
 }
+
+/// An object keeps its largest allocation until it is deleted (measured
+/// on the token): yb deletes an emptied object before writing its sentinel,
+/// so a removed blob's memory comes back (spec 0054, "Memory after
+/// rewrites").
+#[test]
+fn a_removed_blob_gives_its_memory_back() {
+    use yb_core::orchestrator::{store_blob, Compression, Encryption, StoreOptions};
+    use yb_core::store::Store;
+    let piv = token();
+    piv.generate_key(READER, 0x9D, Some(KEY)).unwrap();
+    let mut store = Store::format(READER, &piv, 20, 0x9D, KEY).unwrap();
+    let free = || piv.memory(READER).unwrap().unwrap().free;
+    // A first, small blob takes object 0, which is never deleted (its
+    // absence would hide the store).
+    assert!(store_blob(
+        &mut store,
+        &piv,
+        "small",
+        b"in object 0",
+        StoreOptions {
+            encryption: Encryption::None,
+            compression: Compression::None,
+        },
+        KEY,
+        Some(PIN),
+    )
+    .unwrap());
+    let formatted = free();
+    assert!(store_blob(
+        &mut store,
+        &piv,
+        "big",
+        &vec![7u8; 30_000],
+        StoreOptions {
+            encryption: Encryption::None,
+            compression: Compression::None,
+        },
+        KEY,
+        Some(PIN),
+    )
+    .unwrap());
+    assert!(free() < formatted - 29_000);
+    let mut store = Store::from_device(READER, &piv).unwrap();
+    assert!(yb_core::orchestrator::remove_blob(&mut store, &piv, "big", KEY).unwrap());
+    assert_eq!(free(), formatted);
+}

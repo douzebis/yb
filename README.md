@@ -11,8 +11,9 @@ SPDX-License-Identifier: MIT
 
 **yb** is a command-line tool for securely storing, retrieving, and managing
 binary blobs directly within a [YubiKey](https://www.yubico.com/products/)
-using its PIV application. Blobs are stored under human-friendly names,
-optionally encrypted with hardware-backed hybrid cryptography.
+or a [Thales eToken Fusion](#thales-etoken-fusion) using its PIV
+application. Blobs are stored under human-friendly names, optionally
+encrypted with hardware-backed hybrid cryptography.
 
 > **Installing with `cargo install`?**  It builds yb from source.  On Linux,
 > install `pkg-config` and the development files of PC/SC (pcsclite) and
@@ -27,14 +28,14 @@ optionally encrypted with hardware-backed hybrid cryptography.
 
 - **Store** binary blobs under human-friendly names (files or stdin)
 - **Encrypt** data using hybrid ECDH + HKDF-SHA256 + AES-256-GCM, with the
-  private key never leaving the YubiKey
+  private key never leaving the security key
 - **Sign** every stored blob, its name and metadata included, with a P-256
   ECDSA signature for tamper detection
 - **Integrity checking** in `fetch`, `list` and `fsck`, no PIN required —
   `fetch` refuses a CORRUPTED blob; `list` and `fsck` flag it
 - **List**, **fetch**, and **remove** blobs by exact name or glob pattern
-- **Multiple YubiKeys** supported via `--serial`
-- **Management key kept on the YubiKey**, unlocked by the PIN: writes need
+- **Multiple security keys** supported via `--serial`
+- **Management key kept on the security key**, unlocked by the PIN: writes need
   only the PIN
 - **Shell completions** for bash, zsh, and fish (dynamic blob-name completion)
 - No runtime dependencies beyond PC/SC and libfido2 — a single binary
@@ -168,7 +169,7 @@ software is needed.
 ## Shell Completions
 
 yb supports dynamic shell completions — blob names and serial numbers are
-completed live against the connected YubiKey.
+completed live against the connected security key.
 
 ### bash
 
@@ -202,7 +203,7 @@ completions are activated for the current session automatically.
 
 ```shell
 # One-time setup, guided: changes a factory PIN/PUK, generates a P-256 key,
-# and keeps the management key on the YubiKey, unlocked by the PIN
+# and keeps the management key on the security key, unlocked by the PIN
 yb format
 
 # Stash a secret
@@ -289,7 +290,8 @@ with a warning, and marked UNSIGNED.  Storing such a blob again signs it.
 
 yb stores blobs in custom PIV data objects (retired key certificate slots
 `0x5F_0000`–`0x5F_0013`).  Large blobs are split across multiple objects
-using a linked-chunk format.  Default store configuration:
+using a linked-chunk format.  Default store configuration on a YubiKey (see
+[Thales eToken Fusion](#thales-etoken-fusion) for the eToken's):
 
 | Parameter | Default | Notes |
 |---|---|---|
@@ -333,18 +335,18 @@ or later.
 
 ---
 
-## Multiple YubiKeys
+## Multiple Security Keys
 
 ```shell
 # List connected readers
 yb list-readers
 
-# Use a specific YubiKey by serial number
+# Use a specific security key by serial number
 yb --serial 12345678 list
 yb --serial 12345678 store secret.txt
 ```
 
-When multiple YubiKeys are connected and `--serial` is omitted, yb prints
+When multiple security keys are connected and `--serial` is omitted, yb prints
 the available serials and exits.
 
 ---
@@ -354,8 +356,8 @@ the available serials and exits.
 yb checks for factory-default credentials (PIN `123456`, PUK `12345678`,
 management key `010203...`).  It refuses to store secrets behind a factory
 PIN or PUK, and warns elsewhere; `yb fsck` reports them.  On a new
-YubiKey, the guided `yb format` changes them.  To change them without
-touching the store:
+security key, the guided `yb format` changes them.  To change them on a
+YubiKey without touching the store:
 
 ```shell
 ykman piv access change-pin
@@ -363,24 +365,24 @@ ykman piv access change-puk
 ```
 
 For the management key, the convenient approach is to **keep it on the
-YubiKey**: it is replaced with a random value stored on the YubiKey itself,
-which only your PIN unlocks.  You then never need to keep or type the
+security key**: it is replaced with a random value stored on the security
+key itself, which only your PIN unlocks.  You then never need to keep or type the
 management key: yb reads it when a write needs it (no `YB_MANAGEMENT_KEY`).
 This is a convenience, not extra security.  ykman calls this "PIN-protected"
 mode.  As with ykman, the key is read into the computer's memory for the
 write that needs it: PIV authenticates the management key on the host side,
-so it cannot stay on the YubiKey.  yb holds it in memory that is
+so it cannot stay on the security key.  yb holds it in memory that is
 overwritten when the write is done.
 
 The guided `yb format` always sets it up.  From a script, at format time
-(`--protect` keeps a key that is already stored on the YubiKey):
+(`--protect` keeps a key that is already stored on the security key):
 
 ```shell
 yb format --generate --protect
 ```
 
-Or, on a YubiKey already formatted, without touching the store (this also
-replaces a key that is already kept on the YubiKey):
+Or, on a security key already formatted, without touching the store (this
+also replaces a key that is already kept on the security key):
 
 ```shell
 yb rotate-management-key
@@ -389,18 +391,20 @@ yb rotate-management-key
 To bypass the default-credential check (testing only): `--allow-defaults` or
 `YB_SKIP_DEFAULT_CHECK=1`.
 
-Requires YubiKey firmware 5.3 or later for credential detection.
+On a YubiKey, credential detection requires firmware 5.3 or later; an
+eToken Fusion can't tell whether its PIN or PUK is the factory value (see
+[Thales eToken Fusion](#thales-etoken-fusion)).
 
 ---
 
 ## C Library (libyubiblob)
 
 `rust/yubiblob` builds **libyubiblob**, a C interface to yb's blob store,
-for programs that want a small, safe store on a YubiKey without running
+for programs that want a small, safe store on a security key without running
 the `yb` command: list, fetch, store and remove blobs, with typed status
 codes, the PIN passed in memory, and the same guarantees as `yb`
 (interrupted writes lose nothing, tampering is detected).  It assumes a
-YubiKey set up with `yb format`.
+security key set up with `yb format`.
 
 ```shell
 cd rust

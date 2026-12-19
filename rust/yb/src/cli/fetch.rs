@@ -35,8 +35,9 @@ pub struct FetchArgs {
 
     /// Read unencrypted blobs without any PIN or touch (spec 0044).  On a
     /// post-quantum store only their checksum is checked, not their seal
-    /// nor the YubiKey's management key: corruption is detected, forgery
-    /// is not.  For a locked YubiKey (blocked or reset FIDO2 PIN).
+    /// nor the security key's management key: corruption is detected,
+    /// forgery is not.  For a locked security key (blocked or reset FIDO2
+    /// PIN).
     /// Encrypted blobs are refused.
     #[arg(long = "no-check")]
     pub no_check: bool,
@@ -245,9 +246,10 @@ fn fetch_checksum_only(
     let names: Vec<String> = matched.iter().map(|n| format!("'{n}'")).collect();
     eprintln!(
         "warning: checksum only: {} checked against corruption, not against forgery (the \
-         seal and the YubiKey's management key were not checked).  Anyone holding the \
+         seal and the {}'s management key were not checked).  Anyone holding the \
          management key could have written {}.",
         names.join(", "),
+        ctx.family(),
         if names.len() == 1 { "it" } else { "them" }
     );
     for (name, data) in fetched {

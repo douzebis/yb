@@ -12,11 +12,11 @@ use yb_core::{
 #[derive(Args, Debug)]
 pub struct ListReadersArgs {}
 
-/// Run list-readers without constructing a Context (works when no YubiKey is connected).
+/// Run list-readers without constructing a Context (works when no security key is connected).
 pub fn run(_args: &ListReadersArgs) -> Result<()> {
     let readers = open_backend()?.list_readers()?;
     if readers.is_empty() {
-        // Same explanation as "no YubiKey found" elsewhere (spec 0025 §4);
+        // Same explanation as "no security key found" elsewhere (spec 0025 §4);
         // still exit 0, as before.
         eprintln!("No PC/SC readers found.");
         if let Some(fix) = explain_pcsc(&PcscCode::NoReaders).and_then(|e| e.fix) {

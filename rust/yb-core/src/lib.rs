@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Core library for `yb` — secure blob storage on a YubiKey.
+//! Core library for `yb` — secure blob storage on a security key.
 //!
 //! # Quick start
 //!
@@ -31,7 +31,7 @@
 //!
 //! # Security note
 //!
-//! Private key material on the YubiKey is never extracted. ECDH key
+//! Private key material on the security key is never extracted. ECDH key
 //! agreement is performed on-card via the PIV GENERAL AUTHENTICATE command.
 
 pub mod auxiliaries;

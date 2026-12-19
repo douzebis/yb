@@ -2,12 +2,13 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! libyubiblob: a blob store on a YubiKey, for C and C++ programs (spec
+//! libyubiblob: a blob store on a security key, for C and C++ programs (spec
 //! 0039).
 //!
 //! The C interface over `yb-core`: list, fetch, store and remove named
-//! blobs on a YubiKey set up with `yb format` (management key kept on the
-//! YubiKey, unlocked by the PIN), with yb's guarantees (`docs/invariants/`).
+//! blobs on a security key set up with `yb format` (management key kept
+//! on the device, unlocked by the PIN), with yb's guarantees
+//! (`docs/invariants/`).
 //!
 //! Conventions, for every function:
 //! - it returns a `yubiblob_status_t`; results come through out
@@ -61,13 +62,13 @@ pub const YUBIBLOB_ERR_CARD_FULL: Status = 3;
 /// Wrong PIN; `yubiblob_last_pin_tries()` gives the tries left.
 pub const YUBIBLOB_ERR_WRONG_PIN: Status = 4;
 pub const YUBIBLOB_ERR_PIN_BLOCKED: Status = 5;
-/// No YubiKey connected, or none with that serial number.
+/// No security key connected, or none with that serial number.
 pub const YUBIBLOB_ERR_NO_DEVICE: Status = 6;
-/// Several YubiKeys connected, and no serial number given.
+/// Several security keys connected, and no serial number given.
 pub const YUBIBLOB_ERR_SEVERAL_DEVICES: Status = 7;
-/// The YubiKey is not set up for yb (`yb format`).
+/// The security key is not set up for yb (`yb format`).
 pub const YUBIBLOB_ERR_NO_STORE: Status = 8;
-/// The YubiKey was removed during the call.
+/// The security key was removed during the call.
 pub const YUBIBLOB_ERR_CARD_REMOVED: Status = 9;
 /// The blob's signature does not verify (invariant 0006).
 pub const YUBIBLOB_ERR_CORRUPTED: Status = 10;
@@ -81,23 +82,23 @@ pub const YUBIBLOB_ERR_INTERNAL: Status = 13;
 /// key does not match (the PIV application may have been reset); nothing
 /// was returned or written (spec 0028).
 pub const YUBIBLOB_ERR_TAMPERED: Status = 14;
-/// The YubiKey was not touched in time.
+/// The security key was not touched in time.
 pub const YUBIBLOB_ERR_NO_TOUCH: Status = 15;
 /// 3 FIDO2 PIN attempts or fewer left: not tried, unless the session was
 /// opened with `YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS`.
 pub const YUBIBLOB_ERR_FEW_PIN_ATTEMPTS: Status = 16;
-/// 3 wrong FIDO2 PINs in a row: unplug and replug the YubiKey.
+/// 3 wrong FIDO2 PINs in a row: unplug and replug the security key.
 pub const YUBIBLOB_ERR_REPLUG: Status = 17;
 /// The store's FIDO2 credential is gone (FIDO2 reset).
 pub const YUBIBLOB_ERR_NO_CREDENTIAL: Status = 18;
-/// The FIDO2 side of the YubiKey cannot be found or opened (FIDO
+/// The FIDO2 side of the security key cannot be found or opened (FIDO
 /// application disabled, or no permission on the device).
 pub const YUBIBLOB_ERR_NO_FIDO2_ACCESS: Status = 19;
 /// `yubiblob_fetch_unencrypted`: the blob is encrypted, so it needs the
 /// PIN (`yubiblob_fetch`); nothing was returned (spec 0044).
 pub const YUBIBLOB_ERR_ENCRYPTED: Status = 20;
 /// `YUBIBLOB_STORE_IF_UNCHANGED`, `YUBIBLOB_REMOVE_IF_UNCHANGED`: the blob
-/// changed on the YubiKey since the session's snapshot (rewritten,
+/// changed on the security key since the session's snapshot (rewritten,
 /// removed, or created); nothing was written, and the snapshot is
 /// refreshed (spec 0049).
 pub const YUBIBLOB_ERR_CHANGED: Status = 21;
@@ -125,7 +126,8 @@ pub const YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS: u32 = 0x2;
 /// store is read once, at open; questions (`yubiblob_list`,
 /// `yubiblob_stat`, `yubiblob_store_info`, `yubiblob_fetch_unencrypted`,
 /// and the stored bytes of `yubiblob_fetch`) are answered from the
-/// snapshot, as of its last refresh, without reading the YubiKey again.
+/// snapshot, as of its last refresh, without reading the security key
+/// again.
 /// `yubiblob_refresh` reads it again; a store or a removal reads it again
 /// anyway, under the card lock, and leaves the snapshot up to date.
 pub const YUBIBLOB_OPEN_SNAPSHOT: u32 = 0x4;
@@ -141,7 +143,7 @@ pub const YUBIBLOB_STORE_ENCRYPT: u32 = 0x1;
 pub const YUBIBLOB_STORE_COMPRESS: u32 = 0x2;
 /// `yubiblob_store` flag, in a snapshot session: fail with
 /// `YUBIBLOB_ERR_CHANGED`, writing nothing, if the blob changed on the
-/// YubiKey since the snapshot (spec 0049).
+/// security key since the snapshot (spec 0049).
 pub const YUBIBLOB_STORE_IF_UNCHANGED: u32 = 0x4;
 /// `yubiblob_remove` flag, in a snapshot session: as
 /// `YUBIBLOB_STORE_IF_UNCHANGED`.
@@ -192,7 +194,7 @@ pub struct StoreInfo {
     pub kind: u32,
 }
 
-/// A session on one YubiKey (opaque).
+/// A session on one security key (opaque).
 pub struct Session {
     ctx: Context,
     /// With `YUBIBLOB_OPEN_SNAPSHOT`: the store as the session last read
@@ -209,7 +211,7 @@ impl Session {
         }
     }
 
-    /// Before a refresh or a write in a snapshot session: the YubiKey is
+    /// Before a refresh or a write in a snapshot session: the device is
     /// still the session's (another one may sit in the same reader now).
     fn check_yubikey(&self) -> Outcome<()> {
         if self.snapshot.is_none() {
@@ -224,7 +226,7 @@ impl Session {
             Some(d) if d.serial == self.ctx.serial() => Ok(()),
             _ => Err(fail(
                 YUBIBLOB_ERR_NO_DEVICE,
-                "the session's YubiKey is no longer connected",
+                format!("the session's {} is no longer connected", self.ctx.family()),
             )),
         }
     }
@@ -291,13 +293,13 @@ fn fail(status: Status, message: impl Into<String>) -> Failure {
     }
 }
 
-/// Raised by the device picker: several YubiKeys and no serial number.
+/// Raised by the device picker: several security keys and no serial number.
 #[derive(Debug)]
 struct SeveralDevices;
 
 impl fmt::Display for SeveralDevices {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("several YubiKeys are connected: give a serial number")
+        f.write_str("several security keys are connected: give a serial number")
     }
 }
 
@@ -762,7 +764,7 @@ pub extern "C" fn yubiblob_last_pin_tries() -> i32 {
 // Devices
 // ---------------------------------------------------------------------------
 
-/// The YubiKeys connected (none is not a failure).  No PIN.
+/// The security keys connected (none is not a failure).  No PIN.
 ///
 /// # Safety
 /// `devices` and `count` point to writable storage.
@@ -908,7 +910,7 @@ unsafe fn open_session(
             Some(StorePresence::None) => {
                 return Err(fail(
                     YUBIBLOB_ERR_NO_STORE,
-                    "this YubiKey is not set up for yb (yb format)",
+                    format!("this {} is not set up for yb (yb format)", ctx.family()),
                 ))
             }
             Some(StorePresence::Unreadable(reason)) => {
@@ -949,12 +951,12 @@ pub unsafe extern "C" fn yubiblob_close(session: *mut Session) {
 }
 
 /// What `yubiblob_set_touch_callback` takes: called with `user` just
-/// before the YubiKey waits for a touch.
+/// before the security key waits for a touch.
 pub type TouchCallback = Option<unsafe extern "C" fn(user: *mut c_void)>;
 
-/// Be told when the YubiKey waits for a touch (post-quantum stores: one
+/// Be told when the security key waits for a touch (post-quantum stores: one
 /// touch per blob fetched or stored, and one per removal), e.g. to show
-/// "Touch your YubiKey".  NULL removes the callback.  The callback runs on
+/// "Touch your security key".  NULL removes the callback.  The callback runs on
 /// the calling thread, during the call that needs the touch.
 ///
 /// # Safety
@@ -980,9 +982,9 @@ pub unsafe extern "C" fn yubiblob_set_touch_callback(
     })
 }
 
-/// Be told when the YubiKey is no longer waiting for a touch: touched, or
+/// Be told when the security key is no longer waiting for a touch: touched, or
 /// the touch refused or timed out (since 0.5.0, spec 0051 S5), e.g. to take
-/// "Touch your YubiKey" down at once.  Called after each touch the callback
+/// "Touch your security key" down at once.  Called after each touch the callback
 /// of `yubiblob_set_touch_callback` announced.  NULL removes the callback.
 ///
 /// # Safety
@@ -1184,7 +1186,7 @@ pub unsafe extern "C" fn yubiblob_fetch(
 }
 
 /// An unencrypted blob's content, without any PIN or touch (spec 0044):
-/// for a YubiKey whose PIN is blocked, or whose FIDO2 application was reset.
+/// for a security key whose PIN is blocked, or whose FIDO2 application was reset.
 /// - Legacy stores: the signature is checked, as by `yubiblob_fetch`.
 /// - Post-quantum stores: only the checksum is checked, not the seal nor
 ///   the management key.  Corruption is detected, forgery is not: use it
@@ -1386,7 +1388,7 @@ fn store_legacy(
 /// Remove a blob.  `flags`: 0, or `YUBIBLOB_REMOVE_IF_UNCHANGED` in a
 /// snapshot session.  `YUBIBLOB_ERR_NOT_FOUND` if the blob is not in the
 /// store (in a snapshot session: not in the snapshot, or no longer on the
-/// YubiKey).
+/// security key).
 ///
 /// # Safety
 /// `session` came from `yubiblob_open`; `name` is a string; `pin` points

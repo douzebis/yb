@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Single-line carousel picker for selecting a YubiKey when multiple are
+//! Single-line carousel picker for selecting a security key when multiple are
 //! connected.  The currently displayed device flashes its LED at 3 Hz via
 //! `PivBackend::start_flash`.
 

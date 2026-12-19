@@ -15,7 +15,7 @@ fn make_piv() -> Arc<dyn PivBackend> {
     yb_core::open_backend().unwrap_or_else(|_| Arc::new(HardwarePiv::new()))
 }
 
-/// Complete YubiKey serial numbers from connected devices.
+/// Complete security key serial numbers from connected devices.
 pub fn complete_serials(incomplete: &OsStr) -> Vec<CompletionCandidate> {
     let piv = make_piv();
     let Ok(devices) = piv.list_devices() else {
@@ -76,7 +76,7 @@ fn select_device<'a>(sel: &Selector, devices: &'a [DeviceInfo]) -> Option<&'a De
     }
 }
 
-/// Complete blob names from the YubiKey store.
+/// Complete blob names from the security key's store.
 ///
 /// Uses the device selected by `--serial`/`--reader` on the command line, or
 /// the only connected device.  All errors are silently swallowed — a failed

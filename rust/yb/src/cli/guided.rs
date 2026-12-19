@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Guided `yb format` (spec 0023 §4–§6): inspect the YubiKey, ask the few
+//! Guided `yb format` (spec 0023 §4–§6): inspect the security key, ask the few
 //! questions that matter, show the plan, confirm, run it, and summarize.
 //!
 //! Nothing is written before the final confirmation.  Prompts go through
@@ -11,7 +11,7 @@
 use anyhow::{Context as _, Result};
 use std::fmt;
 use std::io::{BufRead as _, Write as _};
-use yb_core::piv::FamilyProfile;
+use yb_core::piv::{DeviceFamily, FamilyProfile};
 use yb_core::Zeroizing;
 use yb_core::{
     auxiliaries::{DEFAULT_PIN, DEFAULT_PUK},
@@ -28,7 +28,10 @@ use crate::cli::format::{
 };
 use crate::cli::util::{quote_name, read_back_hint};
 
-const NOTHING_CHANGED: &str = "nothing was changed on the YubiKey";
+/// The context of an error that stopped the flow before any change.
+pub(crate) fn nothing_changed(family: DeviceFamily) -> String {
+    format!("nothing was changed on the {family}")
+}
 
 /// Terminal I/O for the guided flow.
 pub trait Prompter {
@@ -64,26 +67,27 @@ impl Prompter for TtyPrompter {
 }
 
 /// The user declined, or answered in a way that stops the flow.  The flow
-/// has already said `Nothing was changed on the YubiKey.`; `main` exits 1
+/// has already said `Nothing was changed on the <family>.`; `main` exits 1
 /// without another message.
 #[derive(Debug)]
 pub struct Cancelled;
 
 impl fmt::Display for Cancelled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("cancelled; nothing was changed on the YubiKey")
+        f.write_str("cancelled; nothing was changed on the security key")
     }
 }
 
 impl std::error::Error for Cancelled {}
 
-fn cancel(p: &mut dyn Prompter) -> anyhow::Error {
-    p.say("Nothing was changed on the YubiKey.");
+fn cancel(p: &mut dyn Prompter, family: DeviceFamily) -> anyhow::Error {
+    p.say(&format!("Nothing was changed on the {family}."));
     Cancelled.into()
 }
 
 /// Run the guided format.
 pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
+    let family = ctx.family();
     let slot = ctx.family().profile().default_key_slot;
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     let report = CardReport::build(ctx, slot);
@@ -95,10 +99,10 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
 
     // The kind of store (spec 0028, D1): post-quantum first, recommended.
     #[cfg(not(windows))]
-    if ask_post_quantum(p)? {
+    if ask_post_quantum(p, family)? {
         return crate::cli::format_pq::run_guided(ctx, p, &store);
     }
-    stop_if_blocked(ctx, &report).context(NOTHING_CHANGED)?;
+    stop_if_blocked(ctx, &report).with_context(|| nothing_changed(family))?;
 
     // 2–3. PIN and PUK.
     let pin = ask_pin(ctx, &report, p)?;
@@ -141,8 +145,8 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     let mut done = Vec::new();
     let mut current_pin = pin.current.clone();
     if let Some(new) = pin.new.clone() {
-        let new =
-            change_credential(ctx, PinRef::Pin, &current_pin, new, p).context(NOTHING_CHANGED)?;
+        let new = change_credential(ctx, PinRef::Pin, &current_pin, new, p)
+            .with_context(|| nothing_changed(family))?;
         ctx.set_pin(&new);
         current_pin = new;
         done.push("changing the PIN".to_owned());
@@ -151,7 +155,7 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     if let Some(new) = new_puk {
         change_credential(ctx, PinRef::Puk, DEFAULT_PUK, new, p).with_context(|| {
             if done.is_empty() {
-                NOTHING_CHANGED.to_owned()
+                nothing_changed(family)
             } else {
                 "yb format stopped while changing the PUK; the PIN has already been \
                  changed"
@@ -178,12 +182,12 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
 
 /// Ask for the kind of store; `true` for post-quantum (spec 0028).
 #[cfg(not(windows))]
-fn ask_post_quantum(p: &mut dyn Prompter) -> Result<bool> {
-    p.say(
-        "What kind of store?\n  1) post-quantum (recommended): protected by the YubiKey's FIDO2\n     \
+fn ask_post_quantum(p: &mut dyn Prompter, family: DeviceFamily) -> Result<bool> {
+    p.say(&format!(
+        "What kind of store?\n  1) post-quantum (recommended): protected by the {family}'s FIDO2\n     \
          application; asks for the FIDO2 PIN and a touch for each blob\n  2) legacy: \
          protected by the PIV application; asks for the PIV PIN",
-    );
+    ));
     loop {
         match p.ask("Kind of store (1–2) [1]: ")?.trim() {
             "" | "1" => return Ok(true),
@@ -221,13 +225,24 @@ fn stop_if_blocked(ctx: &Context, report: &CardReport) -> Result<()> {
     ctx.ensure_supported_protection()?;
     if report.pin_blocked() {
         let err = YbError::new("the PIN is blocked").why("too many wrong attempts");
-        return Err(if report.puk_blocked() {
-            err.fix(
+        let etoken = ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion;
+        return Err(match (report.puk_blocked(), etoken) {
+            (true, false) => err.fix(
                 "the PUK is blocked too: only a PIV reset (`ykman piv reset`) helps, and \
                  it erases every key and object of the PIV application",
-            )
-        } else {
-            err.fix("unblock it with `ykman piv access unblock-pin`, then run `yb format` again")
+            ),
+            (false, false) => err
+                .fix("unblock it with `ykman piv access unblock-pin`, then run `yb format` again"),
+            // An eToken's PUK only Thales (or its administrator's CMS) can
+            // unblock, and its reset needs the PUK (spec 0054 S4, S7).
+            (true, true) => err.fix(
+                "the PUK is blocked too: only Thales's unlock procedure (SafeNet \
+                 Authentication Client, with your administrator) can recover the token",
+            ),
+            (false, true) => err.fix(
+                "unblock it with the PUK (SafeNet Authentication Client: \"Unlock Token\"), \
+                 then run `yb format` again",
+            ),
         }
         .into());
     }
@@ -260,7 +275,7 @@ fn ask_pin(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) -> Result<P
     // A wrong PIN stops at once, as ykman does.
     ctx.piv
         .verify_pin(&ctx.reader, &current)
-        .context(NOTHING_CHANGED)?;
+        .with_context(|| nothing_changed(ctx.family()))?;
     ctx.set_pin(&current);
 
     // Firmware < 5.3 cannot report a factory PIN: recognize it.
@@ -324,10 +339,11 @@ fn ask_puk(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) -> Result<O
         p.say("Keeping the factory PUK (--allow-defaults).");
         return Ok(None);
     }
-    p.say(
+    p.say(&format!(
         "Your PUK is the factory default and must be changed (with it, anyone holding \
-         the YubiKey can set a new PIN).",
-    );
+         the {} can set a new PIN).",
+        ctx.family()
+    ));
     ask_new_value(p, PinRef::Puk).map(Some)
 }
 
@@ -372,7 +388,10 @@ fn ask_slot_key(
             "the certificate in slot 0x{slot:02x} cannot be parsed"
         )),
         SlotCertificate::None | SlotCertificate::P256 { .. } => {
-            match ctx.check_slot_key(slot).context(NOTHING_CHANGED)? {
+            match ctx
+                .check_slot_key(slot)
+                .with_context(|| nothing_changed(ctx.family()))?
+            {
                 SlotKeyCheck::NoCertificate | SlotKeyCheck::NoKey => {
                     p.say(&format!(
                         "A new key will be generated in slot 0x{slot:02x}."
@@ -401,7 +420,7 @@ fn ask_slot_key(
         return if is_yes(&answer) {
             Ok(SlotStep::Replace)
         } else {
-            Err(cancel(p))
+            Err(cancel(p, ctx.family()))
         };
     }
 
@@ -429,13 +448,17 @@ fn ask_slot_key(
 fn resolve_management_key(ctx: &mut Context, pin: &str, p: &mut dyn Prompter) -> Result<Prepared> {
     match Prepared::resolve(ctx, true, pin.to_owned()) {
         Ok(prepared) => return Ok(prepared),
-        Err(e) if !is_key_not_found(&e) => return Err(e.context(NOTHING_CHANGED)),
+        Err(e) if !is_key_not_found(&e) => return Err(e.context(nothing_changed(ctx.family()))),
         Err(_) => {}
     }
-    p.say("The management key is not stored on the YubiKey and is not the factory default.");
+    p.say(&format!(
+        "The management key is not stored on the {} and is not the factory default.",
+        ctx.family()
+    ));
     let key = Zeroizing::new(p.ask_secret("Current management key (hex): ")?);
     ctx.management_key = Some(Zeroizing::new(key.trim().to_owned()));
-    Prepared::resolve(ctx, true, pin.to_owned()).context(NOTHING_CHANGED)
+    let family = ctx.family();
+    Prepared::resolve(ctx, true, pin.to_owned()).with_context(|| nothing_changed(family))
 }
 
 fn is_key_not_found(e: &anyhow::Error) -> bool {
@@ -479,15 +502,18 @@ fn is_yes(answer: &str) -> bool {
 fn confirm(serial: &str, plan: &FormatPlan, p: &mut dyn Prompter) -> Result<()> {
     match plan.destroys() {
         Some(what) => {
-            p.say(&format!("This will destroy {what} on YubiKey {serial}."));
-            let answer = p.ask("Type the serial number of this YubiKey to confirm: ")?;
+            let family = plan.family;
+            p.say(&format!("This will destroy {what} on {family} {serial}."));
+            let answer = p.ask(&format!(
+                "Type the serial number of this {family} to confirm: "
+            ))?;
             if answer.trim() != serial {
-                return Err(cancel(p));
+                return Err(cancel(p, family));
             }
         }
         None => {
             if !is_yes(&p.ask("Proceed?  [y/N] ")?) {
-                return Err(cancel(p));
+                return Err(cancel(p, plan.family));
             }
         }
     }
@@ -560,7 +586,8 @@ fn summary(
             lines.push(format!("  {}", read_back_hint(ctx.family())));
         }
         ManagementStep::KeepProtected(algo) => lines.push(format!(
-            "  Management key ({algo}): kept on the YubiKey, unlocked by your PIN."
+            "  Management key ({algo}): kept on the {}, unlocked by your PIN.",
+            ctx.family()
         )),
         ManagementStep::Keep => {}
     }

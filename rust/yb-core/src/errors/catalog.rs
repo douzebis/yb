@@ -89,8 +89,8 @@ static CATALOG: &[Entry] = &[
         op: OpPat::Is(|op| matches!(op, CardOp::ChangePin | CardOp::ChangePuk)),
         sw_value: 0x6985,
         mask: EXACT,
-        what: "the new {cred} does not meet this YubiKey's complexity requirement",
-        why: "the YubiKey enforces a PIN complexity policy",
+        what: "the new {cred} does not meet this security key's complexity requirement",
+        why: "the security key enforces a PIN complexity policy",
         fix: "choose a less predictable value (no repeated or sequential digits, \
               not a common PIN)",
     },
@@ -99,7 +99,7 @@ static CATALOG: &[Entry] = &[
         sw_value: 0x6A80,
         mask: EXACT,
         what: "cannot authenticate with the management key",
-        why: "the YubiKey rejected the {algo} algorithm yb used",
+        why: "the security key rejected the {algo} algorithm yb used",
         fix: "`yb fsck` shows the card's management key algorithm",
     },
     Entry {
@@ -107,18 +107,19 @@ static CATALOG: &[Entry] = &[
         sw_value: 0x6982,
         mask: EXACT,
         what: "wrong management key",
-        why: "the key from YB_MANAGEMENT_KEY or from PRINTED is not the YubiKey's \
+        why: "the key from YB_MANAGEMENT_KEY or from PRINTED is not the security key's \
               management key",
-        fix: "check YB_MANAGEMENT_KEY; `yb fsck` shows whether the YubiKey keeps its \
+        fix: "check YB_MANAGEMENT_KEY; `yb fsck` shows whether the security key keeps its \
               management key",
     },
     Entry {
         op: OpPat::Is(|op| *op == CardOp::ReadObject(crate::auxiliaries::OBJ_PRINTED)),
         sw_value: 0x6A82,
         mask: EXACT,
-        what: "the management key is not stored on the YubiKey",
-        why: "the YubiKey does not keep its management key, or was set up by another tool",
-        fix: "set YB_MANAGEMENT_KEY, or have yb keep a new one on the YubiKey with \
+        what: "the management key is not stored on the security key",
+        why: "the security key does not keep its management key, or was set up by another \
+              tool",
+        fix: "set YB_MANAGEMENT_KEY, or have yb keep a new one on the security key with \
               `yb rotate-management-key`",
     },
     Entry {
@@ -126,15 +127,15 @@ static CATALOG: &[Entry] = &[
         sw_value: 0x6A82,
         mask: EXACT,
         what: "no key in slot {slot}",
-        why: "this YubiKey has not been set up for yb",
+        why: "this security key has not been set up for yb",
         fix: "`yb format --generate`",
     },
     Entry {
         op: OpPat::Is(|op| matches!(op, CardOp::WriteObject(_))),
         sw_value: 0x6A84,
         mask: EXACT,
-        what: "the YubiKey's storage is full",
-        why: "the PIV area's ~51 KB are used up",
+        what: "the security key's storage is full",
+        why: "its PIV memory is used up, about 51 KB on a YubiKey",
         // Spec 0038: the previous content is intact; the next write frees
         // what the interrupted one used.
         fix: "remove blobs (`yb rm`); an interrupted store or removal leaves the blobs as \
@@ -144,7 +145,7 @@ static CATALOG: &[Entry] = &[
         op: OpPat::Is(|op| matches!(op, CardOp::WriteObject(_))),
         sw_value: 0x6982,
         mask: EXACT,
-        what: "the YubiKey refused the write",
+        what: "the security key refused the write",
         why: "management key authentication did not happen or was lost",
         fix: "this is likely a yb bug: please report it",
     },
@@ -157,9 +158,9 @@ static CATALOG: &[Entry] = &[
         }),
         sw_value: 0x6982,
         mask: EXACT,
-        what: "the YubiKey requires the PIN or a touch for this key",
+        what: "the security key requires the PIN or a touch for this key",
         why: "the PIN was not verified, or the key requires a touch",
-        fix: "run the command again, and touch the YubiKey if it blinks",
+        fix: "run the command again, and touch the security key if it blinks",
     },
     Entry {
         op: OpPat::Is(|op| matches!(op, CardOp::Sign(_) | CardOp::Ecdh(_))),
@@ -173,7 +174,7 @@ static CATALOG: &[Entry] = &[
         op: OpPat::Any,
         sw_value: 0x6D00,
         mask: EXACT,
-        what: "this YubiKey does not support this operation",
+        what: "this security key does not support this operation",
         why: "its firmware is too old for it",
         fix: "",
     },
@@ -182,8 +183,8 @@ static CATALOG: &[Entry] = &[
         sw_value: 0x6A82,
         mask: EXACT,
         what: "the PIV application is not available",
-        why: "PIV is disabled on this YubiKey, or the device is not a YubiKey",
-        fix: "`ykman config usb --enable PIV`",
+        why: "PIV is disabled on this security key, or the device has no PIV application",
+        fix: "on a YubiKey, `ykman config usb --enable PIV`",
     },
 ];
 
@@ -214,16 +215,17 @@ pub fn explain_pcsc(code: &PcscCode) -> Option<Explanation> {
              `services.pcscd.enable = true`",
         ),
         PcscCode::NoReaders => (
-            "no YubiKey found",
-            "check that it is plugged in and that its CCID interface is enabled \
-             (`ykman config usb`); in a VM, check the USB passthrough (`lsusb` shows `1050:…`)",
+            "no security key found",
+            "check that it is plugged in and that its CCID interface is enabled (on a \
+             YubiKey, `ykman config usb`); in a VM, check the USB passthrough (`lsusb` shows \
+             `1050:…` for a YubiKey, `08e6:…` for an eToken)",
         ),
         PcscCode::SharingViolation => (
-            "another program is using the YubiKey",
+            "another program is using the security key",
             "usually gpg's scdaemon: `gpgconf --kill scdaemon`",
         ),
         PcscCode::RemovedCard | PcscCode::ResetCard => (
-            "the YubiKey was removed or reset during the operation",
+            "the security key was removed or reset during the operation",
             "reconnect it; after a write command, run `yb fsck` to check the store",
         ),
         PcscCode::Other(_) => return None,
@@ -317,7 +319,7 @@ fn unexpected(err: &CardError, env: &RenderEnv) -> Explanation {
         details.push_str(&format!("; yb {v}"));
     }
     Explanation {
-        what: format!("the YubiKey rejected {op}"),
+        what: format!("the security key rejected {op}"),
         why: Some(format!(
             "this is unexpected — please report it at {ISSUES_URL} with the details below"
         )),
@@ -443,7 +445,7 @@ mod tests {
             (
                 CardOp::ReadObject(crate::auxiliaries::OBJ_PRINTED),
                 0x6A82,
-                "Error: the management key is not stored on the YubiKey.",
+                "Error: the management key is not stored on the security key.",
             ),
             (
                 CardOp::ReadCertificate(0x82),
@@ -453,17 +455,17 @@ mod tests {
             (
                 CardOp::WriteObject(0x5F0003),
                 0x6A84,
-                "Error: the YubiKey's storage is full.",
+                "Error: the security key's storage is full.",
             ),
             (
                 CardOp::WriteObject(0x5F0003),
                 0x6982,
-                "Error: the YubiKey refused the write.",
+                "Error: the security key refused the write.",
             ),
             (
                 CardOp::Sign(0x82),
                 0x6982,
-                "Error: the YubiKey requires the PIN or a touch for this key.",
+                "Error: the security key requires the PIN or a touch for this key.",
             ),
             (
                 CardOp::Ecdh(0x82),
@@ -473,7 +475,7 @@ mod tests {
             (
                 CardOp::GenerateKey(0x82),
                 0x6D00,
-                "Error: this YubiKey does not support this operation.",
+                "Error: this security key does not support this operation.",
             ),
             (
                 CardOp::SelectPiv,
@@ -518,14 +520,14 @@ mod tests {
     fn pcsc_errors_are_explained() {
         for (code, what) in [
             (PcscCode::NoService, "the smart card service is not running"),
-            (PcscCode::NoReaders, "no YubiKey found"),
+            (PcscCode::NoReaders, "no security key found"),
             (
                 PcscCode::SharingViolation,
-                "another program is using the YubiKey",
+                "another program is using the security key",
             ),
             (
                 PcscCode::RemovedCard,
-                "the YubiKey was removed or reset during the operation",
+                "the security key was removed or reset during the operation",
             ),
         ] {
             let e = anyhow::Error::new(CardError::Pcsc {
@@ -535,7 +537,9 @@ mod tests {
             let text = render(&e, &env());
             assert!(text.starts_with(&format!("Error: {what}.")), "{text}");
             assert!(text.contains("  Try: "), "{text}");
-            assert!(text.contains(&format!("(details: connecting to the YubiKey → {code})")));
+            assert!(text.contains(&format!(
+                "(details: connecting to the security key → {code})"
+            )));
         }
     }
 
@@ -548,7 +552,7 @@ mod tests {
         );
         assert_eq!(
             render(&e, &env()),
-            "Error: the YubiKey rejected write object 0x5F0001.\n  \
+            "Error: the security key rejected write object 0x5F0001.\n  \
              This is unexpected — please report it at https://github.com/douzebis/yb/issues \
              with the details below.\n  \
              (details: write object 0x5F0001 → SW 6F00; management key algorithm AES-192; \
@@ -567,7 +571,7 @@ mod tests {
         assert_eq!(
             render(&e, &env()),
             "Error: cannot authenticate with the management key.\n  \
-             The YubiKey rejected the 3DES algorithm yb used.\n  \
+             The security key rejected the 3DES algorithm yb used.\n  \
              Try: `yb fsck` shows the card's management key algorithm.\n  \
              (details: management key authentication → SW 6A80)"
         );
@@ -582,7 +586,8 @@ mod tests {
         assert_eq!(
             render(&e, &env()),
             "Error: yb format stopped while erasing the store (completed: nothing)\n  \
-             Cause: the YubiKey's storage is full (the PIV area's ~51 KB are used up).\n  \
+             Cause: the security key's storage is full (its PIV memory is used up, about \
+             51 KB on a YubiKey).\n  \
              Try: remove blobs (`yb rm`); an interrupted store or removal leaves the blobs as \
              they were, and the next yb command frees the space it used.\n  \
              (details: write object 0x5F0003 → SW 6A84)"

@@ -31,20 +31,20 @@ pub const SALT_LEN: usize = 32;
 /// A FIDO2 failure yb reports to the user (spec 0028, "Card operations").
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Fido2Error {
-    #[error("the YubiKey was not touched in time")]
+    #[error("the security key was not touched in time")]
     NoTouch,
     #[error("wrong FIDO2 PIN")]
     PinInvalid,
-    #[error("3 wrong FIDO2 PINs in a row: unplug and replug the YubiKey")]
+    #[error("3 wrong FIDO2 PINs in a row: unplug and replug the security key")]
     PinAuthBlocked,
     #[error(
         "the FIDO2 PIN is blocked: only a FIDO2 reset clears it, which destroys \
          post-quantum stores"
     )]
     PinBlocked,
-    #[error("no FIDO2 PIN is set on this YubiKey")]
+    #[error("no FIDO2 PIN is set on this security key")]
     PinNotSet,
-    #[error("the FIDO2 credential is not on this YubiKey (FIDO2 reset?)")]
+    #[error("the FIDO2 credential is not on this security key (FIDO2 reset?)")]
     NoCredential,
     #[error(
         "only {0} FIDO2 PIN attempts left; a blocked FIDO2 PIN cannot be unblocked, and \
@@ -53,7 +53,7 @@ pub enum Fido2Error {
     )]
     FewAttempts(u32),
     #[error(
-        "the FIDO2 side of the YubiKey was not found (is the FIDO application enabled, \
+        "the FIDO2 side of the security key was not found (is the FIDO application enabled, \
          and /dev/hidraw accessible? see the documentation on udev rules)"
     )]
     NoDevice,

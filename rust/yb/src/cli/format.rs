@@ -31,12 +31,14 @@ use crate::cli::util::quote_name;
 
 #[derive(Args, Debug, Default)]
 pub struct FormatArgs {
-    /// Number of PIV objects to allocate (1–32) [default: 32].
+    /// Number of PIV objects to allocate, up to the device's maximum (32 on
+    /// a YubiKey; 20 on an eToken Fusion, 19 for a post-quantum store)
+    /// [default: the maximum].
     #[arg(short = 'c', long = "object-count")]
     pub object_count: Option<u8>,
 
     /// PIV slot for the ECDH encryption key (decimal or 0x-prefixed hex)
-    /// [default: 0x82].
+    /// [default: 0x82 on a YubiKey, 0x9d on an eToken Fusion].
     #[arg(short = 'k', long = "key-slot")]
     pub key_slot: Option<String>,
 
@@ -44,36 +46,37 @@ pub struct FormatArgs {
     #[arg(short = 'g', long = "generate")]
     pub generate: bool,
 
-    /// X.509 subject for the self-signed certificate (only with --generate)
-    /// [default: /CN=YBLOB ECCP256].
+    /// X.509 subject for the self-signed certificate (only with --generate,
+    /// on a YubiKey) [default: /CN=YBLOB ECCP256].
     #[arg(short = 'n', long = "subject")]
     pub subject: Option<String>,
 
-    /// Keep the management key on the YubiKey, unlocked by the PIN.
+    /// Keep the management key on the security key, unlocked by the PIN.
     ///
     /// If it is not kept there, replace it with a random key stored in the
     /// PRINTED object, which only the PIN unlocks, so that future write
     /// operations only require the PIN.  If it already is, keep it.
     /// The current management key is taken from YB_MANAGEMENT_KEY, else from
-    /// PRINTED if the YubiKey is already protected, else the factory default.
+    /// PRINTED if the security key is already protected, else the factory
+    /// default.
     #[arg(long = "protect")]
     pub protect: bool,
 
     /// Format without the guided flow, even from a terminal: keep the key
-    /// in the slot, 32 objects, no protection (unless other flags say
-    /// otherwise).
+    /// in the slot, the most objects the device allows, no protection
+    /// (unless other flags say otherwise).
     #[arg(long = "yes")]
     pub yes: bool,
 
-    /// Create a post-quantum store (spec 0028): protected by the YubiKey's
-    /// FIDO2 application, with the YubiKey's own management key (from
+    /// Create a post-quantum store (spec 0028): protected by the security
+    /// key's FIDO2 application, with its own management key (from
     /// YB_MANAGEMENT_KEY) and the FIDO2 PIN (already set).
     #[arg(long = "post-quantum")]
     pub post_quantum: bool,
 
     /// Run the checks and show what the format would do, then stop.
     ///
-    /// Talks to the YubiKey (and verifies the PIN) but writes nothing.
+    /// Talks to the security key (and verifies the PIN) but writes nothing.
     #[arg(long = "plan")]
     pub plan: bool,
 }
@@ -315,14 +318,21 @@ impl FormatPlan {
         }
         steps.push(match self.management {
             ManagementStep::Keep => {
-                "Keep the management key (not stored on the YubiKey)".to_owned()
+                format!(
+                    "Keep the management key (not stored on the {})",
+                    self.family
+                )
             }
             ManagementStep::Protect(algo) => format!(
-                "Replace the management key with a random one ({algo}), kept on the YubiKey \
-                 and unlocked by the PIN"
+                "Replace the management key with a random one ({algo}), kept on the {} \
+                 and unlocked by the PIN",
+                self.family
             ),
             ManagementStep::KeepProtected(algo) => {
-                format!("Keep the management key stored on the YubiKey ({algo})")
+                format!(
+                    "Keep the management key stored on the {} ({algo})",
+                    self.family
+                )
             }
         });
         match &self.erase {

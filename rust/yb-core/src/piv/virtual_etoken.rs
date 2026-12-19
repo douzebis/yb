@@ -68,6 +68,10 @@ pub struct VirtualETokenState {
     /// Bytes allocated once and for good by first uses (not modeled further).
     #[serde(default)]
     pub reserved: usize,
+    /// Each object's allocation (hex tag → bytes): its largest content
+    /// plus 12, kept until the object is deleted (measured).
+    #[serde(default)]
+    pub allocations: BTreeMap<String, usize>,
 }
 
 impl Default for VirtualETokenState {
@@ -95,6 +99,7 @@ impl Default for VirtualETokenState {
             keys: BTreeMap::new(),
             params: BTreeMap::new(),
             reserved: 0,
+            allocations: BTreeMap::new(),
         }
     }
 }
@@ -115,7 +120,14 @@ impl VirtualETokenState {
     }
 
     fn free_memory(&self) -> usize {
-        let objects: usize = self.objects.values().map(|v| v.len() / 2).sum();
+        let objects: usize = self
+            .objects
+            .keys()
+            .map(|tag| {
+                let len = self.objects[tag].len() / 2;
+                self.allocations.get(tag).copied().unwrap_or(len).max(len)
+            })
+            .sum();
         MEMORY.saturating_sub(objects + self.keys.len() * KEY_COST + self.reserved)
     }
 
@@ -417,21 +429,27 @@ impl VirtualETokenTransport {
             }
         };
         let name = format!("{tag:06x}");
+        // Content within the object's allocation reuses it; more grows it
+        // (measured).
+        let allocated = state.allocations.get(&name).copied().unwrap_or(0);
+        let wanted = content.len() + 12;
         // The old content goes first: a refused write leaves the object
-        // empty (measured).
+        // empty, its memory given back (measured).
         state.objects.remove(&name);
         if content.is_empty() {
+            state.allocations.remove(&name);
             drop(state);
             return self.sw(0x9000);
         }
-        if content.len() > MAX_OBJECT {
+        // The old allocation is counted free once its content is gone.
+        if content.len() > MAX_OBJECT || allocated.max(wanted) > state.free_memory() {
+            state.allocations.remove(&name);
             drop(state);
             return self.sw(0x6A84);
         }
-        if content.len() > state.free_memory() {
-            drop(state);
-            return self.sw(0x6A84);
-        }
+        state
+            .allocations
+            .insert(name.clone(), allocated.max(wanted));
         state.objects.insert(name, hex::encode(&content));
         drop(state);
         self.sw(0x9000)

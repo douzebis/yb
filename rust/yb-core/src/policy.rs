@@ -77,22 +77,22 @@ pub fn default_policy(
 
     if !refused.is_empty() {
         let what = join(&refused);
-        return Err(
-            YbError::new(format!("this YubiKey still has the factory-default {what}"))
-                .why("anything stored on it could be read by whoever holds the key")
-                .fix(
-                    "change the PIN and PUK with `ykman piv access change-pin` and \
+        return Err(YbError::new(format!(
+            "this security key still has the factory-default {what}"
+        ))
+        .why("anything stored on it could be read by whoever holds the key")
+        .fix(
+            "change the PIN and PUK with `ykman piv access change-pin` and \
                      `ykman piv access change-puk` (the store is kept); for testing \
                      only, --allow-defaults overrides",
-                )
-                .into(),
-        );
+        )
+        .into());
     }
     Ok(if warned.is_empty() {
         Vec::new()
     } else {
         vec![format!(
-            "Warning: this YubiKey uses the factory-default {}; run `yb fsck` for details.",
+            "Warning: this security key uses the factory-default {}; run `yb fsck` for details.",
             join(&warned)
         )]
     })
@@ -193,13 +193,13 @@ mod tests {
         assert_eq!(
             w,
             [
-                "Warning: this YubiKey uses the factory-default PIN, PUK and management key; \
+                "Warning: this security key uses the factory-default PIN, PUK and management key; \
               run `yb fsck` for details."
             ]
         );
         let e = default_policy(SecretOp::Store, &all, false).unwrap_err();
         assert!(e
             .to_string()
-            .starts_with("this YubiKey still has the factory-default PIN and PUK ("));
+            .starts_with("this security key still has the factory-default PIN and PUK ("));
     }
 }

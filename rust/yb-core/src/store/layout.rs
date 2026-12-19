@@ -30,6 +30,10 @@ pub struct StoreLayout {
     pub pq_max_chunks: u8,
     /// The largest object the token accepts, in bytes.
     pub max_object_size: usize,
+    /// The token keeps an object's largest allocation until the object is
+    /// deleted (an eToken, measured): an object emptied by yb is deleted
+    /// before its 9-byte sentinel is written, which gives the memory back.
+    pub release_on_empty: bool,
 }
 
 impl StoreLayout {
@@ -40,6 +44,7 @@ impl StoreLayout {
         legacy_max: DEFAULT_OBJECT_COUNT,
         pq_max_chunks: DEFAULT_OBJECT_COUNT,
         max_object_size: OBJECT_MAX_SIZE,
+        release_on_empty: false,
     };
 
     /// An eToken Fusion: the 20 empty vendor objects `0x5FFF20`–`0x5FFF33`,
@@ -50,6 +55,7 @@ impl StoreLayout {
         legacy_max: 20,
         pq_max_chunks: 19,
         max_object_size: 32_763,
+        release_on_empty: true,
     };
 
     /// The PIV object ID of object `index`.

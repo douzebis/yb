@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Read-only report on the state of a YubiKey (spec 0023 §1), shared by
+//! Read-only report on the state of a security key (spec 0023 §1), shared by
 //! `yb fsck` and the guided `yb format`, by application: PIV, then FIDO2,
 //! each with its role for the store (spec 0045).
 //!
@@ -127,7 +127,7 @@ pub struct Fido2Report {
     pub unencrypted_blobs: bool,
 }
 
-/// The FIDO2 state of the YubiKey of `ctx`, without a PIN, a touch, or an
+/// The FIDO2 state of the security key of `ctx`, without a PIN, a touch, or an
 /// attempt used: the device is used only when it is identified without a
 /// touch (spec 0045).
 #[cfg(not(windows))]
@@ -161,7 +161,7 @@ pub struct Item {
     pub hint: Vec<String>,
 }
 
-/// The state of a YubiKey, from read-only APDUs.
+/// The state of a security key, from read-only APDUs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardReport {
     /// The token's family (spec 0054): a YubiKey reports through GET
@@ -196,7 +196,7 @@ pub struct CardReport {
 }
 
 impl CardReport {
-    /// Build the report for the YubiKey of `ctx`, with `slot` as the store
+    /// Build the report for the security key of `ctx`, with `slot` as the store
     /// slot.  Read-only; no PIN.
     pub fn build(ctx: &Context, slot: u8) -> Self {
         let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
@@ -391,7 +391,7 @@ impl CardReport {
             .unwrap_or(Severity::Ok)
     }
 
-    /// The YubiKey section (spec 0023 §2), by application (spec 0045): one
+    /// The security key section (spec 0023 §2), by application (spec 0045): one
     /// line per item, followed by the item's hint lines when `hints` is set.
     pub fn render(&self, key_check_hint: Option<&str>, hints: bool) -> String {
         let mut out = format!(

@@ -126,7 +126,7 @@ impl HardwarePiv {
     /// lock.
     fn open(&self, reader: &str) -> Result<PcscSession> {
         if find_held(&mut self.held.lock().unwrap(), reader).is_some() {
-            bail!("a second connection to the YubiKey while holding it (bug)");
+            bail!("a second connection to the security key while holding it (bug)");
         }
         self.open_session(reader)
     }
@@ -448,20 +448,7 @@ impl PivBackend for HardwarePiv {
                 session.forget_authentication();
                 return Ok(());
             }
-            // SET MANAGEMENT KEY: INS=0xFF, P1=0xFF, P2=0xFF (no touch)
-            // Data: <algorithm id> 9B (management key tag) <len> <key bytes>
-            let mut apdu = vec![
-                0x00,
-                0xFF,
-                0xFF,
-                0xFF,
-                (3 + new_bytes.len()) as u8,
-                algo.id(),
-                0x9B,
-                new_bytes.len() as u8,
-            ];
-            apdu.extend_from_slice(&new_bytes);
-            session.transmit_check(&apdu, CardOp::SetMgmtKey)?;
+            session.yubikey_set_management_key(algo, &new_bytes)?;
             session.set_cached_management_key_algorithm(algo);
             // Authenticated with the old key, which no longer is the card's.
             session.forget_authentication();
@@ -586,7 +573,7 @@ impl PivBackend for HardwarePiv {
 /// eToken Fusion's admin applet answers on channel 1.  Only SELECT and GET
 /// DATA-class commands, no try spent, nothing written (S1).
 fn detect_family(session: &mut PcscSession) -> Result<DeviceFamily> {
-    if yubikey_serial(session).is_some() {
+    if session.yubikey_serial().is_some() {
         return Ok(DeviceFamily::YubiKey);
     }
     if session.detect_etoken().is_some() {
@@ -595,31 +582,16 @@ fn detect_family(session: &mut PcscSession) -> Result<DeviceFamily> {
     bail!("not a supported security key")
 }
 
-/// GET SERIAL (Yubico, `00 F8`).
-fn yubikey_serial(session: &mut PcscSession) -> Option<u32> {
-    let resp = session.transmit_raw(&[0x00, 0xF8, 0x00, 0x00, 0x00]).ok()?;
-    match resp.as_slice() {
-        [a, b, c, d, 0x90, 0x00] => Some(u32::from_be_bytes([*a, *b, *c, *d])),
-        _ => None,
-    }
-}
-
-/// GET VERSION (Yubico, `00 FD`).
-fn yubikey_version(session: &mut PcscSession) -> Option<String> {
-    let resp = session.transmit_raw(&[0x00, 0xFD, 0x00, 0x00, 0x00]).ok()?;
-    match resp.as_slice() {
-        [a, b, c, 0x90, 0x00] => Some(format!("{a}.{b}.{c}")),
-        _ => None,
-    }
-}
-
 /// The device on `session`, as listed.
 fn identify(session: &mut PcscSession, reader: &str) -> Result<DeviceInfo> {
     match session.family {
         DeviceFamily::YubiKey => {
-            let serial =
-                yubikey_serial(session).ok_or_else(|| anyhow::anyhow!("GET SERIAL failed"))?;
-            let version = yubikey_version(session).unwrap_or_else(|| "unknown".to_owned());
+            let serial = session
+                .yubikey_serial()
+                .ok_or_else(|| anyhow::anyhow!("GET SERIAL failed"))?;
+            let version = session
+                .yubikey_version()
+                .unwrap_or_else(|| "unknown".to_owned());
             Ok(DeviceInfo::yubikey(serial, version, reader))
         }
         DeviceFamily::ETokenFusion => {

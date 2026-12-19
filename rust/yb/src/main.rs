@@ -14,7 +14,7 @@ use yb_core::{
     Context, ContextOptions, DeviceInfo, DevicePicker, PivBackend, Zeroizing,
 };
 
-/// Firmware of the selected YubiKey, once known.  Only the report for
+/// Firmware of the selected security key, once known.  Only the report for
 /// unexpected errors shows it (spec 0025 §2).
 static FIRMWARE: OnceLock<String> = OnceLock::new();
 
@@ -29,7 +29,7 @@ fn main() {
     // Another program holding the YubiKey makes yb wait (spec 0048).
     if !cli.quiet {
         yb_core::piv::set_wait_notice(|| {
-            eprintln!("yb: waiting for another program using the YubiKey…");
+            eprintln!("yb: waiting for another program using the security key…");
         });
     }
 
@@ -68,7 +68,7 @@ fn run(cli: Cli) -> Result<()> {
     if cli.key_removed.is_some() {
         anyhow::bail!(
             "--key was removed in yb 0.7 (a key on the command line is visible to other users): \
-             use YB_MANAGEMENT_KEY, or keep the key on the YubiKey (yb rotate-management-key)"
+             use YB_MANAGEMENT_KEY, or keep the key on the security key (yb rotate-management-key)"
         );
     }
 

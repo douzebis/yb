@@ -5,7 +5,7 @@
 //! Formatting a post-quantum store (spec 0028, "Commands"): with flags
 //! (`yb format --post-quantum`) or guided.
 //!
-//! The store uses the YubiKey's own management key, never the factory one
+//! The store uses the security key's own management key, never the factory one
 //! (D7): yb wraps it with FIDO2 and does not change it.  Then: the FIDO2
 //! credential (one touch), the management key wrapped (one touch), the
 //! empty chunks, the descriptor last (D13).
@@ -19,12 +19,11 @@ use yb_core::report::StorePresence;
 use yb_core::{Context, MgmtAlgo, Zeroizing};
 
 use crate::cli::format::{EraseStep, FormatArgs};
-use crate::cli::guided::Prompter;
+use crate::cli::guided::{nothing_changed, Prompter};
 use crate::cli::util::quote_name;
 
 /// yb's minimum for a new FIDO2 PIN (the YubiKey accepts 4).
 const MIN_NEW_PIN: usize = 6;
-const NOTHING_CHANGED: &str = "nothing was changed on the YubiKey";
 
 const PIN_WARNING: &str = "The FIDO2 PIN has no unblocking code: 8 wrong PINs block it for \
                            good, and only a FIDO2 reset clears it, which destroys this store.  \
@@ -35,13 +34,16 @@ const PIN_WARNING: &str = "The FIDO2 PIN has no unblocking code: 8 wrong PINs bl
 fn check_management_key(ctx: &Context, key: &str) -> Result<MgmtAlgo> {
     if is_factory_management_key(key) {
         return Err(YbError::new("the management key is the factory default")
-            .why("a post-quantum store uses the YubiKey's own management key")
+            .why(format!(
+                "a post-quantum store uses the {}'s own management key",
+                ctx.family()
+            ))
             .fix("change it first, e.g. `ykman piv access change-management-key`")
             .into());
     }
     ctx.piv
         .authenticate_management_key(&ctx.reader, key)
-        .context("the YubiKey rejected the management key")?;
+        .with_context(|| format!("the {} rejected the management key", ctx.family()))?;
     ctx.piv.management_key_algorithm(&ctx.reader)
 }
 
@@ -82,8 +84,9 @@ fn apply(
     .context("formatting the post-quantum store")?;
     if !ctx.quiet {
         eprintln!(
-            "Formatted a post-quantum store of {object_count} objects on YubiKey {}.  Keep \
+            "Formatted a post-quantum store of {object_count} objects on {} {}.  Keep \
              backups: a FIDO2 or PIV reset destroys it.",
+            ctx.family(),
             ctx.serial()
         );
     }
@@ -107,13 +110,14 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
             .fix("set YB_MANAGEMENT_KEY, or run `yb format` in a terminal (guided)")
             .into());
     };
-    let algo = check_management_key(ctx, &key).context(NOTHING_CHANGED)?;
+    let algo = check_management_key(ctx, &key).with_context(|| nothing_changed(ctx.family()))?;
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     if args.plan {
         println!(
-            "Plan: a post-quantum store of {object_count} objects on YubiKey {}: create a FIDO2 \
+            "Plan: a post-quantum store of {object_count} objects on {} {}: create a FIDO2 \
              credential (touch), wrap the management key ({}) with it (touch), erase and \
              write the objects, the descriptor last.",
+            ctx.family(),
             ctx.serial(),
             algo.name()
         );
@@ -123,12 +127,12 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
         .post_quantum_session()
         .map_err(|e| match e.downcast_ref::<yb_core::fido2::Fido2Error>() {
             Some(yb_core::fido2::Fido2Error::PinNotSet) => anyhow::Error::from(
-                YbError::new("no FIDO2 PIN is set on this YubiKey")
+                YbError::new(format!("no FIDO2 PIN is set on this {}", ctx.family()))
                     .fix("set one first (`ykman fido access change-pin`), or run `yb format` in a terminal (guided)"),
             ),
             _ => e,
         })
-        .context(NOTHING_CHANGED)?;
+        .with_context(|| nothing_changed(ctx.family()))?;
     erase_notice(&store);
     apply(
         ctx,
@@ -142,36 +146,39 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
 
 /// The guided format, once the user chose a post-quantum store.
 pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence) -> Result<()> {
-    // 1. The FIDO2 side of this YubiKey.
+    let family = ctx.family();
+    // 1. The FIDO2 side of this security key.
     let device = pairing::open_paired(&ctx.device, ctx.piv_same_family(), &*ctx.on_touch)
-        .context(NOTHING_CHANGED)?;
+        .with_context(|| nothing_changed(family))?;
 
     // 2. The FIDO2 PIN.
     p.say("");
     p.say(PIN_WARNING);
     let (pin, new_pin) = if device.has_pin() {
         ctx.check_fido2_pin_attempts(&device)
-            .context(NOTHING_CHANGED)?;
+            .with_context(|| nothing_changed(family))?;
         let pin = match ctx.require_fido2_pin()? {
             Some(pin) => pin,
             None => Zeroizing::new(p.ask_secret("FIDO2 PIN: ")?),
         };
         (pin, false)
     } else {
-        p.say("This YubiKey has no FIDO2 PIN yet: choose one (at least 6 characters).");
+        p.say(&format!(
+            "This {family} has no FIDO2 PIN yet: choose one (at least 6 characters)."
+        ));
         (ask_new_fido2_pin(p)?, true)
     };
 
     // 3. The management key.
     let key = ask_management_key(ctx, p)?;
-    let algo = check_management_key(ctx, &key).context(NOTHING_CHANGED)?;
+    let algo = check_management_key(ctx, &key).with_context(|| nothing_changed(family))?;
 
     // 4. Object count, plan, confirmation.
     let object_count = ask_object_count(p, ctx.family().profile().store.pq_max_chunks)?;
     p.say("");
     p.say(&format!(
-        "Plan for YubiKey {}:\n  - a post-quantum store of {object_count} objects, protected by \
-         the YubiKey's FIDO2 application\n  - {}create a FIDO2 credential (touch)\n  - wrap your \
+        "Plan for {family} {}:\n  - a post-quantum store of {object_count} objects, protected by \
+         the {family}'s FIDO2 application\n  - {}create a FIDO2 credential (touch)\n  - wrap your \
          management key ({}) with it (touch); yb does not change the key\n  - erase the \
          yb objects and write the new store\n  - backups are mandatory: a FIDO2 or PIV reset \
          destroys the store",
@@ -185,11 +192,13 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
              PIV PIN can delete blobs, though not read or forge them",
         );
     }
-    confirm(ctx.serial(), store, p)?;
+    confirm(family, ctx.serial(), store, p)?;
 
     // 5. Execution.
     if new_pin {
-        device.set_pin(&pin).context(NOTHING_CHANGED)?;
+        device
+            .set_pin(&pin)
+            .with_context(|| nothing_changed(family))?;
         ctx.set_fido2_pin(&pin);
     }
     apply(ctx, &device, &pin, &key, algo, object_count)
@@ -218,9 +227,10 @@ fn ask_management_key(ctx: &Context, p: &mut dyn Prompter) -> Result<Zeroizing<S
         return Ok(key);
     }
     if ctx.protection == ProtectionMode::Standard {
-        let answer = p.ask(
-            "The management key is kept on the YubiKey (ykman).  Read it with your PIV PIN?  [Y/n] ",
-        )?;
+        let answer = p.ask(&format!(
+            "The management key is kept on the {} (ykman).  Read it with your PIV PIN?  [Y/n] ",
+            ctx.family()
+        ))?;
         if !matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
             let piv_pin = Zeroizing::new(p.ask_secret("PIV PIN: ")?);
             ctx.piv.verify_pin(&ctx.reader, &piv_pin)?;
@@ -251,7 +261,12 @@ fn ask_object_count(p: &mut dyn Prompter, max: u8) -> Result<u8> {
     }
 }
 
-fn confirm(serial: &str, store: &StorePresence, p: &mut dyn Prompter) -> Result<()> {
+fn confirm(
+    family: yb_core::piv::DeviceFamily,
+    serial: &str,
+    store: &StorePresence,
+    p: &mut dyn Prompter,
+) -> Result<()> {
     let destroys = match EraseStep::from_store(store) {
         EraseStep::Blobs(names) => Some(format!("{} blob(s)", names.len())),
         EraseStep::Unreadable => Some("an unreadable store".to_owned()),
@@ -260,8 +275,10 @@ fn confirm(serial: &str, store: &StorePresence, p: &mut dyn Prompter) -> Result<
     let cancelled = || -> anyhow::Error { crate::cli::guided::Cancelled.into() };
     match destroys {
         Some(what) => {
-            p.say(&format!("This will destroy {what} on YubiKey {serial}."));
-            let answer = p.ask("Type the serial number of this YubiKey to confirm: ")?;
+            p.say(&format!("This will destroy {what} on {family} {serial}."));
+            let answer = p.ask(&format!(
+                "Type the serial number of this {family} to confirm: "
+            ))?;
             if answer.trim() != serial {
                 p.say("Cancelled: nothing was changed.");
                 return Err(cancelled());

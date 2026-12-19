@@ -257,6 +257,7 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     let serial = ctx.serial().to_owned();
     let version = ctx.firmware().to_owned();
+    let family = ctx.family();
     let quiet = ctx.quiet;
     let say = |line: &str| {
         if !quiet {
@@ -265,10 +266,10 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     };
 
     // Confirmation prompt — flash the LED at 5 Hz while waiting for 'yes'.
-    print_warning(&serial, &version, args.count);
+    print_warning(family, &serial, &version, args.count);
 
     let _flash: Option<Box<dyn yb_core::piv::FlashHandle>> = if !args.no_flash {
-        eprintln!("YubiKey LED is flashing to help you identify the correct device.");
+        eprintln!("{family} LED is flashing to help you identify the correct device.");
         eprintln!();
         // Reuse the flash handle from the picker if available so the LED
         // continues without a gap; otherwise start a fresh flash.
@@ -330,10 +331,12 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     piv.change_reference(reader, PinRef::Puk, FACTORY_PUK, PUK)?;
     say(&format!("PIN set to {PIN}, PUK to {PUK}."));
     executor.run_checked(&["--quiet", "rotate-management-key"])?;
-    say("Management key kept on the YubiKey, unlocked by the PIN.");
+    say(&format!(
+        "Management key kept on the {family}, unlocked by the PIN."
+    ));
 
     // Format through `yb`, so that it is tested too.
-    say(&format!("Formatting YubiKey (serial={serial})..."));
+    say(&format!("Formatting {family} (serial={serial})..."));
     let format_start = Instant::now();
     executor.run_checked(&[
         "--quiet",
@@ -350,7 +353,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
 
     let mgmt_key = read_printed_keys(reader, piv, PIN)?
         .current
-        .ok_or_else(|| anyhow!("the management key is not kept on the YubiKey"))?;
+        .ok_or_else(|| anyhow!("the management key is not kept on the {family}"))?;
 
     let measure = |when: &str| -> Result<Option<usize>> {
         // A token that reports its free memory (an eToken) is asked.
@@ -476,7 +479,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         say("PIV application reset to its factory state.");
     } else {
         eprintln!();
-        eprintln!("NOTE: YubiKey state preserved (PIN {PIN}, PUK {PUK}).");
+        eprintln!("NOTE: {family} state preserved (PIN {PIN}, PUK {PUK}).");
         eprintln!("      Run 'yb --serial {serial} fsck' or 'yb --serial {serial} ls' to inspect.");
     }
 
@@ -571,22 +574,22 @@ fn run_op(
     }
 }
 
-fn print_warning(serial: &str, version: &str, count: usize) {
+fn print_warning(family: yb_core::piv::DeviceFamily, serial: &str, version: &str, count: usize) {
     let bar = "═".repeat(70);
     eprintln!("{bar}");
     eprintln!("WARNING: DESTRUCTIVE OPERATION");
     eprintln!("{bar}");
     eprintln!();
-    eprintln!("YubiKey to test:");
+    eprintln!("{family} to test:");
     eprintln!("  Serial:  {serial}");
     eprintln!("  Version: {version}");
     eprintln!();
     eprintln!("This self-test will:");
-    eprintln!("  1. RESET the YubiKey's PIV application");
+    eprintln!("  1. RESET the {family}'s PIV application");
     eprintln!("  2. Set PIN {PIN}, PUK {PUK}, a management key kept on the");
-    eprintln!("     YubiKey, and format a store");
+    eprintln!("     {family}, and format a store");
     eprintln!("  3. Run {count} store/fetch/remove/list operations, stopping on");
-    eprintln!("     the first error (the YubiKey is then left as it is)");
+    eprintln!("     the first error (the {family} is then left as it is)");
     eprintln!("  4. On success, reset the PIV application again");
     eprintln!();
     eprintln!("ALL PIV DATA WILL BE PERMANENTLY LOST: every key and certificate");

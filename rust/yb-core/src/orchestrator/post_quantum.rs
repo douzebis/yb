@@ -53,7 +53,7 @@ pub enum IntegrityError {
     #[error("blob '{0}' is corrupted: its checksum does not match")]
     Corrupted(String),
     #[error(
-        "blob '{0}' was not written by yb with this YubiKey: its seal does not verify \
+        "blob '{0}' was not written by yb with this security key: its seal does not verify \
          (it may have been tampered with)"
     )]
     SealFailed(String),
@@ -432,7 +432,7 @@ pub fn rewrap_management_key(
     on_touch: &dyn Fn(),
 ) -> Result<Descriptor> {
     piv.authenticate_management_key(reader, new_key)
-        .context("the YubiKey rejects this management key")?;
+        .with_context(|| format!("the {} rejects this management key", piv.family(reader)))?;
     let key_bytes = Zeroizing::new(hex::decode(new_key).context("management key hex")?);
     if key_bytes.len() != algo.key_len() {
         bail!("the management key does not fit its algorithm");

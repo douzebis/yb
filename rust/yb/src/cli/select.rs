@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! `yb select` — interactively pick a YubiKey and print its serial number.
+//! `yb select` — interactively pick a security key and print its serial number.
 //!
 //! Intended for scripting: `yb --serial "$(yb select)" store myfile`
 
@@ -23,11 +23,11 @@ pub fn run(args: &SelectArgs) -> Result<()> {
     let devices = piv.list_devices()?;
 
     let selected = match devices.len() {
-        0 => bail!("no YubiKey found"),
+        0 => bail!("no security key found"),
         1 => devices.into_iter().next().unwrap(),
         _ => {
             if !atty::is(atty::Stream::Stderr) {
-                bail!("multiple YubiKeys found and no TTY — use --serial to select one");
+                bail!("multiple security keys found and no TTY — use --serial to select one");
             }
             match super::picker::run_picker(&piv, &devices)? {
                 Some((d, _flash)) => d,

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 //! `yb rotate-management-key` (spec 0027): replace the management key with
-//! a random one, kept on the YubiKey and unlocked by the PIN, without
+//! a random one, kept on the security key and unlocked by the PIN, without
 //! touching the store.
 
 use anyhow::{Context as _, Result};

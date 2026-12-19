@@ -159,7 +159,7 @@ pub fn store_blob_with(
 /// writing anything: an error stops the write (spec 0049, S4).
 pub type BeforeWrite<'a> = &'a dyn Fn(&Store) -> Result<()>;
 
-/// The blob changed on the YubiKey since the snapshot a write was asked
+/// The blob changed on the security key since the snapshot a write was asked
 /// to check against (spec 0049, S4): the write wrote nothing.
 #[derive(Debug)]
 pub struct BlobChanged(pub String);
@@ -168,7 +168,7 @@ impl std::fmt::Display for BlobChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "'{}' changed on the YubiKey since it was read; nothing was written",
+            "'{}' changed on the security key since it was read; nothing was written",
             self.0
         )
     }

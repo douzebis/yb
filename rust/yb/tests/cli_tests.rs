@@ -2073,7 +2073,7 @@ mod default_policy_tests {
         assert_eq!(
             warnings,
             [
-                "Warning: this YubiKey uses the factory-default PIN, PUK and management key; \
+                "Warning: this security key uses the factory-default PIN, PUK and management key; \
               run `yb fsck` for details."
             ]
         );
@@ -2086,7 +2086,7 @@ mod default_policy_tests {
         assert_eq!(
             ctx.enforce_default_policy(SecretOp::Store).unwrap(),
             [
-                "Warning: this YubiKey uses the factory-default management key; run `yb fsck` \
+                "Warning: this security key uses the factory-default management key; run `yb fsck` \
               for details."
             ]
         );
@@ -2266,7 +2266,7 @@ mod error_render_tests {
         piv.inject_fault(Fault::StorageFull(1));
         let text = rendered(&store_bytes(&ctx, "big", 6000).unwrap_err());
         assert!(
-            text.starts_with("Error: the YubiKey's storage is full.\n"),
+            text.starts_with("Error: the security key's storage is full.\n"),
             "{text}"
         );
         assert!(
@@ -2284,7 +2284,8 @@ mod error_render_tests {
         assert!(
             text.starts_with(
                 "Error: the store may be partially updated; run `yb fsck`\n  \
-                 Cause: the YubiKey's storage is full (the PIV area's ~51 KB are used up).\n"
+                 Cause: the security key's storage is full (its PIV memory is used up, \
+                 about 51 KB on a YubiKey).\n"
             ),
             "{text}"
         );
@@ -2300,7 +2301,9 @@ mod error_render_tests {
         ctx.quiet = true;
         let text = rendered(&cards::store_one(&ctx, "x").unwrap_err());
         assert!(
-            text.contains("Cause: no key in slot 0x82 (this YubiKey has not been set up for yb)."),
+            text.contains(
+                "Cause: no key in slot 0x82 (this security key has not been set up for yb)."
+            ),
             "{text}"
         );
         assert!(
@@ -2625,7 +2628,7 @@ mod guided_tests {
         assert!(
             script
                 .text()
-                .contains("the new PIN does not meet this YubiKey's complexity requirement"),
+                .contains("the new PIN does not meet this security key's complexity requirement"),
             "{}",
             script.text()
         );

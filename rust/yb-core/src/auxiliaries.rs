@@ -464,7 +464,8 @@ pub fn enable_pin_protected_management_key(
         .into());
     }
     // A family without ADMIN DATA (an eToken) keeps only PRINTED (S6).
-    let has_admin_data = piv.family(reader).profile().has_admin_data;
+    let family = piv.family(reader);
+    let has_admin_data = family.profile().has_admin_data;
     let admin_payload = if has_admin_data {
         Some(admin_data_with_stored_key(
             reader,
@@ -493,14 +494,14 @@ pub fn enable_pin_protected_management_key(
                 reader,
                 piv,
                 sw,
-                "the YubiKey rejected the new management key",
+                &format!("the {family} rejected the new management key"),
             ));
         }
         if piv.authenticate_management_key(reader, sw.new_key).is_err() {
-            return Err(e).context(
+            return Err(e).context(format!(
                 "the management key switch was interrupted and its outcome is unknown \
-                 (was the YubiKey removed?); reconnect the YubiKey",
-            );
+                 (was the {family} removed?); reconnect the {family}"
+            ));
         }
         // The card accepts the new key: the switch happened, only the reply
         // was lost.  Carry on.

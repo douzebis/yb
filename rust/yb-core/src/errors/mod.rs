@@ -90,9 +90,9 @@ impl PcscOp {
         match self {
             Self::Establish => "PC/SC context",
             Self::ListReaders => "listing PC/SC readers",
-            Self::Connect => "connecting to the YubiKey",
-            Self::Lock => "waiting for the YubiKey",
-            Self::Transmit => "exchanging data with the YubiKey",
+            Self::Connect => "connecting to the security key",
+            Self::Lock => "waiting for the security key",
+            Self::Transmit => "exchanging data with the security key",
         }
     }
 }

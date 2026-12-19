@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 //! `yb management-key set` (spec 0028, D7): after the user changed the
-//! YubiKey's management key (with ykman or another tool), store the new
+//! security key's management key (with ykman or another tool), store the new
 //! one, wrapped by FIDO2, in the post-quantum store's descriptor.
 
 use anyhow::{bail, Result};
@@ -18,7 +18,7 @@ pub struct ManagementKeyArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ManagementKeyCommand {
-    /// Tell yb the YubiKey's new management key (post-quantum stores),
+    /// Tell yb the security key's new management key (post-quantum stores),
     /// from YB_MANAGEMENT_KEY or a prompt.
     Set,
 }
@@ -64,7 +64,10 @@ fn set(ctx: &Context) -> Result<()> {
     };
     if yb_core::auxiliaries::is_factory_management_key(&key) {
         return Err(YbError::new("the management key is the factory default")
-            .why("a post-quantum store uses the YubiKey's own management key")
+            .why(format!(
+                "a post-quantum store uses the {}'s own management key",
+                ctx.family()
+            ))
             .fix("change it first, e.g. `ykman piv access change-management-key`")
             .into());
     }
@@ -73,7 +76,10 @@ fn set(ctx: &Context) -> Result<()> {
         .authenticate_management_key(&ctx.reader, &key)
         .is_err()
     {
-        bail!("the YubiKey rejects this management key; nothing was changed");
+        bail!(
+            "the {} rejects this management key; nothing was changed",
+            ctx.family()
+        );
     }
     if !ctx.quiet {
         eprintln!(

@@ -377,3 +377,38 @@ fn reset_test_token() {
         piv.memory(&reader).unwrap().unwrap().free
     );
 }
+
+/// One-off measurement (spec 0054, "Memory after rewrites"): free memory
+/// as one object is written large, rewritten small, rewritten large again,
+/// then deleted.  Restores the test token.
+#[test]
+#[ignore]
+fn memory_after_rewrites() {
+    let piv = HardwarePiv::new();
+    let reader = test_token(&piv);
+    let free = || piv.memory(&reader).unwrap().unwrap().free;
+    const OBJ: u32 = 0x5F_FF25;
+    let start = free();
+    println!("start: {start}");
+    for (what, size) in [
+        ("3000 B", 3000usize),
+        ("9 B", 9),
+        ("3000 B again", 3000),
+        ("6000 B", 6000),
+        ("9 B", 9),
+    ] {
+        piv.write_object(&reader, OBJ, &vec![0x33u8; size], DEFAULT_KEY)
+            .unwrap();
+        let now = free();
+        println!(
+            "after writing {what}: {now} ({:+})",
+            now as isize - start as isize
+        );
+    }
+    piv.write_object(&reader, OBJ, &[], DEFAULT_KEY).unwrap();
+    let now = free();
+    println!(
+        "after deleting: {now} ({:+})",
+        now as isize - start as isize
+    );
+}

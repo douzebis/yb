@@ -17,7 +17,7 @@ pub fn command() -> clap::Command {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "yb", about = "Secure blob storage on a YubiKey", version)]
+#[command(name = "yb", about = "Secure blob storage on a security key", version)]
 pub struct Cli {
     /// Serial number of the security key (a YubiKey's number, an eToken's
     /// printed serial).
@@ -71,7 +71,7 @@ pub struct Cli {
 pub enum Commands {
     /// Provision PIV objects and optionally generate an ECDH key.
     Format(cli::format::FormatArgs),
-    /// Store a blob on the YubiKey.
+    /// Store a blob on the security key.
     Store(cli::store::StoreArgs),
     /// Retrieve one or more blobs.
     Fetch(cli::fetch::FetchArgs),
@@ -83,7 +83,7 @@ pub enum Commands {
     Remove(cli::remove::RemoveArgs),
     /// Filesystem check — dump store metadata.
     Fsck(cli::fsck::FsckArgs),
-    /// Replace the management key with a random one, kept on the YubiKey
+    /// Replace the management key with a random one, kept on the security key
     /// and unlocked by the PIN (the store is kept).
     RotateManagementKey(cli::rotate_management_key::RotateManagementKeyArgs),
     /// The management key of a post-quantum store (`set`: after changing
@@ -91,7 +91,7 @@ pub enum Commands {
     ManagementKey(cli::management_key::ManagementKeyArgs),
     /// List PC/SC readers.
     ListReaders(cli::list_readers::ListReadersArgs),
-    /// Interactively select a YubiKey and print its serial number.
+    /// Interactively select a security key and print its serial number.
     Select(cli::select::SelectArgs),
     /// Run a destructive end-to-end self-test on real hardware.
     #[cfg(feature = "self-test")]

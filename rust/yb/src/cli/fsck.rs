@@ -23,9 +23,10 @@ pub struct FsckArgs {
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
 
-    /// Scan all PIV objects to report the YubiKey's memory (used by the
-    /// store, by other data, free).
-    /// Issues ~290 read-only APDUs; may take a few seconds on real hardware.
+    /// Report the security key's memory (used by the store, by other data,
+    /// free).
+    /// On a YubiKey, scans all PIV objects: ~290 read-only APDUs, which may
+    /// take a few seconds.
     #[arg(long = "nvm")]
     pub nvm: bool,
 
@@ -457,7 +458,8 @@ fn check_with_fido2(
         touches.set(touches.get() + 1);
         if !ctx.quiet {
             eprintln!(
-                "Touch your YubiKey ({}/{total}) to check {}…",
+                "Touch your {} ({}/{total}) to check {}…",
+                ctx.family(),
                 touches.get(),
                 purpose.borrow()
             );

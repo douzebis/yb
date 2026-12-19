@@ -11,6 +11,7 @@
 //! family's module ([`etoken`]), called from the PC/SC session.
 
 pub mod etoken;
+pub(crate) mod yubikey;
 
 use crate::piv::MgmtAlgo;
 use crate::store::layout::StoreLayout;

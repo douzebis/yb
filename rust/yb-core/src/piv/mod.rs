@@ -120,7 +120,7 @@ pub trait PivBackend: Send + Sync {
     /// List connected PC/SC readers.
     fn list_readers(&self) -> Result<Vec<String>>;
 
-    /// List connected YubiKey devices.
+    /// List connected security keys (every family).
     fn list_devices(&self) -> Result<Vec<DeviceInfo>>;
 
     /// Hold the card until the returned lock is dropped (spec 0048): the

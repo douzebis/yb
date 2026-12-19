@@ -253,7 +253,7 @@ impl Context {
         let quiet = output.quiet;
         let piv = crate::piv::open_backend()?;
 
-        let devices = piv.list_devices().context("listing YubiKey devices")?;
+        let devices = piv.list_devices().context("listing security keys")?;
 
         let (device, selected_reader, flash_handle) = select_device(
             &devices,
@@ -451,10 +451,14 @@ impl Context {
     pub fn ensure_supported_protection(&self) -> Result<()> {
         match self.protection {
             ProtectionMode::Derived => Err(auxiliaries::pin_derived_unsupported().into()),
-            ProtectionMode::Invalid => Err(YbError::new(
-                "the YubiKey's ADMIN DATA object (0x5FFF00) cannot be parsed",
-            )
-            .why("yb does not write to a YubiKey whose management key setup it cannot read")
+            ProtectionMode::Invalid => Err(YbError::new(format!(
+                "the {}'s ADMIN DATA object (0x5FFF00) cannot be parsed",
+                self.family()
+            ))
+            .why(format!(
+                "yb does not write to a {} whose management key setup it cannot read",
+                self.family()
+            ))
             .fix("inspect it with `ykman piv objects export 0x5fff00 -`")
             .into()),
             ProtectionMode::None
@@ -499,7 +503,12 @@ impl Context {
 
         if let Some(ref key) = self.management_key {
             piv.authenticate_management_key(&self.reader, key)
-                .context("the YubiKey rejected the management key from YB_MANAGEMENT_KEY")?;
+                .with_context(|| {
+                    format!(
+                        "the {} rejected the management key from YB_MANAGEMENT_KEY",
+                        self.family()
+                    )
+                })?;
             return Ok(ResolvedKey::new(
                 key,
                 KeySource::Explicit,
@@ -519,9 +528,10 @@ impl Context {
                 ProtectionMode::Standard | ProtectionMode::LegacyOrPukBlocked
             ) =>
             {
-                return Err(YbError::new(
-                    "a PIN is needed to read the management key kept on the YubiKey",
-                )
+                return Err(YbError::new(format!(
+                    "a PIN is needed to read the management key kept on the {}",
+                    self.family()
+                ))
                 .fix("set YB_PIN, use --pin-stdin, or run yb in a terminal")
                 .into())
             }
@@ -863,7 +873,7 @@ fn select_device(
 
     if let Some(r) = reader {
         let dev = devices.iter().find(|d| d.reader == r).ok_or_else(|| {
-            YbError::new("no YubiKey on the requested reader")
+            YbError::new("no security key on the requested reader")
                 .fix("`yb list-readers` lists the readers")
         })?;
         return Ok((dev.clone(), r.to_owned(), None));

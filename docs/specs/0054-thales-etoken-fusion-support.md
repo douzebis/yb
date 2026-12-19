@@ -158,13 +158,17 @@ product manager's permission.  Details and sources:
   "FUSCNPIV40F21" on the USB-C one), `59` "G322".
 - **ECDH** returns the shared secret's x-coordinate (32 bytes), as a
   YubiKey does (tested).
-- **Memory after rewrites (observed in `yb self-test`, 2026-12-19):**
-  after 30 operations and emptying the store (every object back to its
-  9-byte sentinel), free memory was 3,092 bytes below its value right
-  after format, while deleting objects gives their memory back (tested).
-  The token may keep an object's memory when it is rewritten smaller;
-  to measure.  yb's memory check therefore doesn't count an old copy's
-  memory as coming back.
+- **Memory after rewrites (tested 2026-12-19):** an object keeps its
+  largest allocation (its largest content plus 12 bytes) until it is
+  deleted: rewriting it smaller frees nothing, rewriting it up to that
+  size reuses the allocation, growing it allocates the difference, and
+  deleting it (`53 00`) gives everything back.  So, on an eToken, yb
+  deletes an object it empties before writing its 9-byte sentinel (the
+  layout's `release_on_empty`), except object 0, whose absence would hide
+  the store; interrupted between the two, the object is absent, read as
+  empty and rewritten (spec 0038).  Tested: a 20 KB blob stored then
+  removed gives its memory back exactly.  yb's memory check still counts
+  old copies as occupied (an upper bound).
 - **Keys (tested in 9D, P-256 and P-384):** on-card generation only in
   9A/9C/9D (GENERATE in retired slot 82 → `6982`).  Generation needs the
   curve's domain parameters loaded first (without them: `6A80`): six PUT

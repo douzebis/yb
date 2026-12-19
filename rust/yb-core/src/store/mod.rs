@@ -813,6 +813,13 @@ impl Store {
             let obj = &mut self.objects[*idx as usize];
             let id = self.kind.first_object_id(&self.layout) + obj.index as u32;
             let data = obj.to_bytes();
+            // An emptied object gives its memory back first where the token
+            // keeps it (an eToken); never object 0, whose absence would hide
+            // the store.  Interrupted between the two, the object is absent,
+            // read as empty and rewritten (spec 0038).
+            if self.layout.release_on_empty && obj.age == 0 && id != self.layout.base {
+                piv.write_object(&self.reader, id, &[], management_key)?;
+            }
             let result = piv.write_object(&self.reader, id, &data, management_key);
             if note_partial && written > 0 {
                 result.context("the store may be partially updated; run `yb fsck`")?;

@@ -53,14 +53,15 @@ fn extra_sections(page: &str) -> (&'static str, &'static str) {
     match page {
         "yb" => (
             r#".PP
-\fByb\fR stores and retrieves arbitrary binary blobs on a YubiKey's PIV
-applet.  Each blob is encrypted with a per-device ECDH key before being
-written to the on-card PIV data objects; without the YubiKey the data
-cannot be decrypted.
+\fByb\fR stores and retrieves arbitrary binary blobs on a security key's
+PIV applet: a YubiKey, or a Thales eToken Fusion.  Each blob is encrypted
+with a per-device ECDH key before being written to the on-card PIV data
+objects; without the security key the data cannot be decrypted.
 .PP
 The store is a flat sequence of PIV objects provisioned by \fByb format\fR.
 Each object is written at exactly the size its content requires (9-byte
-sentinel when empty, up to 3,063 bytes when occupied).  Large blobs are
+sentinel when empty; when occupied, up to 3,063 bytes on a YubiKey, 32,763
+on an eToken Fusion).  Large blobs are
 automatically split across multiple objects (chunk chaining); the number of
 objects can be tuned at format time (\fB\-\-object\-count\fR).
 .PP
@@ -68,7 +69,7 @@ All write operations (\fBformat\fR, \fBstore\fR, \fBremove\fR) require both the
 PIV PIN and the PIV management key.  \fBfetch\fR asks for the PIN only
 when a matched blob is encrypted.  \fBlist\fR and \fBfsck\fR never require a PIN (except
 \fBfsck \-\-check\-key\fR) — they verify blob integrity using only the
-public key from the store's X.509 certificate."#,
+store's public key (from the slot's X.509 certificate on a YubiKey)."#,
             r#".SH ENVIRONMENT
 .TP
 \fBYB_PIN\fR
@@ -84,14 +85,14 @@ Shell name (\fBbash\fR, \fBzsh\fR, \fBfish\fR).  When set, \fByb\fR emits shell
 completion code to stdout and exits.
 .SH EXAMPLES
 .PP
-Set up a YubiKey, guided (from a terminal):
+Set up a security key, guided (from a terminal):
 .RS
 .nf
 yb format
 .fi
 .RE
 .PP
-The same, from a script, on a YubiKey whose PIN and PUK were changed:
+The same, from a script, on a security key whose PIN and PUK were changed:
 .RS
 .nf
 yb format \-\-generate \-\-protect
@@ -134,7 +135,7 @@ without \fB\-f\fR).
 The store has no room for the blobs (\fBstore\fR); nothing was written.
 .SH SECURITY
 Blobs are encrypted with AES-256-GCM using a key derived via ECDH with a
-P-256 private key that never leaves the YubiKey hardware.
+P-256 private key that never leaves the security key hardware.
 .PP
 \fBDo not\fR use the factory-default PIN or management key in production.
 \fByb\fR refuses to operate with default credentials unless
@@ -154,29 +155,30 @@ P-256 private key that never leaves the YubiKey hardware.
 
         "yb-format" => (
             r#".PP
-Prepare a YubiKey for use with \fByb\fR(1).
+Prepare a security key for use with \fByb\fR(1).
 \fBformat\fR writes a fresh store header and allocates \fICOUNT\fR PIV data
 objects.  Any existing \fByb\fR data on the card is erased.
 Each object is written at exactly the size its content requires (9-byte
-sentinel for empty slots, up to 3,063 bytes for occupied slots).
+sentinel for empty slots; for occupied slots, up to 3,063 bytes on a
+YubiKey, 32,763 on an eToken Fusion).
 .PP
 Run without format options from a terminal, \fBformat\fR is \fBguided\fR:
-it shows the state of the YubiKey (as \fByb fsck\fR does), changes a
+it shows the state of the security key (as \fByb fsck\fR does), changes a
 factory-default PIN and PUK, keeps or replaces the key in slot 0x82,
-always keeps the management key on the YubiKey, unlocked by the PIN (so
+always keeps the management key on the security key, unlocked by the PIN (so
 that writes need only the PIN), shows the plan, and asks
 for confirmation before writing anything.  When the plan destroys blobs or
-an existing key, the confirmation is the YubiKey's serial number.  Any
+an existing key, the confirmation is the device's serial number.  Any
 format option, or \fB\-\-yes\fR, selects the flag-driven mode described
 below, as does running without a terminal.  \fByb format \-\-yes\fR
 formats with the defaults, without prompting.
 .PP
 By default \fBformat\fR expects an ECDH key to already exist in the chosen
-PIV slot, and checks that it matches the slot's X.509 certificate.  Pass
-\fB\-\-generate\fR to create a new P-256 key pair and a self-signed
-certificate on the card.
+PIV slot, and, on a YubiKey, checks that it matches the slot's X.509
+certificate.  Pass \fB\-\-generate\fR to create a new P-256 key pair on the
+card (and, on a YubiKey, a self-signed certificate).
 .PP
-Pass \fB\-\-protect\fR to keep the management key on the YubiKey,
+Pass \fB\-\-protect\fR to keep the management key on the security key,
 unlocked by the PIN.  If it is not kept there, it is replaced with a random
 key stored in the PRINTED PIV object, which only the PIN unlocks; if it
 already is, it is kept.  This is a convenience: you no longer need to keep
@@ -187,7 +189,7 @@ or \fB\-\-key\fR needed.  The current management key is taken from
 already protected, else the factory default.
 .PP
 Pass \fB\-\-plan\fR to run the checks and print the plan without writing
-anything.  \fB\-\-plan\fR talks to the YubiKey and verifies the PIN; it
+anything.  \fB\-\-plan\fR talks to the security key and verifies the PIN; it
 exits with status 1, with the error the real command would give, when a
 check fails.
 .PP
@@ -209,7 +211,7 @@ yb format
 .RE
 .PP
 First-time setup from a script \(em generate a key, format, and keep
-the management key on the YubiKey:
+the management key on the security key:
 .RS
 .nf
 yb format \-\-generate \-\-protect
@@ -249,16 +251,18 @@ yb format \-k 0x9D
 
         "yb-store" => (
             r#".PP
-Write one or more binary blobs to the YubiKey.
+Write one or more binary blobs to the security key.
 Each blob is identified by a short name (at most 32 bytes).  When a
 blob with the same name already exists it is replaced safely: the new
 copy is written first, then the old one removed, so an interruption
 leaves the old or the new content.  This needs room for both copies.
 \fByb store\fR refuses, writing nothing, when the store lacks free
-objects (exit status 3); the YubiKey's memory (about 51 KB, shared with
-certificates) cannot be checked beforehand, so a store can still run out
-of it while writing: the blobs then keep their previous content, and the
-next \fByb\fR command frees the space the interrupted write used.
+objects (exit status 3).  On an eToken Fusion, which reports its free
+memory, it also refuses, writing nothing, when the blobs do not fit in
+it.  A YubiKey's memory (about 51 KB, shared with certificates) cannot be
+checked beforehand, so a store can still run out of it while writing: the
+blobs then keep their previous content, and the next \fByb\fR command
+frees the space the interrupted write used.
 .PP
 Blobs are compressed before storage by default.  \fByb\fR tries both
 brotli (level 11) and xz (preset 9) and keeps the smaller result;
@@ -328,7 +332,7 @@ yb store \-\-no\-compress archive.tar.xz
 
         "yb-fetch" => (
             r#".PP
-Retrieve one or more blobs from the YubiKey.
+Retrieve one or more blobs from the security key.
 Names and glob patterns are accepted; each matched blob is written to a
 file in the current directory (or \fIOUTPUT_DIR\fR) using the blob name as
 the filename.
@@ -376,7 +380,7 @@ yb fetch \-O ./restore '*.key'
 
         "yb-list" => (
             r#".PP
-List the names of all blobs currently stored on the YubiKey.
+List the names of all blobs currently stored on the security key.
 An optional glob pattern filters the output.
 .PP
 The default output is one name per line, suitable for scripting.
@@ -446,7 +450,7 @@ yb list || echo "WARNING: store corruption detected" >&2
 
         "yb-remove" => (
             r#".PP
-Delete one or more blobs from the YubiKey.
+Delete one or more blobs from the security key.
 Blob names and glob patterns are accepted; all matching blobs are
 removed in a single write pass.
 .PP
@@ -480,23 +484,23 @@ yb remove \-\-ignore\-missing maybe.key
 
         "yb-fsck" => (
             r#".PP
-Report the state of the YubiKey (PIN and PUK, management key, store
+Report the state of the security key (PIN and PUK, management key, store
 slot), then read the store header and all PIV objects without decrypting
 any blob, verify every blob's ECDSA signature and print an integrity
 summary.  No PIN is required, except with \fB\-\-check\-key\fR, which
 checks that the key in the store slot matches its certificate.
 .PP
-\fBfsck\fR runs on any YubiKey, including a factory-fresh one or one
+\fBfsck\fR runs on any security key, including a factory-fresh one or one
 without a store.  It exits with status 1 when the report shows an error
 (blocked PIN, unsupported management key mode, key/certificate mismatch,
 a certificate without an EC P-256 key, an unreadable store, a CORRUPTED
 blob), and 0 otherwise; warnings (e.g. factory-default credentials) do
-not change the exit status.  When the YubiKey does not keep its
+not change the exit status.  When the security key does not keep its
 management key, a hint says how to have it kept
 (\fByb rotate\-management\-key\fR).  It does not repair damage; use
 \fByb remove\fR to clean up corrupt blobs."#,
             r#".SH OUTPUT
-Default output (no flags):
+Default output (no flags), on a YubiKey:
 .PP
 .RS
 .nf
@@ -555,10 +559,12 @@ object count than the store's (it does not belong to the store, and yb
 ignores it), and warns when the store's 24-bit age counter nears its end
 (stores then fail; reformatting resets it).
 .PP
-With \fB\-\-nvm\fR, a line on the YubiKey's memory is printed after the
-integrity summary: the bytes used by the yb store, by other PIV objects,
-and the estimated free space.  This issues approximately
-290 read-only APDUs and may take a few seconds on real hardware.
+With \fB\-\-nvm\fR, a line on the security key's memory is printed after
+the integrity summary.  On a YubiKey: the bytes used by the yb store, by
+other PIV objects, and the estimated free space; this issues approximately
+290 read-only APDUs and may take a few seconds on real hardware.  On an
+eToken Fusion: the bytes used by the yb store, and the free memory the
+token reports.
 .PP
 With \fB\-\-verbose\fR, structural warnings (orphaned continuation chunks,
 duplicate blob names) are printed after the integrity summary, followed
@@ -572,7 +578,7 @@ yb fsck
 .fi
 .RE
 .PP
-Audit with the YubiKey's memory:
+Audit with the security key's memory:
 .RS
 .nf
 yb fsck \-\-nvm
@@ -599,22 +605,22 @@ yb fsck \-\-check\-key
         "yb-rotate-management-key" => (
             r#".PP
 Replace the PIV management key with a new random key, kept on the
-YubiKey and unlocked by the PIN.  The store and its blobs are not touched:
+security key and unlocked by the PIN.  The store and its blobs are not touched:
 the management key only authorizes writes.
 .PP
-Keeping the management key on the YubiKey is a convenience, not extra
+Keeping the management key on the security key is a convenience, not extra
 security: you never need to keep or type it, since \fByb\fR reads it when
-a write needs it.  On a YubiKey that already keeps its key this way, the
+a write needs it.  On a security key that already keeps its key this way, the
 command replaces it (rotation); on one that does not, it sets this up,
 without erasing the store as \fByb format \-\-protect\fR would.
 .PP
 The new key has the same algorithm as the current one.  The current key
-is taken from \fBYB_MANAGEMENT_KEY\fR, else from the YubiKey, else the
+is taken from \fBYB_MANAGEMENT_KEY\fR, else from the security key, else the
 factory default.  The command refuses while the PIN or PUK is still the
 factory default (unless \fB\-\-allow\-defaults\fR is given), since the
 new key would be kept behind that PIN.
 .PP
-The new key is written to the YubiKey before the switch, so an
+The new key is written to the security key before the switch, so an
 interruption never leaves a key that exists nowhere; the next \fByb\fR
 write finishes any leftover cleanup.  The key is never printed."#,
             r#".SH EXAMPLES
@@ -631,7 +637,7 @@ yb rotate\-management\-key
 
         "yb-select" => (
             r#".PP
-Interactively select one YubiKey from all connected devices and print
+Interactively select one security key from all connected devices and print
 its serial number to stdout.  Intended for use in scripts:
 .PP
 .RS
@@ -640,18 +646,18 @@ yb \-\-serial "$(yb select)" store myfile
 .fi
 .RE
 .PP
-If only one YubiKey is connected the serial is printed immediately
-without displaying the picker.  If multiple YubiKeys are connected and
+If only one security key is connected the serial is printed immediately
+without displaying the picker.  If multiple security keys are connected and
 the process is attached to a TTY, a single-line carousel is rendered on
 stderr: use \fB\(la\fR/\fB\(ra\fR (or \fBj\fR/\fBk\fR) to cycle through devices
 and \fBEnter\fR to confirm.  The currently highlighted device flashes its
 LED to help identify it physically.  Press \fBEsc\fR or \fBCtrl\-C\fR to cancel.
 .PP
-If multiple YubiKeys are connected but stderr is not a TTY, the command
+If multiple security keys are connected but stderr is not a TTY, the command
 exits with an error."#,
             r#".SH EXAMPLES
 .PP
-Print the serial number of the selected YubiKey:
+Print the serial number of the selected security key:
 .RS
 .nf
 yb select
@@ -665,7 +671,7 @@ yb select \-\-reader
 .fi
 .RE
 .PP
-Use in a script to target a specific YubiKey:
+Use in a script to target a specific security key:
 .RS
 .nf
 yb \-\-serial "$(yb select)" store secret.key
@@ -678,7 +684,7 @@ yb \-\-serial "$(yb select)" store secret.key
         "yb-list-readers" => (
             r#".PP
 Print all PC/SC reader names visible to the pcscd daemon, one per line.
-This command does not require a YubiKey to be connected and bypasses
+This command does not require a security key to be connected and bypasses
 \fBContext\fR construction entirely, so it works even when no card is present."#,
             r#".SH EXAMPLES
 .PP
