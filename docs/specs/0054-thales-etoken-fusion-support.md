@@ -408,9 +408,11 @@ and checking costs a try when it isn't.
   anyway, so a wrong answer costs one try, shown before asking).
 - `yb fsck` and the report show "unknown" for default status on an
   eToken, with the remaining tries from metadata.
-- New PINs must follow the token's policy (metadata `91`: 6–8 digits on
-  the stock token); yb checks it before sending, so a policy refusal
-  never costs a try.
+- New PINs and PUKs must follow the token's policy (metadata `91` of
+  `FF8180` and `FF8181`): on the stock token, the PIN is 6–8 digits and
+  the PUK **exactly 8 characters**, any characters.  yb reads the policy
+  and checks a new value before sending it (guided `yb format` changes
+  both), so a policy refusal never costs a try.
 
 ### S9. Touch and LED
 
@@ -475,6 +477,14 @@ and checking costs a try when it isn't.
   AUTHENTICATE, after VERIFY PIN).
 - yb's self-signed certificate goes to the slot's standard certificate
   container (9D: `5FC10B`), as on a YubiKey.
+- Consequence on an eToken: SAC's PKCS#11 library exposes a PIV private
+  key to applications only when its certificate container holds a real
+  DER certificate (claude-ida, `gemkey-guide.md` §12.6).  With yb's
+  certificate, the 9D key appears in browsers, VPN clients and Windows
+  as a "Key Management" key with a "YBLOB" certificate.  Using it needs
+  the PIN, but an application could offer it for decryption, and users
+  may wonder what it is.  Whether yb writes the certificate on an eToken
+  is open question 4.
 - A rejected GENERATE leaves the container in state `04`; yb deletes the
   key (`7F48`, `7F49`) before retrying, which brings it back to `03`.
 
@@ -521,7 +531,14 @@ and checking costs a try when it isn't.
    call appears under "PCSC" in `/tmp/eToken.log`), and a discussion with
    Thales so that future SAC versions and yb stay compatible (object
    ranges, cache markers, the management key).
-4. ~~**FIDO2 reset**~~ (answered 2026-12-19, by test): allowed on our
+4. **Certificate for yb's key (phase 2):** on an eToken, write yb's
+   self-signed certificate to `5FC10B` (as on a YubiKey; the key then
+   becomes visible to applications through SAC, S11), or skip it (yb
+   needs only the public key, which the token returns without
+   conditions, so nothing but yb would see the key)?  If skipped, yb
+   reads the public key from the key container's metadata instead of
+   the certificate.
+5. ~~**FIDO2 reset**~~ (answered 2026-12-19, by test): allowed on our
    tokens shortly after power-up, with a touch (`authenticatorReset`
    accepted 11.8 s after the token reappeared; refused with
    `NOT_ALLOWED` later).  `alwaysUv` and the minimum PIN length survive
@@ -530,7 +547,7 @@ and checking costs a try when it isn't.
    question: is it allowed on these Enterprise tokens (Thales's
    "Manage Reset")?  It decides whether a FIDO2 PIN can ever be removed.
    (For Thales.)
-5. ~~**Free memory drift**~~ (resolved 2026-12-19): one-time
+6. ~~**Free memory drift**~~ (resolved 2026-12-19): one-time
    allocations on first use of a feature (first FIDO2 PIN 12 bytes,
    first credential 12, first P-384 key/ECDH/signature 112, …), kept by
    the applets; repeating operations costs nothing, and both tokens
