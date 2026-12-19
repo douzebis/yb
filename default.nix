@@ -295,6 +295,11 @@ let
         vsmartcard-vpcd
         llvmPackages.libclang
         usbutils
+        # Probing other PIV tokens: opensc-tool, pkcs11-tool, pcsc_scan,
+        # scriptor (raw APDUs), xxd
+        opensc
+        pcsc-tools
+        xxd
       ];
 
     shellHook = ''
