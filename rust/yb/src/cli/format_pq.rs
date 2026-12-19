@@ -38,7 +38,19 @@ fn check_management_key(ctx: &Context, key: &str) -> Result<MgmtAlgo> {
                 "a post-quantum store uses the {}'s own management key",
                 ctx.family()
             ))
-            .fix("change it first, e.g. `ykman piv access change-management-key`")
+            .fix(match ctx.family() {
+                yb_core::piv::DeviceFamily::YubiKey => {
+                    "replace it first with `yb rotate-management-key` (yb then keeps a random \
+                     key on the YubiKey, unlocked by your PIV PIN, and this format reads it \
+                     there), or with `ykman piv access change-management-key`"
+                }
+                yb_core::piv::DeviceFamily::ETokenFusion => {
+                    "replace it first with `yb rotate-management-key` (yb then keeps a random \
+                     key on the eToken, unlocked by your PIV PIN, and this format reads it \
+                     there; if the key has lost a try, give the factory key with \
+                     YB_MANAGEMENT_KEY=01020304050607080102030405060708)"
+                }
+            })
             .into());
     }
     ctx.piv
@@ -151,7 +163,12 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
     let device = pairing::open_paired(&ctx.device, ctx.piv_same_family(), &*ctx.on_touch)
         .with_context(|| nothing_changed(family))?;
 
-    // 2. The FIDO2 PIN.
+    // 2. The management key, first: a key that can't be used stops the
+    // flow before the FIDO2 PIN is asked for.
+    let key = ask_management_key(ctx, p)?;
+    let algo = check_management_key(ctx, &key).with_context(|| nothing_changed(family))?;
+
+    // 3. The FIDO2 PIN.
     p.say("");
     p.say(PIN_WARNING);
     let (pin, new_pin) = if device.has_pin() {
@@ -169,10 +186,6 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
         (ask_new_fido2_pin(p)?, true)
     };
 
-    // 3. The management key.
-    let key = ask_management_key(ctx, p)?;
-    let algo = check_management_key(ctx, &key).with_context(|| nothing_changed(family))?;
-
     // 4. Object count, plan, confirmation.
     let object_count = ask_object_count(p, ctx.family().profile().store.pq_max_chunks)?;
     p.say("");
@@ -188,8 +201,8 @@ pub fn run_guided(ctx: &mut Context, p: &mut dyn Prompter, store: &StorePresence
     ));
     if ctx.protection == ProtectionMode::Standard {
         p.say(
-            "  - note: a copy of the management key stays in PRINTED (ykman): anyone with the \
-             PIV PIN can delete blobs, though not read or forge them",
+            "  - note: a copy of the management key stays in PRINTED: anyone with the PIV PIN \
+             can delete blobs, though not read or forge them",
         );
     }
     confirm(family, ctx.serial(), store, p)?;
@@ -228,8 +241,12 @@ fn ask_management_key(ctx: &Context, p: &mut dyn Prompter) -> Result<Zeroizing<S
     }
     if ctx.protection == ProtectionMode::Standard {
         let answer = p.ask(&format!(
-            "The management key is kept on the {} (ykman).  Read it with your PIV PIN?  [Y/n] ",
-            ctx.family()
+            "The management key is kept on the {}{}.  Read it with your PIV PIN?  [Y/n] ",
+            ctx.family(),
+            match ctx.family() {
+                yb_core::piv::DeviceFamily::YubiKey => " (ykman)",
+                yb_core::piv::DeviceFamily::ETokenFusion => "",
+            }
         ))?;
         if !matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
             let piv_pin = Zeroizing::new(p.ask_secret("PIV PIN: ")?);

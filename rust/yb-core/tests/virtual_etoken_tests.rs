@@ -91,7 +91,7 @@ fn a_wrong_key_costs_one_try_and_says_so() {
     let err = piv
         .authenticate_management_key(READER, "00112233445566778899aabbccddeeff")
         .unwrap_err();
-    assert!(format!("{err:#}").contains("15 tries left"), "{err:#}");
+    assert!(format!("{err:#}").contains("15/16 tries left"), "{err:#}");
     assert_eq!(piv.virtual_etoken_state().unwrap().management_key_tries, 15);
 }
 

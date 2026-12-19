@@ -412,3 +412,135 @@ fn memory_after_rewrites() {
         now as isize - start as isize
     );
 }
+
+/// One-off investigation: does any metadata byte of the PIN, the PUK or
+/// the management key change once the credential has been changed (a
+/// "changed since personalization" flag)?  Every change uses the right
+/// current value: no try is spent, and the token ends as it started.
+#[test]
+#[ignore]
+fn default_status_probe() {
+    const SELECT_ADMIN: [u8; 16] = [
+        0x01, 0xA4, 0x04, 0x00, 0x0B, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x02,
+        0x00,
+    ];
+    let piv = HardwarePiv::new();
+    let devices = piv.list_devices().unwrap();
+    let reader = devices
+        .iter()
+        .find(|d| d.serial == TEST_TOKEN)
+        .expect("the test token is not connected")
+        .reader
+        .clone();
+    let status = piv.credential_status(&reader);
+    println!(
+        "start: PIN {:?} PUK {:?} 9B {:?}; protection {:?}",
+        status.pin.tries,
+        status.puk.tries,
+        status.mgmt.tries,
+        piv.protection_state(&reader)
+    );
+    assert_eq!(
+        status.pin.tries,
+        Some((5, 5)),
+        "PIN tries not full: stopping"
+    );
+    assert_eq!(
+        status.puk.tries,
+        Some((5, 5)),
+        "PUK tries not full: stopping"
+    );
+    let dump = |label: &str| {
+        let _lock = piv.exclusive(&reader).unwrap();
+        piv.send_apdu(&reader, &SELECT_ADMIN).unwrap();
+        for (name, tag) in [
+            ("PIN", [0xFFu8, 0x81, 0x80]),
+            ("PUK", [0xFF, 0x81, 0x81]),
+            ("9B ", [0xFF, 0x84, 0x0B]),
+        ] {
+            let mut apdu = vec![0x81, 0xCB, 0x3F, 0xFF, 0x05, 0x4D, 0x03];
+            apdu.extend(tag);
+            apdu.push(0x00);
+            let md = piv.send_apdu(&reader, &apdu).unwrap();
+            println!("{label:<28} {name} {}", hex::encode_upper(&md));
+        }
+    };
+    dump("0 start");
+
+    // The PIN: factory → temporary → factory.
+    piv.change_reference(&reader, yb_core::PinRef::Pin, DEFAULT_PIN, "24681357")
+        .unwrap();
+    dump("1 PIN changed");
+    piv.change_reference(&reader, yb_core::PinRef::Pin, "24681357", DEFAULT_PIN)
+        .unwrap();
+    dump("2 PIN back to factory");
+
+    // The PUK: factory → temporary → factory.
+    piv.change_reference(&reader, yb_core::PinRef::Puk, "12345678", "87654321")
+        .unwrap();
+    dump("3 PUK changed");
+    piv.change_reference(&reader, yb_core::PinRef::Puk, "87654321", "12345678")
+        .unwrap();
+    dump("4 PUK back to factory");
+
+    // The management key: the current one (PRINTED or factory) →
+    // temporary → back.
+    let current = yb_core::auxiliaries::read_printed_keys(&reader, &piv, DEFAULT_PIN)
+        .ok()
+        .and_then(|k| k.current)
+        .map(|k| k.to_string())
+        .unwrap_or_else(|| DEFAULT_KEY.to_owned());
+    println!(
+        "management key from {}",
+        if current == DEFAULT_KEY {
+            "factory"
+        } else {
+            "PRINTED"
+        }
+    );
+    piv.authenticate_management_key(&reader, &current).unwrap();
+    dump("5 9B authenticated");
+    let temp = "00112233445566778899aabbccddeeff";
+    piv.set_management_key(&reader, &current, temp, yb_core::MgmtAlgo::Aes128)
+        .unwrap();
+    dump("6 9B changed");
+    piv.set_management_key(&reader, temp, &current, yb_core::MgmtAlgo::Aes128)
+        .unwrap();
+    dump("7 9B back");
+    let status = piv.credential_status(&reader);
+    println!(
+        "end: PIN {:?} PUK {:?} 9B {:?}",
+        status.pin.tries, status.puk.tries, status.mgmt.tries
+    );
+}
+
+/// Read-only: the raw metadata of every connected eToken's PIN, PUK and
+/// management key, to compare a token whose credentials were never changed
+/// with one whose were.
+#[test]
+#[ignore]
+fn credential_metadata_dump() {
+    const SELECT_ADMIN: [u8; 16] = [
+        0x01, 0xA4, 0x04, 0x00, 0x0B, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x02,
+        0x00,
+    ];
+    let piv = HardwarePiv::new();
+    for d in piv.list_devices().unwrap() {
+        if d.family != DeviceFamily::ETokenFusion {
+            continue;
+        }
+        let _lock = piv.exclusive(&d.reader).unwrap();
+        piv.send_apdu(&d.reader, &SELECT_ADMIN).unwrap();
+        for (name, tag) in [
+            ("PIN", [0xFFu8, 0x81, 0x80]),
+            ("PUK", [0xFF, 0x81, 0x81]),
+            ("9B ", [0xFF, 0x84, 0x0B]),
+        ] {
+            let mut apdu = vec![0x81, 0xCB, 0x3F, 0xFF, 0x05, 0x4D, 0x03];
+            apdu.extend(tag);
+            apdu.push(0x00);
+            let md = piv.send_apdu(&d.reader, &apdu).unwrap();
+            println!("{} {name} {}", d.serial, hex::encode_upper(&md));
+        }
+    }
+}

@@ -125,7 +125,13 @@ product manager's permission.  Details and sources:
     12 longest adjacent repeat; other bytes unknown (`gemkey-guide.md`
     §6.2).  Stock token: PIN 6–8 **digits only** (`06 08 01`), PUK
     exactly 8, any characters (`08 08 00`).  No tag says whether a
-    credential is still the factory default.
+    credential is still the factory default (tested 2026-12-19: the PIN,
+    PUK and 9B metadata are byte-identical before and after each is
+    changed and restored, and between a token whose credentials were
+    changed and one whose never were; SAC hard-codes "PIN must be
+    changed" to false for IDPrime PIV, and its user guide says that
+    option is disabled for these tokens; FIPS SP #5532 and SP 800-73-5
+    define no indicator).
 - **Management key (9B), tested:** AES only; default AES-128
   `01020304050607080102030405060708`; 16 tries.
   `00 87 08 9B 04 7C 02 81 00 00` → `7C 12 81 10 <challenge>`, then

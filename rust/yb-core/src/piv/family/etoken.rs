@@ -165,15 +165,27 @@ impl PcscSession {
         apdu.push(0x00);
         match self.transmit_check(&apdu, CardOp::MgmtAuth) {
             Ok(_) => Ok(()),
-            Err(e) => {
+            // 6985 (6982 too): the key is wrong, an ordinary outcome on an
+            // eToken, not a card error to report (tested).
+            Err(e)
+                if crate::piv::session::is_status(&e, 0x6985)
+                    || crate::piv::session::is_status(&e, 0x6982) =>
+            {
                 let left = self
                     .etoken_management_key_tries()
-                    .map(|(left, _)| format!("; {left} tries left"))
-                    .unwrap_or_default();
-                Err(e.context(format!(
-                    "the eToken refused the management key (each failure costs a try{left})"
-                )))
+                    .map(|(left, max)| format!("{left}/{max} tries left"))
+                    .unwrap_or_else(|_| "tries left unknown".to_owned());
+                Err(YbError::new(format!(
+                    "the eToken refused the management key: it is not the right key ({left})"
+                ))
+                .why("each wrong key costs one of 16 tries; a right one restores them")
+                .fix(
+                    "check the key; an eToken never changed by yb or SAC has the factory key \
+                     01020304050607080102030405060708",
+                )
+                .into())
             }
+            Err(e) => Err(e),
         }
     }
 
