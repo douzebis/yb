@@ -34,3 +34,4 @@ A lost management key makes the store read-only until a PIV reset.
 
 - `rust/yb/tests/cli_tests.rs`: `rejected_switch_changes_nothing`, `lost_reply_completes_the_switch`, `interrupted_switch_is_recovered_by_the_next_write`, `rotates_a_stored_key`, `rejected_switch_keeps_a_stored_explicit_key`, `rejected_switch_keeps_a_key_only_in_8a`
 - `rust/yb/tests/etoken_cli_tests.rs`: `protect_keeps_the_key_in_printed_only`, `foreign_printed_is_left_alone`
+- `rust/yb/tests/etoken_cli_tests.rs`: `guided_format_on_a_fresh_etoken`

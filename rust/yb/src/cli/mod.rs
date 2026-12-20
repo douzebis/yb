@@ -17,6 +17,7 @@ pub mod rotate_management_key;
 pub mod select;
 pub mod store;
 pub mod util;
+pub mod wizard;
 
 #[cfg(feature = "self-test")]
 pub mod self_test;

@@ -11,11 +11,8 @@
 use anyhow::{Context as _, Result};
 use std::fmt;
 use std::io::{BufRead as _, Write as _};
-use yb_core::piv::{DeviceFamily, FamilyProfile};
-use yb_core::Zeroizing;
+use yb_core::piv::DeviceFamily;
 use yb_core::{
-    auxiliaries::{DEFAULT_PIN, DEFAULT_PUK},
-    context::MANAGEMENT_KEY_NOT_FOUND,
     errors::{render, CardError, RenderEnv, YbError},
     list_blobs,
     report::{CardReport, SlotCertificate, StorePresence},
@@ -27,6 +24,7 @@ use crate::cli::format::{
     apply, EraseStep, FormatPlan, ManagementStep, Prepared, Settings, SlotStep,
 };
 use crate::cli::util::{quote_name, read_back_hint};
+use crate::cli::wizard;
 
 /// The context of an error that stopped the flow before any change.
 pub(crate) fn nothing_changed(family: DeviceFamily) -> String {
@@ -85,6 +83,107 @@ fn cancel(p: &mut dyn Prompter, family: DeviceFamily) -> anyhow::Error {
     Cancelled.into()
 }
 
+/// The PIV credentials the flow collected and checked (spec 0055 S2–S4),
+/// before anything changes.
+pub(crate) struct Credentials {
+    /// The PIV PIN the device has now, verified.
+    pub pin: String,
+    /// The PIV PIN to set (the current one is the factory value).
+    pub new_pin: Option<String>,
+    /// The PUK the device has now, when known and checked.
+    pub puk: Option<String>,
+    /// The PUK to set (the current one is the factory value).
+    pub new_puk: Option<String>,
+    /// A factory PIN or PUK kept (`--allow-defaults`).
+    pub kept_factory: bool,
+}
+
+impl Credentials {
+    /// Change the PIN, then the PUK, as planned; returns the steps done,
+    /// for failure messages.  The new PIN becomes the context's.
+    pub fn apply(&mut self, ctx: &mut Context, p: &mut dyn Prompter) -> Result<Vec<String>> {
+        let family = ctx.family();
+        let mut done = Vec::new();
+        if let Some(new) = self.new_pin.clone() {
+            let new = change_credential(ctx, PinRef::Pin, &self.pin, new, p)
+                .with_context(|| nothing_changed(family))?;
+            ctx.set_pin(&new);
+            // The value set, which a complexity rejection may have changed.
+            self.new_pin = Some(new);
+            done.push("changing the PIV PIN".to_owned());
+            say_progress(ctx, p, "PIV PIN changed.");
+        }
+        if let (Some(new), Some(current)) = (self.new_puk.clone(), self.puk.as_deref()) {
+            change_credential(ctx, PinRef::Puk, current, new, p).with_context(|| {
+                if done.is_empty() {
+                    nothing_changed(family)
+                } else {
+                    "yb format stopped while changing the PUK; the PIV PIN has already been \
+                     changed"
+                        .to_owned()
+                }
+            })?;
+            done.push("changing the PUK".to_owned());
+            say_progress(ctx, p, "PUK changed.");
+        }
+        ctx.refresh_defaults();
+        Ok(done)
+    }
+
+    /// The PIV PIN once the plan has run.
+    pub fn final_pin(&self) -> &str {
+        self.new_pin.as_deref().unwrap_or(&self.pin)
+    }
+}
+
+/// Ask for the PIV PIN and PUK as spec 0055 S2–S3 says, and for new values
+/// where the current ones are the factory values (S4).
+fn ask_credentials(
+    ctx: &Context,
+    report: &CardReport,
+    p: &mut dyn Prompter,
+    pin_purpose: &str,
+) -> Result<Credentials> {
+    let family = ctx.family();
+    let (pin, pin_factory) = wizard::current_pin(ctx, report, p)?;
+    let mut kept_factory = false;
+    let new_pin = if !pin_factory {
+        None
+    } else if ctx.allow_defaults {
+        p.say("Keeping the factory PIV PIN (--allow-defaults).");
+        kept_factory = true;
+        None
+    } else {
+        p.say("The PIV PIN is the factory value: choose your own.");
+        Some(wizard::new_value(p, family, PinRef::Pin, pin_purpose)?)
+    };
+    let (puk, new_puk) = match wizard::current_puk(ctx, report, p)? {
+        wizard::PukAnswer::Known {
+            current,
+            factory: true,
+        } => {
+            if ctx.allow_defaults {
+                p.say("Keeping the factory PUK (--allow-defaults).");
+                kept_factory = true;
+                (Some(current), None)
+            } else {
+                p.say("The PUK is the factory value: choose your own.");
+                let new = wizard::new_value(p, family, PinRef::Puk, "unblocks the PIV PIN")?;
+                (Some(current), Some(new))
+            }
+        }
+        wizard::PukAnswer::Known { current, .. } => (Some(current), None),
+        wizard::PukAnswer::Unknown => (None, None),
+    };
+    Ok(Credentials {
+        pin,
+        new_pin,
+        puk,
+        new_puk,
+        kept_factory,
+    })
+}
+
 /// Run the guided format.
 pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     let family = ctx.family();
@@ -92,43 +191,71 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     let report = CardReport::build(ctx, slot);
 
-    // 1. Report, and blocking errors.
+    // The device, and blocking errors.
     p.say(&report.render(None, false));
     p.say(&store_summary(&store));
     p.say("");
 
     // The kind of store (spec 0028, D1): post-quantum first, recommended.
     #[cfg(not(windows))]
-    if ask_post_quantum(p, family)? {
-        return crate::cli::format_pq::run_guided(ctx, p, &store);
-    }
+    let post_quantum = ask_post_quantum(p, family)?;
+    #[cfg(windows)]
+    let post_quantum = false;
     stop_if_blocked(ctx, &report).with_context(|| nothing_changed(family))?;
 
-    // 2–3. PIN and PUK.
-    let pin = ask_pin(ctx, &report, p)?;
-    let new_puk = ask_puk(ctx, &report, p)?;
+    // The PIV credentials (spec 0055 S2–S4).
+    p.say("");
+    let pin_purpose = if post_quantum {
+        "unlocks the management key kept on the device"
+    } else {
+        "unlocks the store's key"
+    };
+    let mut credentials = ask_credentials(ctx, &report, p, pin_purpose)?;
 
-    // 4. Store slot key.
+    #[cfg(not(windows))]
+    if post_quantum {
+        return crate::cli::format_pq::run_guided(ctx, p, &store, credentials);
+    }
+
+    // The store's key.
     let slot_key = ask_slot_key(ctx, &report, &store, p)?;
 
-    // 5. Management key: always PIN-protected (spec 0023 §3a).
-    let mut prepared = resolve_management_key(ctx, &pin.current, p)?;
+    // The management key (spec 0055 S5): a factory key is replaced by a
+    // random one kept on the device; a key yb keeps stays; the user's own
+    // key stays, unless they want yb to replace it.
+    let key = wizard::management_key(ctx, p)?;
+    let protect = if key.factory {
+        p.say(&format!(
+            "That's the factory management key: yb will replace it with a random one, kept \
+             on the {family} and unlocked by your PIV PIN; you'll never need to type it."
+        ));
+        true
+    } else if key.kept {
+        true
+    } else {
+        is_yes(&p.ask(&format!(
+            "Replace your management key with a random one kept on the {family}, unlocked \
+             by your PIV PIN?  [y/N] "
+        ))?)
+    };
+    let mut prepared = Prepared::resolve(ctx, protect, credentials.pin.clone())
+        .with_context(|| nothing_changed(family))?;
 
-    // 6. Object count.
-    let object_count = ask_object_count(p, ctx.family().profile())?;
+    // The store's size: the device's maximum (spec 0055 S7).
+    let object_count = ctx.family().profile().store.legacy_max;
 
     let settings = Settings {
         object_count,
         slot,
         generate: slot_key != SlotStep::Keep,
         subject: DEFAULT_SUBJECT.to_owned(),
-        protect: true,
+        protect,
     };
     let plan = FormatPlan {
         family: ctx.family(),
         serial: ctx.serial().to_owned(),
-        change_pin: pin.new.is_some(),
-        change_puk: new_puk.is_some(),
+        change_pin: credentials.new_pin.is_some(),
+        change_puk: credentials.new_puk.is_some(),
         management: ManagementStep::new(ctx, &settings, &prepared)?,
         erase: EraseStep::from_store(&store),
         slot_key,
@@ -136,42 +263,25 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
         object_count,
     };
 
-    // Plan and confirmation (spec 0023 §5).
+    // Plan and confirmation (spec 0023 §5, spec 0055 S8).
     p.say("");
     p.say(&plan.render());
     confirm(ctx.serial(), &plan, p)?;
 
     // Execution (spec 0023 §6).
-    let mut done = Vec::new();
-    let mut current_pin = pin.current.clone();
-    if let Some(new) = pin.new.clone() {
-        let new = change_credential(ctx, PinRef::Pin, &current_pin, new, p)
-            .with_context(|| nothing_changed(family))?;
-        ctx.set_pin(&new);
-        current_pin = new;
-        done.push("changing the PIN".to_owned());
-        say_progress(ctx, p, "PIN changed.");
-    }
-    if let Some(new) = new_puk {
-        change_credential(ctx, PinRef::Puk, DEFAULT_PUK, new, p).with_context(|| {
-            if done.is_empty() {
-                nothing_changed(family)
-            } else {
-                "yb format stopped while changing the PUK; the PIN has already been \
-                 changed"
-                    .to_owned()
-            }
-        })?;
-        done.push("changing the PUK".to_owned());
-        say_progress(ctx, p, "PUK changed.");
-    }
-    ctx.refresh_defaults();
-    prepared.pin = current_pin;
+    let done = credentials.apply(ctx, p)?;
+    prepared.pin = credentials.final_pin().to_owned();
     let management = plan.management;
     apply(ctx, &settings, prepared, done)?;
 
     if !ctx.quiet {
-        p.say(&summary(ctx, &settings, slot_key, &management, &pin));
+        p.say(&summary(
+            ctx,
+            &settings,
+            slot_key,
+            &management,
+            &credentials,
+        ));
     }
     Ok(())
 }
@@ -192,6 +302,9 @@ fn ask_post_quantum(p: &mut dyn Prompter, family: DeviceFamily) -> Result<bool> 
         match p.ask("Kind of store (1–2) [1]: ")?.trim() {
             "" | "1" => return Ok(true),
             "2" => return Ok(false),
+            other if wizard::looks_like_a_pin(other) => {
+                p.say("This asks for 1 or 2, not a PIN: the PINs come next.")
+            }
             _ => p.say("Please answer 1 or 2."),
         }
     }
@@ -252,126 +365,6 @@ fn stop_if_blocked(ctx: &Context, report: &CardReport) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Questions (spec 0023 §4)
 // ---------------------------------------------------------------------------
-
-struct PinAnswer {
-    /// The PIN the card has now, verified.
-    current: String,
-    /// The PIN to set, if it must change.
-    new: Option<String>,
-    /// The factory PIN is kept (`--allow-defaults`).
-    kept_factory: bool,
-}
-
-fn ask_pin(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) -> Result<PinAnswer> {
-    let reported_default = report.pin.is_some_and(|m| m.is_default);
-    let current = if reported_default {
-        DEFAULT_PIN.to_owned()
-    } else {
-        match ctx.known_pin() {
-            Some(pin) => pin,
-            None => p.ask_secret("Current PIN: ")?,
-        }
-    };
-    // A wrong PIN stops at once, as ykman does.
-    ctx.piv
-        .verify_pin(&ctx.reader, &current)
-        .with_context(|| nothing_changed(ctx.family()))?;
-    ctx.set_pin(&current);
-
-    // Firmware < 5.3 cannot report a factory PIN: recognize it.
-    let factory = reported_default || (!report.has_metadata() && current == DEFAULT_PIN);
-    if !factory {
-        return Ok(PinAnswer {
-            current,
-            new: None,
-            kept_factory: false,
-        });
-    }
-    if ctx.allow_defaults {
-        p.say("Keeping the factory PIN (--allow-defaults).");
-        return Ok(PinAnswer {
-            current,
-            new: None,
-            kept_factory: true,
-        });
-    }
-    p.say("Your PIN is the factory default and must be changed.");
-    let new = ask_new_value(p, PinRef::Pin)?;
-    Ok(PinAnswer {
-        current,
-        new: Some(new),
-        kept_factory: false,
-    })
-}
-
-fn ask_puk(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) -> Result<Option<String>> {
-    // A device that can't tell (an eToken, spec 0054 S8): the user says,
-    // knowing what a wrong answer costs.
-    if report.puk.is_none() {
-        if let Some((left, _)) = report.credentials.puk.tries.filter(|(left, _)| *left > 0) {
-            let answer = p.ask(&format!(
-                "Is the PUK still the factory default ({DEFAULT_PUK})?  The token can't \
-                 tell, and if not, changing it costs one of its {left} tries. [y/N] "
-            ))?;
-            if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-                return Ok(None);
-            }
-            if ctx.allow_defaults {
-                p.say("Keeping the factory PUK (--allow-defaults).");
-                return Ok(None);
-            }
-            p.say(
-                "The factory PUK must be changed (with it, anyone holding the token can \
-                 set a new PIN).",
-            );
-            return ask_new_value(p, PinRef::Puk).map(Some);
-        }
-        return Ok(None);
-    }
-    // A blocked PUK cannot be changed, and cannot reset the PIN either.
-    if !report
-        .puk
-        .is_some_and(|m| m.is_default && m.retries_left > 0)
-    {
-        return Ok(None);
-    }
-    if ctx.allow_defaults {
-        p.say("Keeping the factory PUK (--allow-defaults).");
-        return Ok(None);
-    }
-    p.say(&format!(
-        "Your PUK is the factory default and must be changed (with it, anyone holding \
-         the {} can set a new PIN).",
-        ctx.family()
-    ));
-    ask_new_value(p, PinRef::Puk).map(Some)
-}
-
-/// Ask for a new PIN or PUK, twice, until it is 6–8 bytes, not the
-/// factory value, and both entries agree.  The card may still reject it
-/// (complexity policy, spec 0023 §6).
-fn ask_new_value(p: &mut dyn Prompter, which: PinRef) -> Result<String> {
-    let factory = match which {
-        PinRef::Pin => DEFAULT_PIN,
-        PinRef::Puk => DEFAULT_PUK,
-    };
-    loop {
-        let value = p.ask_secret(&format!("New {which} (6–8 characters): "))?;
-        if !(6..=8).contains(&value.len()) {
-            p.say(&format!("The {which} must be 6 to 8 characters long."));
-            continue;
-        }
-        if value == factory {
-            p.say(&format!("That is the factory {which}; choose another one."));
-            continue;
-        }
-        if p.ask_secret(&format!("Repeat the new {which}: "))? != value {
-            p.say("The two entries differ.");
-            continue;
-        }
-        return Ok(value);
-    }
-}
 
 fn ask_slot_key(
     ctx: &Context,
@@ -443,54 +436,6 @@ fn ask_slot_key(
     }
 }
 
-/// Resolve the current management key with the spec 0022 resolver, and ask
-/// for it only when the resolver cannot find it (spec 0023 §4 step 5).
-fn resolve_management_key(ctx: &mut Context, pin: &str, p: &mut dyn Prompter) -> Result<Prepared> {
-    match Prepared::resolve(ctx, true, pin.to_owned()) {
-        Ok(prepared) => return Ok(prepared),
-        Err(e) if !is_key_not_found(&e) => return Err(e.context(nothing_changed(ctx.family()))),
-        Err(_) => {}
-    }
-    p.say(&format!(
-        "The management key is not stored on the {} and is not the factory default.",
-        ctx.family()
-    ));
-    let key = Zeroizing::new(p.ask_secret("Current management key (hex): ")?);
-    ctx.management_key = Some(Zeroizing::new(key.trim().to_owned()));
-    let family = ctx.family();
-    Prepared::resolve(ctx, true, pin.to_owned()).with_context(|| nothing_changed(family))
-}
-
-fn is_key_not_found(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| {
-        c.downcast_ref::<YbError>()
-            .is_some_and(|y| y.what == MANAGEMENT_KEY_NOT_FOUND)
-    })
-}
-
-/// Ask for the number of objects, 1 to the device's limit (spec 0054
-/// S5), the limit by default.
-fn ask_object_count(p: &mut dyn Prompter, profile: &FamilyProfile) -> Result<u8> {
-    let max = profile.store.legacy_max;
-    let kb = profile.store.max_object_size.div_ceil(1024);
-    p.say(&format!(
-        "The store holds at most this many objects of ~{kb} KB each.  Empty \
-         objects use almost no space on the {}, so the maximum is the usual choice.",
-        profile.display_name
-    ));
-    loop {
-        let answer = p.ask(&format!("Number of objects (1–{max}) [{max}]: "))?;
-        let answer = answer.trim();
-        if answer.is_empty() {
-            return Ok(max);
-        }
-        match answer.parse::<u8>() {
-            Ok(n) if (1..=max).contains(&n) => return Ok(n),
-            _ => p.say(&format!("Please enter a number from 1 to {max}.")),
-        }
-    }
-}
-
 fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
@@ -512,7 +457,8 @@ fn confirm(serial: &str, plan: &FormatPlan, p: &mut dyn Prompter) -> Result<()> 
             }
         }
         None => {
-            if !is_yes(&p.ask("Proceed?  [y/N] ")?) {
+            let answer = p.ask("Proceed?  [Y/n] ")?;
+            if matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
                 return Err(cancel(p, plan.family));
             }
         }
@@ -539,7 +485,7 @@ fn change_credential(
             Ok(()) => return Ok(new),
             Err(e) if is_complexity_rejection(&e) => {
                 p.say(&render(&e, &RenderEnv::default()));
-                new = ask_new_value(p, which)?;
+                new = wizard::new_value(p, ctx.family(), which, "choose another one")?;
             }
             Err(e) => return Err(e),
         }
@@ -564,7 +510,7 @@ fn summary(
     settings: &Settings,
     slot_key: SlotStep,
     management: &ManagementStep,
-    pin: &PinAnswer,
+    credentials: &Credentials,
 ) -> String {
     let key = match slot_key {
         SlotStep::Keep => "kept",
@@ -591,14 +537,14 @@ fn summary(
         )),
         ManagementStep::Keep => {}
     }
-    let kept_factory_puk = ctx.defaults.puk;
-    if pin.kept_factory || kept_factory_puk {
+    if credentials.kept_factory {
         lines.push(
             "  The factory PIN/PUK were kept: `yb store` refuses until they are changed, \
              unless it too gets --allow-defaults."
                 .to_owned(),
         );
     }
+    lines.push("  Keep your PIV PIN and PUK.".to_owned());
     lines.push(String::new());
     lines.push("Next:  echo \"s3cr3t\" | yb store -n my-secret".to_owned());
     lines.push("       yb ls -l".to_owned());

@@ -266,3 +266,250 @@ fn no_try_spent_to_learn_defaults() {
     let state = piv.virtual_etoken_state().unwrap();
     assert_eq!((state.pin_tries, state.puk_tries), (5, 5));
 }
+
+// ---------------------------------------------------------------------------
+// Guided format (spec 0055)
+// ---------------------------------------------------------------------------
+
+/// Answers the guided flow from a script; records what it says and asks.
+struct Script {
+    answers: std::collections::VecDeque<String>,
+    transcript: Vec<String>,
+}
+
+impl Script {
+    fn new(answers: &[&str]) -> Self {
+        Self {
+            answers: answers.iter().map(|a| (*a).to_owned()).collect(),
+            transcript: Vec::new(),
+        }
+    }
+    fn text(&self) -> String {
+        self.transcript.join("\n")
+    }
+}
+
+impl yb::cli::guided::Prompter for Script {
+    fn say(&mut self, text: &str) {
+        self.transcript.push(text.to_owned());
+    }
+    fn ask(&mut self, prompt: &str) -> anyhow::Result<String> {
+        self.transcript.push(prompt.to_owned());
+        self.answers
+            .pop_front()
+            .ok_or_else(|| anyhow::anyhow!("script exhausted at: {prompt}"))
+    }
+    fn ask_secret(&mut self, prompt: &str) -> anyhow::Result<String> {
+        self.ask(prompt)
+    }
+}
+
+/// The guided format with `answers` (a legacy store: "2" first where the
+/// kind is asked); the script must be used up.
+fn guided(piv: &Arc<HardwarePiv>, answers: &[&str]) -> (anyhow::Result<()>, Script) {
+    let mut ctx = Context::with_backend(piv.clone(), None, false).unwrap();
+    ctx.quiet = true;
+    let answers: Vec<&str> = cfg!(not(windows))
+        .then_some("2")
+        .into_iter()
+        .chain(answers.iter().copied())
+        .collect();
+    let mut script = Script::new(&answers);
+    let outcome = yb::cli::guided::run(&mut ctx, &mut script);
+    assert!(
+        script.answers.is_empty(),
+        "unused answers {:?}\n{}",
+        script.answers,
+        script.text()
+    );
+    (outcome, script)
+}
+
+/// A factory-fresh eToken: Enter for the current PIN, PUK and management
+/// key, the new PIN and PUK, Enter to proceed.  Nothing else is asked; no
+/// try is spent; the factory key is replaced and kept in PRINTED.
+#[test]
+fn guided_format_on_a_fresh_etoken() {
+    let piv = etoken(VirtualETokenState::default());
+    let (outcome, script) = guided(
+        &piv,
+        &["", "24681357", "24681357", "", "a1b2c3d4", "a1b2c3d4", ""],
+    );
+    let text = script.text();
+    outcome.unwrap_or_else(|e| panic!("{e:#}\n{text}"));
+    assert!(
+        text.contains("Current PIV PIN (5/5 tries left) [Enter = factory 123456]:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Current PUK (5/5 tries left) [Enter = factory 12345678, - = skip]:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("New PIV PIN (6–8 digits; unlocks the store's key):"),
+        "{text}"
+    );
+    assert!(text.contains("That's the factory management key"), "{text}");
+    assert!(
+        !text.contains("Current management key"),
+        "found by yb: {text}"
+    );
+    assert!(!text.contains("Number of objects"), "{text}");
+
+    let state = piv.virtual_etoken_state().unwrap();
+    assert_eq!(
+        (state.pin.as_str(), state.puk.as_str()),
+        ("24681357", "a1b2c3d4")
+    );
+    assert_eq!(
+        (state.pin_tries, state.puk_tries, state.management_key_tries),
+        (5, 5, 16),
+        "no try spent"
+    );
+    assert_ne!(state.management_key, "01020304050607080102030405060708");
+    assert!(state.objects.contains_key("5fc109"), "key kept in PRINTED");
+    let store_now = Store::from_device(READER, piv.as_ref()).unwrap();
+    assert_eq!(
+        (store_now.object_count, store_now.store_key_slot),
+        (20, 0x9D)
+    );
+}
+
+/// Wrong answers (spec 0055 S3): Enter for a PIN that isn't the factory
+/// one says what it cost and asks again; the right PIN restores the count;
+/// `-` skips an unknown PUK.
+#[test]
+fn guided_format_announces_wrong_answers() {
+    let piv = etoken(VirtualETokenState {
+        pin: "24681357".to_owned(),
+        puk: "a1b2c3d4".to_owned(),
+        ..Default::default()
+    });
+    let (outcome, script) = guided(&piv, &["", "24681357", "", "-", ""]);
+    let text = script.text();
+    outcome.unwrap_or_else(|e| panic!("{e:#}\n{text}"));
+    assert!(
+        text.contains("Not the PIV PIN (4/5 tries left; the right PIN restores them)."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Not the PUK (4/5 tries left; the right PUK restores them)."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Resetting this token later needs it."),
+        "{text}"
+    );
+    let state = piv.virtual_etoken_state().unwrap();
+    assert_eq!(state.pin_tries, 5, "restored by the right PIN");
+    assert_eq!(state.pin, "24681357", "an own PIN is kept");
+    assert_eq!(state.puk, "a1b2c3d4", "a skipped PUK is kept");
+}
+
+/// Hardware (spec 0055 S11): the guided legacy format on the real test
+/// eToken 433RFL61, at factory state, with the happy-path answers.  Leaves
+/// PIN 24681357 and PUK a1b2c3d4; reset it afterwards with
+/// `YB_PIN=24681357 YB_PUK=a1b2c3d4` and yb-core's `reset_test_token`.
+#[test]
+#[ignore]
+fn guided_format_on_the_real_test_etoken() {
+    let piv = Arc::new(HardwarePiv::new());
+    let device = piv
+        .list_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.serial == "433RFL61")
+        .expect("the test eToken 433RFL61 is not connected");
+    let status = piv.credential_status(&device.reader);
+    assert_eq!(
+        (status.pin.tries, status.puk.tries, status.mgmt.tries),
+        (Some((5, 5)), Some((5, 5)), Some((16, 16))),
+        "counters not full: stopping"
+    );
+    // Factory state, really (the user uses this token too): no store,
+    // PRINTED empty, and the factory PIN, checked for free first by the
+    // empty store and PRINTED, then with one VERIFY that a wrong PIN would
+    // make us stop at once.
+    assert!(
+        Store::from_device(&device.reader, piv.as_ref()).is_err(),
+        "a store is on the token: stopping"
+    );
+    assert_eq!(
+        piv.protection_state(&device.reader).mode,
+        yb_core::auxiliaries::ProtectionMode::None,
+        "PRINTED holds a key: stopping"
+    );
+    piv.verify_pin(&device.reader, "123456")
+        .expect("not the factory PIN: stopping (one PIN try spent)");
+    let mut ctx = Context::new(
+        yb_core::ContextOptions {
+            serial: Some("433RFL61".to_owned()),
+            ..Default::default()
+        },
+        Box::new(|| Ok(None)),
+        Box::new(|_, _| anyhow::bail!("several devices")),
+        yb_core::context::OutputOptions {
+            debug: false,
+            quiet: false,
+        },
+    )
+    .unwrap();
+    let mut script = Script::new(&[
+        "2", "", "24681357", "24681357", "", "a1b2c3d4", "a1b2c3d4", "",
+    ]);
+    let outcome = yb::cli::guided::run(&mut ctx, &mut script);
+    println!("{}", script.text());
+    outcome.unwrap();
+    assert!(script.answers.is_empty(), "unused answers");
+    let status = piv.credential_status(&device.reader);
+    println!(
+        "after: PIN {:?} PUK {:?} 9B {:?}; protection {:?}",
+        status.pin.tries,
+        status.puk.tries,
+        status.mgmt.tries,
+        piv.protection_state(&device.reader)
+    );
+}
+
+/// A run never spends more than two tries of a credential (spec 0055 S3):
+/// after two wrong PINs the flow stops, nothing changed; on the last try,
+/// Enter stops instead of trying the factory PIN.
+#[test]
+fn guided_format_stops_after_two_wrong_answers() {
+    let piv = etoken(VirtualETokenState {
+        pin: "24681357".to_owned(),
+        ..Default::default()
+    });
+    let (outcome, script) = guided(&piv, &["", "11111111"]);
+    let text = script.text();
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|e| e.downcast_ref::<yb::cli::guided::Cancelled>().is_some()),
+        "{text}"
+    );
+    assert!(
+        text.contains("Stopping before another PIV PIN try (3/5 tries left)"),
+        "{text}"
+    );
+    assert_eq!(piv.virtual_etoken_state().unwrap().pin_tries, 3);
+
+    // One try left: no factory shortcut, and Enter stops.
+    let piv = etoken(VirtualETokenState {
+        pin: "24681357".to_owned(),
+        pin_tries: 1,
+        ..Default::default()
+    });
+    let (outcome, script) = guided(&piv, &[""]);
+    let text = script.text();
+    assert!(outcome.is_err(), "{text}");
+    assert!(
+        text.contains("Current PIV PIN (1/5 tries left): "),
+        "{text}"
+    );
+    assert_eq!(
+        piv.virtual_etoken_state().unwrap().pin_tries,
+        1,
+        "no try spent"
+    );
+}

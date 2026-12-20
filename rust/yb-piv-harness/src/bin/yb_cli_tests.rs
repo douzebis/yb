@@ -1186,7 +1186,10 @@ fn pq_guided_format() {
     std::env::set_var("YB_SKIP_DEFAULT_CHECK", "1");
     let mut ctx = yb_core::Context::with_backend(piv.clone(), None, false).unwrap();
     let mut script = Script {
-        answers: ["1", "654321", "654321", OWN_MGMT, "", "y"]
+        // Spec 0055: kind, the PIV PIN (the device reports it isn't the
+        // factory one), the own management key, the FIDO2 PIN twice, keep
+        // it although it equals the PIV PIN, proceed.
+        answers: ["1", PIN, OWN_MGMT, PIN, PIN, "y", ""]
             .iter()
             .map(|a| a.to_string())
             .collect(),

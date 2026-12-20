@@ -131,7 +131,7 @@ fn run(cli: Cli) -> Result<()> {
         Commands::List(args) => cli::list::run(&ctx, &args),
         Commands::Remove(args) => cli::remove::run(&ctx, &args),
         Commands::Fsck(args) => cli::fsck::run(&ctx, &args),
-        Commands::RotateManagementKey(args) => cli::rotate_management_key::run(&ctx, &args),
+        Commands::RotateManagementKey(args) => rotate_management_key(&mut ctx, &args),
         Commands::ManagementKey(args) => cli::management_key::run(&ctx, &args),
         Commands::ListReaders(_) | Commands::Select(_) => unreachable!("handled above"),
         #[cfg(feature = "self-test")]
@@ -216,4 +216,23 @@ fn make_pin_resolver(pin_stdin: bool) -> Result<(Option<String>, PinFn)> {
 fn resolve_management_key() -> Option<Zeroizing<String>> {
     let v = Zeroizing::new(std::env::var("YB_MANAGEMENT_KEY").ok()?);
     (!v.is_empty()).then_some(v)
+}
+
+/// `yb rotate-management-key`: in a terminal, a key yb can't find is
+/// asked for, Enter for the factory key (spec 0055 S10), instead of
+/// stopping at "set YB_MANAGEMENT_KEY".
+fn rotate_management_key(
+    ctx: &mut Context,
+    args: &cli::rotate_management_key::RotateManagementKeyArgs,
+) -> anyhow::Result<()> {
+    if atty::is(atty::Stream::Stdin) && atty::is(atty::Stream::Stderr) {
+        if let Err(e) = ctx.management_key_for_write() {
+            if !cli::wizard::is_key_not_found(&e) {
+                return Err(e);
+            }
+            ctx.enforce_default_policy(yb_core::policy::SecretOp::RotateManagementKey)?;
+            cli::wizard::management_key(ctx, &mut cli::guided::TtyPrompter)?;
+        }
+    }
+    cli::rotate_management_key::run(ctx, args)
 }

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0055 — Frictionless Guided Format
 
-**Status:** draft
+**Status:** in-progress
 **App:** yb, yb-core
 **Implemented in:** <!-- YYYY-MM-DD, fill after implementation -->
 
@@ -159,6 +159,11 @@ Checks, none of which changes anything when the value is right:
   eToken, `… only a PIV reset helps` on a YubiKey.  For an eToken's
   management key, the guard of invariant 0024 applies (3 tries or fewer:
   only with `--allow-low-management-key-attempts`).
+- **At most two wrong answers per credential and run** (added after a
+  scripted test blocked a token's PIN, 2026-12-19): after the second, the
+  flow stops, nothing changed, saying the tries left.  On the last try,
+  the factory shortcut is not offered and Enter stops the flow: only a
+  typed value spends it.
 - **PUK unknown:** `-` skips it: the PUK stays as it is, unchecked.  On an
   eToken yb warns: `Resetting this token later needs its PUK.`
 - Enter on a device whose factory value doesn't apply (e.g. a YubiKey's
@@ -294,6 +299,37 @@ keeps hex only.
   - a YubiKey reporting factory credentials asks no current value.
 - Hardware: the happy path on the test YubiKey and the test eToken, run
   by hand (FIDO2 touches).
+
+## Implementation notes (2026-12-19)
+
+Built: S1–S5, S7–S9 and S10 for `yb rotate-management-key`, in
+`yb/src/cli/wizard.rs` (shared credential steps), `guided.rs` (legacy) and
+`format_pq.rs` (post-quantum); tests per S11 on the virtual YubiKey
+(`cli_tests.rs` `guided_tests`), the virtual eToken
+(`etoken_cli_tests.rs` `guided_format_*`) and the tier-2 harness
+(`pq_guided_format`).
+
+Not yet, or differently:
+
+- **S6 (SAC's forms):** not built; waits for open question 1.
+- **S5, the user's own key not kept by yb:** the legacy flow offers to
+  replace it with a random key kept on the device (`[y/N]`), the
+  existing crash-safe switch; keeping the user's own key with a copy in
+  PRINTED would need a new switch.  The post-quantum flow uses it as is
+  (spec 0028 D7).
+- **S5, post-quantum PRINTED copy:** always kept when the factory key is
+  replaced, on a YubiKey too (the decline option of open question 2 is
+  not built: without the copy, a crash between the switch and the
+  descriptor would lose the key).
+- **S4, the list of secrets before the menu:** not shown; the menu
+  answers a PIN-like input with a hint instead.
+- **S10:** `yb management-key set` and other commands keep today's
+  messages; the non-guided post-quantum format's error points to the
+  guided format.
+- A YubiKey reporting a factory PIN is not asked for it at all, even
+  without `YB_PIN` (S2).
+- A management key typed with the wrong length or not in hex is refused
+  before anything is sent, and asked again.
 
 ## Invariants
 

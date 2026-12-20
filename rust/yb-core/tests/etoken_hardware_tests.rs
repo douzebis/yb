@@ -544,3 +544,51 @@ fn credential_metadata_dump() {
         }
     }
 }
+
+/// Unblock the test token's PIV PIN with its PUK (RESET RETRY COUNTER),
+/// setting the PIN to `YB_NEW_PIN`; the PUK from `YB_PUK`.  One PUK
+/// attempt, only if the PIN is blocked and the PUK has every try left.
+#[test]
+#[ignore]
+fn unblock_test_token_pin() {
+    let puk = std::env::var("YB_PUK").expect("YB_PUK");
+    let new_pin = std::env::var("YB_NEW_PIN").expect("YB_NEW_PIN");
+    let piv = HardwarePiv::new();
+    let reader = piv
+        .list_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.serial == TEST_TOKEN)
+        .expect("the test token is not connected")
+        .reader;
+    let status = piv.credential_status(&reader);
+    println!(
+        "before: PIN {:?} PUK {:?}",
+        status.pin.tries, status.puk.tries
+    );
+    assert_eq!(
+        status.pin.tries.map(|t| t.0),
+        Some(0),
+        "the PIN isn't blocked: stopping"
+    );
+    assert_eq!(
+        status.puk.tries,
+        Some((5, 5)),
+        "PUK tries not full: stopping"
+    );
+    let pad = |v: &str| {
+        let mut p = [0xFFu8; 8];
+        p[..v.len()].copy_from_slice(v.as_bytes());
+        p
+    };
+    let mut apdu = vec![0x00, 0x2C, 0x00, 0x80, 0x10];
+    apdu.extend(pad(&puk));
+    apdu.extend(pad(&new_pin));
+    piv.send_apdu(&reader, &apdu).unwrap();
+    piv.verify_pin(&reader, &new_pin).unwrap();
+    let status = piv.credential_status(&reader);
+    println!(
+        "after: PIN {:?} PUK {:?}",
+        status.pin.tries, status.puk.tries
+    );
+}

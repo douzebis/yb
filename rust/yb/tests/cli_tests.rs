@@ -2423,11 +2423,15 @@ mod guided_tests {
     fn factory_fresh_card() {
         let piv = Arc::new(VirtualPiv::new());
         let mut ctx = context(&piv, None);
-        let (outcome, script) = guided(&mut ctx, &[NEW_PIN, NEW_PIN, NEW_PUK, NEW_PUK, "", "y"]);
+        // Spec 0055: the YubiKey reports its factory credentials, so no
+        // current value is asked; no object count; Enter proceeds.
+        let (outcome, script) = guided(&mut ctx, &[NEW_PIN, NEW_PIN, NEW_PUK, NEW_PUK, ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         let text = script.text();
-        assert!(text.contains("Your PIN is the factory default"), "{text}");
-        assert!(text.contains("Your PUK is the factory default"), "{text}");
+        assert!(text.contains("The PIV PIN is the factory value"), "{text}");
+        assert!(text.contains("The PUK is the factory value"), "{text}");
+        assert!(!text.contains("Current PIV PIN"), "{text}");
+        assert!(!text.contains("Number of objects"), "{text}");
         assert!(
             text.contains(
                 "Plan for YubiKey 99999999:\n\
@@ -2463,8 +2467,8 @@ mod guided_tests {
         store_one(&setup, "old").unwrap();
         let cert_before = piv.read_certificate(&setup.reader, 0x82).unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        // Keep the key, 16 objects, confirm with the serial (a blob dies).
-        let (outcome, script) = guided(&mut ctx, &["k", "16", " 88888888 "]);
+        // Keep the key, confirm with the serial (a blob dies).
+        let (outcome, script) = guided(&mut ctx, &["k", " 88888888 "]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         let text = script.text();
         assert!(
@@ -2487,7 +2491,7 @@ mod guided_tests {
         let (piv, setup) = formatted_card_with_piv();
         let before = piv.write_count();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["g", "", "12345678"]);
+        let (outcome, script) = guided(&mut ctx, &["g", "12345678"]);
         assert!(is_cancelled(&outcome), "{outcome:?}");
         assert!(script
             .text()
@@ -2497,7 +2501,7 @@ mod guided_tests {
         // The right serial goes through.
         let cert_before = piv.read_certificate(&setup.reader, 0x82).unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, _) = guided(&mut ctx, &["g", "", "88888888"]);
+        let (outcome, _) = guided(&mut ctx, &["g", "88888888"]);
         outcome.unwrap();
         assert_ne!(
             piv.read_certificate(&ctx.reader, 0x82).unwrap(),
@@ -2530,7 +2534,7 @@ mod guided_tests {
         assert_eq!(piv.write_count(), before);
 
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["y", "", "88888888"]);
+        let (outcome, script) = guided(&mut ctx, &["y", "88888888"]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(script
             .text()
@@ -2563,12 +2567,23 @@ mod guided_tests {
     }
 
     #[test]
-    fn wrong_current_pin_stops_at_once() {
+    fn wrong_current_pin_is_announced_and_asked_again() {
+        // Spec 0055 S3: a wrong PIN says what it cost and is asked again;
+        // the device reports a PIN that isn't the factory one, so Enter
+        // isn't offered.
         let piv = Arc::new(with_key_piv());
         let mut ctx = context(&piv, None);
-        let (outcome, _) = guided(&mut ctx, &["000000"]);
-        let text = format!("{:#}", outcome.unwrap_err());
-        assert!(text.contains("nothing was changed"), "{text}");
+        let mut script = Script::new(&["2", "000000"]);
+        let outcome = guided_run(&mut ctx, &mut script);
+        assert!(outcome.is_err(), "the script ends at the second prompt");
+        let text = script.text();
+        assert!(text.contains("Not the PIV PIN (2/3 tries left"), "{text}");
+        assert_eq!(
+            text.matches("Current PIV PIN (").count(),
+            2,
+            "asked again\n{text}"
+        );
+        assert!(!text.contains("[Enter = factory"), "{text}");
         assert_eq!(piv.write_count(), 0);
     }
 
@@ -2578,7 +2593,7 @@ mod guided_tests {
         piv.write_object(&setup.reader, OBJECT_ID_ZERO, b"garbage", MGMT)
             .unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["k", "", "y"]);
+        let (outcome, script) = guided(&mut ctx, &["k", "y"]);
         assert!(is_cancelled(&outcome), "a plain yes is not enough");
         assert!(script
             .text()
@@ -2604,7 +2619,7 @@ mod guided_tests {
         let mut ctx = context(&piv, None);
         ctx.allow_defaults = true;
         ctx.quiet = false;
-        let (outcome, script) = guided(&mut ctx, &["", "y"]);
+        let (outcome, script) = guided(&mut ctx, &[""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         let text = script.text();
         assert!(!text.contains("Change PIN"), "{text}");
@@ -2620,9 +2635,7 @@ mod guided_tests {
         let mut ctx = context(&piv, None);
         let (outcome, script) = guided(
             &mut ctx,
-            &[
-                "111111", "111111", NEW_PUK, NEW_PUK, "", "y", NEW_PIN, NEW_PIN,
-            ],
+            &["111111", "111111", NEW_PUK, NEW_PUK, "", NEW_PIN, NEW_PIN],
         );
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(
@@ -2639,7 +2652,7 @@ mod guided_tests {
     fn legacy_flag_is_repaired_and_the_key_kept() {
         let (piv, _) = protected_card_with_piv(&ADMIN_LEGACY);
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["k", "", "y"]);
+        let (outcome, script) = guided(&mut ctx, &["k", ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(script
             .text()
@@ -2656,7 +2669,7 @@ mod guided_tests {
         let piv = Arc::new(VirtualPiv::from_fixture_yaml(fixtures::AES192).unwrap());
         let mut ctx = context(&piv, Some(PIN));
         // The key in slot 0x82 has no certificate: replaced, so the serial.
-        let (outcome, script) = guided(&mut ctx, &["", "77777777"]);
+        let (outcome, script) = guided(&mut ctx, &["77777777"]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(script.text().contains("with a random one (AES-192)"));
         assert_eq!(
@@ -2673,7 +2686,9 @@ mod guided_tests {
         piv.set_management_key(&setup.reader, MGMT, OTHER_KEY, MgmtAlgo::Tdes)
             .unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["k", OTHER_KEY, "", "y"]);
+        // Spec 0055 S5: asked with Enter for the factory key; the user's own
+        // key is replaced only if they say so.
+        let (outcome, script) = guided(&mut ctx, &["k", OTHER_KEY, "y", ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         // The fsck hint (spec 0027 §8) is not shown: the flow stores the key.
         assert!(!script.text().contains("rotate-management-key"));
@@ -2744,7 +2759,7 @@ mod guided_tests {
 
         // Same choices in the guided flow: generate, 32 objects; then say no.
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["g", "", "no"]);
+        let (outcome, script) = guided(&mut ctx, &["g", "no"]);
         assert!(is_cancelled(&outcome));
         assert!(
             script.text().contains(plan),

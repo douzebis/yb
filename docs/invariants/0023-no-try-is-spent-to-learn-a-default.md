@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0023 — No Try Is Spent to Learn a Default
 
-**Sources:** spec 0054 (S8)
+**Sources:** spec 0054 (S8), spec 0055 (S3)
 
 ## Invariant
 
@@ -15,6 +15,10 @@ factory value.  On a device that can't tell (an eToken), the default
 status is unknown: it is not treated as default, no factory PIN is
 filled in, and the user is asked instead (guided `yb format`), told what
 a wrong answer costs.
+
+In the guided format (spec 0055), a try is spent only on a value the
+user gave, typed or Enter for the factory value, and a wrong answer says
+what it cost.
 
 ## Why
 
@@ -38,3 +42,4 @@ credentials were changed.
 
 - `rust/yb/tests/etoken_cli_tests.rs`: `no_try_spent_to_learn_defaults`
 - `rust/yb-core/tests/virtual_etoken_tests.rs`: `discovery`
+- `rust/yb/tests/etoken_cli_tests.rs`: `guided_format_on_a_fresh_etoken`, `guided_format_announces_wrong_answers`
