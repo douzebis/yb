@@ -6,31 +6,31 @@ SPDX-License-Identifier: MIT
 
 # yb-core
 
-**Named blobs on a YubiKey, encrypted and signed by it, from Rust.**
+**Named blobs on a YubiKey or eToken, encrypted and sealed by it, from Rust.**
 
 [![crates.io](https://img.shields.io/crates/v/yb-core.svg)](https://crates.io/crates/yb-core)
 [![docs.rs](https://img.shields.io/docsrs/yb-core)](https://docs.rs/yb-core)
 [![license](https://img.shields.io/crates/l/yb-core.svg)](https://github.com/douzebis/yb/blob/main/LICENSES/MIT.txt)
 
 yb-core keeps small files (secrets, keys, a password database) in a
-YubiKey 5's PIV data objects: about 50 KB in all, under names you
-choose.  Each blob can be encrypted with a key that never leaves the
-YubiKey, or derived by it, and is signed or sealed by it, so that
-tampering is detected before use.
+security key's PIV data objects, under names you choose: about 50 KB on a
+YubiKey 5, about 108 KB on a Thales eToken Fusion.  Each blob can be
+encrypted with a key derived by the security key, and is sealed by it, so
+that tampering is detected before use.
 It is the library under the [`yb`](https://crates.io/crates/yb) command
 and libyubiblob, its C interface.
 
 ## Guarantees
 
 Each one is documented, and checked by regression tests against emulated
-YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invariants)):
+keys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invariants)):
 
 | | |
 |---|---|
-| **Interrupted writes lose nothing** | A YubiKey pulled out, or its memory full, mid-write: the previous version stays. |
-| **Several programs, one YubiKey** | Operations take the card's lock, and their outcome is that of running them one at a time. |
-| **Tampering is detected before use** | A blob altered on the YubiKey is refused before it is decrypted or returned. |
-| **Reading never writes** | Listing and fetching change nothing on the YubiKey. |
+| **Interrupted writes lose nothing** | A key pulled out, or its memory full, mid-write: the previous version stays. |
+| **Several programs, one key** | Operations take the card's lock, and their outcome is that of running them one at a time. |
+| **Tampering is detected before use** | A blob altered on the key is refused before it is decrypted or returned. |
+| **Reading never writes** | Listing and fetching change nothing on the key. |
 | **The management key is never lost** | Changing it is interruption-safe, and it is held in memory that is wiped after use. |
 
 ## Features
@@ -38,9 +38,12 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 - **Two kinds of store:**
   - **the store:** protected by the security key's FIDO2 application;
     the PIN and one touch per blob;
-  - **the legacy store,** which used ECDH: less secure, it relies on
-    public-key cryptography (ECDH) that a future quantum computer could break; still read and written, and made by
-    `yb format` on Windows only, for now.
+  - **the legacy store,** which used ECDH: less secure; still read and
+    written, and made by `yb format` on Windows only, for now.
+- **YubiKey and eToken:** one interface for both families
+  (`DeviceFamily`), selected by serial or `<family>/<serial>`; on an
+  eToken, yb never changes the management key's algorithm or length (a
+  refused change deactivates the key for good).
 - **Blobs** of any content, compressed when it helps (brotli or xz),
   listed with their sizes and modification times.
 - **PINs only when needed:** listing needs none; writing and decrypting
@@ -52,7 +55,7 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 
 ## Example
 
-The YubiKey must first be set up with `yb format` (from the
+The key must first be set up with `yb format` (from the
 [`yb`](https://crates.io/crates/yb) command).
 
 ```rust,no_run
@@ -70,7 +73,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
     let descriptor = store.descriptor().cloned().expect("a store of the current kind");
-    let session = ctx.post_quantum_session()?; // asks for the FIDO2 PIN, once
+    let session = ctx.post_quantum_session()?; // asks for the PIN, once
     let protection = session.protection(&ctx, &descriptor);
 
     // Store a blob, encrypted and sealed: one touch.

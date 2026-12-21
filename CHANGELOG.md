@@ -12,6 +12,10 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-21
+
+yb and yb-core 0.8.0; libyubiblob (`yubiblob`) 0.7.0.
+
 ### Added
 
 - **Thales SafeNet eToken Fusion NFC PIV support** (spec 0054): detected
