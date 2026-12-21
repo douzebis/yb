@@ -570,19 +570,21 @@ impl PivBackend for HardwarePiv {
             return Box::new(super::NoopFlash);
         }
         if self.family(reader) == DeviceFamily::ETokenFusion {
-            let _ = std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("yb-flash".to_owned())
-                .spawn(move || etoken_flash_loop(&reader_owned, &stop_clone));
-            return Box::new(HardwareFlash { stop });
+                .spawn(move || etoken_flash_loop(&reader_owned, &stop_clone))
+                .ok();
+            return Box::new(HardwareFlash { stop, thread });
         }
 
-        let _ = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("yb-flash".to_owned())
             .spawn(move || {
                 flash_loop(&reader_owned, on_ms, off_ms, &stop_clone);
-            });
+            })
+            .ok();
 
-        Box::new(HardwareFlash { stop })
+        Box::new(HardwareFlash { stop, thread })
     }
 }
 
@@ -717,13 +719,20 @@ fn yubikey_credential_status(piv: &HardwarePiv, reader: &str) -> CredentialStatu
 
 pub struct HardwareFlash {
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FlashHandle for HardwareFlash {}
 
+/// Stopping waits for the flash thread: a YubiKey's holds the key
+/// exclusively, and whoever connects next would otherwise get
+/// `SCARD_E_SHARING_VIOLATION`.  The loops check the flag every 10 ms.
 impl Drop for HardwareFlash {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

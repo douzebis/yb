@@ -186,6 +186,15 @@ fn trim_candidates(
         .collect()
 }
 
+/// The shell words of `line`, unquoted, as bash would split them (the same
+/// rules as the completion itself): for a program's own completers, which
+/// receive only the current word, to read the rest of the line, such as an
+/// option typed before it.  The last word is the one at the end of the
+/// line, empty when the line ends in whitespace.
+pub fn split_words(line: &str) -> Vec<String> {
+    split_line(line).words
+}
+
 /// A command line split into shell words.
 #[derive(Debug, PartialEq)]
 struct Split {

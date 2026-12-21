@@ -17,6 +17,9 @@ fn make_piv() -> Arc<dyn PivBackend> {
 
 /// Complete security key serial numbers from connected devices.
 pub fn complete_serials(incomplete: &OsStr) -> Vec<CompletionCandidate> {
+    if is_flag(incomplete) {
+        return vec![];
+    }
     let piv = make_piv();
     let Ok(devices) = piv.list_devices() else {
         return vec![];
@@ -37,6 +40,32 @@ pub fn complete_serials(incomplete: &OsStr) -> Vec<CompletionCandidate> {
         .filter(|s| s.starts_with(prefix.as_ref()))
         .map(CompletionCandidate::new)
         .collect()
+}
+
+/// Whether the word being completed is a flag (`-…`): device completers
+/// then have nothing to offer, and don't touch the devices.
+fn is_flag(incomplete: &OsStr) -> bool {
+    incomplete.to_string_lossy().starts_with('-')
+}
+
+/// The words of the command line being completed.  Bash completion passes,
+/// after `--`, the raw line and the current word (spec 0036): the line is
+/// split here as the shell would, so that options typed before the current
+/// word (such as `--serial`) are seen.  Other shells pass one argument per
+/// word.  (`YB_COMPLETE` can't tell them apart: clap clears it before
+/// calling the completers.)
+fn line_words<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+    let args: Vec<String> = args.into_iter().collect();
+    let Some(dash) = args.iter().position(|a| a == "--") else {
+        return args;
+    };
+    let rest = &args[dash + 1..];
+    match rest {
+        [line] | [line, _] if line.contains(char::is_whitespace) => {
+            clap_complete_rawline::split_words(line)
+        }
+        _ => rest.to_vec(),
+    }
 }
 
 /// Device selection options found on the command line being completed.
@@ -91,11 +120,15 @@ fn select_device<'a>(sel: &Selector, devices: &'a [DeviceInfo]) -> Option<&'a De
 /// the only connected device.  All errors are silently swallowed — a failed
 /// completion is better than an error message interrupting the shell.
 pub fn complete_blob_names(incomplete: &OsStr) -> Vec<CompletionCandidate> {
+    // A flag being typed needs no device: answer at once.
+    if is_flag(incomplete) {
+        return vec![];
+    }
     let piv = make_piv();
     let Ok(devices) = piv.list_devices() else {
         return vec![];
     };
-    let sel = parse_selector(std::env::args().skip(1));
+    let sel = parse_selector(line_words(std::env::args().skip(1)));
     let Some(device) = select_device(&sel, &devices) else {
         return vec![];
     };
@@ -120,6 +153,31 @@ mod tests {
 
     fn device(serial: u32, reader: &str) -> DeviceInfo {
         DeviceInfo::yubikey(serial, "5.7.1".to_owned(), reader.to_owned())
+    }
+
+    #[test]
+    fn the_raw_line_is_split() {
+        let args = ["--", "yb -s 'yubikey/1' fetch ", ""].map(String::from);
+        assert_eq!(
+            parse_selector(line_words(args)),
+            Selector {
+                serial: Some("yubikey/1".to_owned()),
+                reader: None
+            }
+        );
+        let words = ["--", "yb", "--serial", "2", "fetch", ""].map(String::from);
+        assert_eq!(
+            parse_selector(line_words(words)).serial.as_deref(),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn a_flag_needs_no_device() {
+        assert!(is_flag(OsStr::new("--")));
+        assert!(is_flag(OsStr::new("-s")));
+        assert!(!is_flag(OsStr::new("notes")));
+        assert!(!is_flag(OsStr::new("")));
     }
 
     #[test]

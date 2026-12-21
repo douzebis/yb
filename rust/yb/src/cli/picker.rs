@@ -29,10 +29,10 @@ const FLASH_OFF_MS: u64 = 100;
 /// Run the interactive single-line carousel device picker.
 ///
 /// Cycles through `devices` with left/right arrow keys (or j/k).
-/// The current device flashes its LED.  Returns the selected [`DeviceInfo`]
-/// together with the live flash handle (so the caller can keep the LED
-/// flashing uninterrupted into the next prompt), or `None` if the user
-/// cancels.
+/// The current device flashes its LED.  Returns the selected [`DeviceInfo`],
+/// with no flash handle: the flashing stops on selection, as the command
+/// then needs the key (a YubiKey's flash holds it exclusively).  `None` if
+/// the user cancels.
 pub fn run_picker(piv: &Arc<dyn PivBackend>, devices: &[DeviceInfo]) -> Result<PickerResult> {
     assert!(
         !devices.is_empty(),
@@ -72,9 +72,11 @@ pub fn run_picker(piv: &Arc<dyn PivBackend>, devices: &[DeviceInfo]) -> Result<P
                     flash = piv.start_flash(&devices[idx].reader, FLASH_ON_MS, FLASH_OFF_MS);
                     render(&mut out, devices, idx, false)?;
                 }
-                // Confirm — keep the flash handle alive for the caller.
                 (KeyCode::Enter, _) => {
-                    break Some((devices[idx].clone(), Some(flash)));
+                    // The blinking stops here: on a YubiKey it holds the
+                    // key exclusively, and the command needs it now.
+                    drop(flash);
+                    break Some((devices[idx].clone(), None));
                 }
                 // Cancel.
                 (KeyCode::Esc, _)
