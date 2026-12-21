@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 
 # 0061 — Release 0.8.0: crate READMEs with demos, and nixpkgs by r-ryantm
 
-**Status:** in-progress
+**Status:** implemented
 **App:** yb
-**Implemented in:** <!-- YYYY-MM-DD, fill after implementation -->
+**Implemented in:** 2026-12-21
 
 ## Problem
 
