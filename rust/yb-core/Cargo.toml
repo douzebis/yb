@@ -85,9 +85,6 @@ rcgen = "0.13"
 brotli  = "6"
 lzma-rust2 = "0.16"
 
-# Progress bars
-indicatif = "0.18"
-
 # Optional
 chrono = { version = "0.4", optional = true }
 
@@ -118,4 +115,8 @@ required-features = ["test-utils"]
 
 [[test]]
 name              = "post_quantum_store_tests"
+required-features = ["test-utils"]
+
+[[test]]
+name              = "write_progress_tests"
 required-features = ["test-utils"]

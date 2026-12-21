@@ -31,6 +31,7 @@ fn main() {
         yb_core::piv::set_wait_notice(|| {
             eprintln!("yb: waiting for another program using the security key…");
         });
+        yb_core::store::set_write_progress(write_progress_bar());
     }
 
     let result = run(cli);
@@ -150,6 +151,39 @@ fn run(cli: Cli) -> Result<()> {
     }
 
     result
+}
+
+/// The progress bar of store writes (yb-core only reports the progress).
+fn write_progress_bar() -> impl Fn(yb_core::store::WriteProgress) + Send + Sync {
+    use indicatif::{ProgressBar, ProgressStyle};
+    use yb_core::store::WriteProgress;
+    let bar = std::sync::Mutex::new(None::<ProgressBar>);
+    move |progress| {
+        let Ok(mut bar) = bar.lock() else {
+            return;
+        };
+        match progress {
+            WriteProgress::Start(objects) => {
+                let new = ProgressBar::new(objects as u64);
+                if let Ok(style) =
+                    ProgressStyle::with_template("Writing objects: [{bar:30}] {pos}/{len}")
+                {
+                    new.set_style(style.progress_chars("=>-"));
+                }
+                *bar = Some(new);
+            }
+            WriteProgress::Wrote(written) => {
+                if let Some(bar) = bar.as_ref() {
+                    bar.set_position(written as u64);
+                }
+            }
+            WriteProgress::End => {
+                if let Some(bar) = bar.take() {
+                    bar.finish_and_clear();
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

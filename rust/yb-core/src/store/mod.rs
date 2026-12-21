@@ -400,6 +400,43 @@ impl StoreKind {
     }
 }
 
+/// The progress of a store write, for whoever shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteProgress {
+    /// A write of this many objects begins.
+    Start(usize),
+    /// This many objects are written so far.
+    Wrote(usize),
+    /// The write is over, done or failed.
+    End,
+}
+
+static WRITE_PROGRESS: std::sync::OnceLock<Box<dyn Fn(WriteProgress) + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Show the progress of store writes: `progress` is called as each write
+/// goes (the yb command draws a progress bar; a library stays quiet, so
+/// nothing is printed unless this is set).  Set once per process.
+pub fn set_write_progress(progress: impl Fn(WriteProgress) + Send + Sync + 'static) {
+    let _ = WRITE_PROGRESS.set(Box::new(progress));
+}
+
+/// Report write progress, if anyone listens.
+fn report(progress: WriteProgress) {
+    if let Some(listener) = WRITE_PROGRESS.get() {
+        listener(progress);
+    }
+}
+
+/// Reports [`WriteProgress::End`] when the write is over, however it ends.
+struct WriteEnd;
+
+impl Drop for WriteEnd {
+    fn drop(&mut self) {
+        report(WriteProgress::End);
+    }
+}
+
 /// The full set of PIV objects that make up one yb store.
 #[derive(Clone)]
 pub struct Store {
@@ -788,8 +825,6 @@ impl Store {
         note_partial: bool,
         order: &[u8],
     ) -> Result<()> {
-        use indicatif::{ProgressBar, ProgressStyle};
-
         let mut dirty: Vec<u8> = order
             .iter()
             .copied()
@@ -802,12 +837,8 @@ impl Store {
                 .map(|o| o.index),
         );
 
-        let pb = ProgressBar::new(dirty.len() as u64);
-        pb.set_style(
-            ProgressStyle::with_template("Writing objects: [{bar:30}] {pos}/{len}")
-                .unwrap()
-                .progress_chars("=>-"),
-        );
+        report(WriteProgress::Start(dirty.len()));
+        let _end = WriteEnd;
 
         for (written, idx) in dirty.iter().enumerate() {
             let obj = &mut self.objects[*idx as usize];
@@ -827,9 +858,8 @@ impl Store {
                 result?;
             }
             obj.dirty = false;
-            pb.inc(1);
+            report(WriteProgress::Wrote(written + 1));
         }
-        pb.finish_and_clear();
         Ok(())
     }
 
