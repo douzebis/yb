@@ -120,27 +120,56 @@ let
     }
   );
 
+  # The hashes of Cargo.lock's git dependencies (the test harness's
+  # piv-authenticator and trussed crates): no hash to update when crates.io
+  # dependencies change; to refresh one, set it to pkgs.lib.fakeHash and copy
+  # the hash the build reports.
+  gitDependencyHashes = {
+    "piv-authenticator-0.5.3" = "sha256-QEQmm8ORw+o92l6qf8psUETi6zeWwyBR8dQwjPRYq5s=";
+    "trussed-0.1.0" = "sha256-EML8BrRLICrh5OquItL226gk5PF9sAq6Nx+nngnHQww=";
+    "trussed-auth-backend-0.1.0" = "sha256-80XwpB+zU87wMoK+wX22QOGXeO1iXFknmtyzvlOhmns=";
+    "trussed-rsa-alloc-0.3.0" = "sha256-1AgAQb2Txfx+E7YI8XVBsgCmJaFZNXqGpXO/sjJB3pk=";
+    "trussed-staging-0.3.2" = "sha256-kMvVJ/f7S33wl14iJHantfWmoOGTpkSgYm72FenJewY=";
+  };
+
   # libyubiblob, the C API (spec 0039): the libraries, yubiblob.h and
   # yubiblob.pc, installed with cargo-c, for programs built against it
-  # (e.g. KeePassXC, through pkg-config yubiblob).
-  libyubiblob = crane.mkCargoDerivation (
-    rustCommon
-    // {
-      pname = "libyubiblob";
-      version = (pkgs.lib.importTOML ./rust/yubiblob/Cargo.toml).package.version;
-      cargoArtifacts = rustDeps;
-      nativeBuildInputs = rustCommon.nativeBuildInputs ++ [ pkgs.cargo-c ];
-      buildPhaseCargoCommand = ''
-        cargo cbuild --release --offline -p yubiblob --prefix $out --libdir $out/lib
-      '';
-      installPhaseCommand = ''
-        cargo cinstall --release --offline -p yubiblob --prefix $out --libdir $out/lib
-      '';
-      doCheck = false;
-      # The package is the library, not crane's build cache.
-      doInstallCargoArtifacts = false;
-    }
-  );
+  # (e.g. KeePassYB, through pkg-config yubiblob).  Built the way nixpkgs
+  # builds yb (rustPlatform, the dependencies from Cargo.lock), not with
+  # crane: nothing is fetched while evaluating (crane vendors the whole
+  # workspace, the test harness's git dependencies included, at evaluation
+  # time), so a program's nix-shell that uses it evaluates quietly.
+  libyubiblob = pkgs.rustPlatform.buildRustPackage {
+    pname = "libyubiblob";
+    version = (pkgs.lib.importTOML ./rust/yubiblob/Cargo.toml).package.version;
+    src = localSource;
+    cargoRoot = "rust";
+    cargoDeps = pkgs.rustPlatform.importCargoLock {
+      lockFile = ./rust/Cargo.lock;
+      outputHashes = gitDependencyHashes;
+    };
+    strictDeps = true;
+    nativeBuildInputs = [
+      pkgs.pkg-config
+      pkgs.cargo-c
+    ];
+    buildInputs = [
+      pkgs.libfido2
+    ]
+    ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.pcsclite ];
+    buildPhase = ''
+      runHook preBuild
+      cd rust
+      cargo cbuild --release --frozen -p yubiblob --prefix $out --libdir $out/lib
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      cargo cinstall --release --frozen -p yubiblob --prefix $out --libdir $out/lib
+      runHook postInstall
+    '';
+    doCheck = false;
+  };
 
   # ---------------------------------------------------------------------------
   # CRATES.IO RELEASE SHELL (spec 0029 §9)
@@ -193,13 +222,7 @@ let
           # pkgs.lib.fakeHash and copy the hash the build reports.
           cargoDeps = final.rustPlatform.importCargoLock {
             lockFile = ./rust/Cargo.lock;
-            outputHashes = {
-              "piv-authenticator-0.5.3" = "sha256-QEQmm8ORw+o92l6qf8psUETi6zeWwyBR8dQwjPRYq5s=";
-              "trussed-0.1.0" = "sha256-EML8BrRLICrh5OquItL226gk5PF9sAq6Nx+nngnHQww=";
-              "trussed-auth-backend-0.1.0" = "sha256-80XwpB+zU87wMoK+wX22QOGXeO1iXFknmtyzvlOhmns=";
-              "trussed-rsa-alloc-0.3.0" = "sha256-1AgAQb2Txfx+E7YI8XVBsgCmJaFZNXqGpXO/sjJB3pk=";
-              "trussed-staging-0.3.2" = "sha256-kMvVJ/f7S33wl14iJHantfWmoOGTpkSgYm72FenJewY=";
-            };
+            outputHashes = gitDependencyHashes;
           };
         }
       );
