@@ -73,8 +73,10 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
         };
         verdict_map.insert(head.blob_name.as_str(), v);
     }
-    if post_quantum && args.long {
-        println!("quantum-safe store");
+    // Only the legacy store says what it is (spec 0059: "store" and
+    // "legacy store" are the only names).
+    if !post_quantum && args.long {
+        println!("legacy store");
     }
 
     let mut blobs = orchestrator::list_blobs(&store);

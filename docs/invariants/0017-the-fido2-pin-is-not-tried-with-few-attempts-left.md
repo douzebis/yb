@@ -12,13 +12,13 @@ SPDX-License-Identifier: MIT
 
 Before using the FIDO2 PIN, yb reads the attempts left (no attempt
 used) and refuses when 3 or fewer remain, unless
-`--allow-low-pin-attempts` is given.  The PIN given for a post-quantum
-store is never tried as the PIV PIN, nor the reverse.
+`--allow-low-pin-attempts` is given.  The PIN given for a store (not a
+legacy one) is never tried as the PIV PIN, nor the reverse.
 
 ## Why
 
 The FIDO2 PIN has no unblocking code: 8 wrong PINs block it for good,
-and only a FIDO2 reset clears it, which destroys every post-quantum
+and only a FIDO2 reset clears it, which destroys every
 store on the key.
 
 ## Where the code keeps it

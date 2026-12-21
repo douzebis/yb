@@ -2,10 +2,12 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Guided `yb format` (spec 0023 §4–§6): inspect the security key, ask the few
-//! questions that matter, show the plan, confirm, run it, and summarize.
+//! Guided `yb format` (spec 0023 §4–§6, spec 0059): name the security key
+//! and its store, ask the few questions that matter, when they matter,
+//! show the plan in one sentence, confirm, run it, and close with one
+//! message.
 //!
-//! It makes a store of the current mechanism ([`crate::cli::format_pq`]);
+//! It makes a store (not a legacy one, [`crate::cli::format_pq`]);
 //! on Windows, a legacy store (spec 0058), with the flow defined here,
 //! [`run_legacy`], which every system compiles and tests.
 //!
@@ -15,20 +17,26 @@
 use anyhow::{Context as _, Result};
 use std::fmt;
 use std::io::{BufRead as _, Write as _};
+use yb_core::auxiliaries::{
+    enable_pin_protected_management_key, keep_management_key_on_device, KeySwitch, ProtectionMode,
+    DEFAULT_PUK,
+};
 use yb_core::piv::DeviceFamily;
 use yb_core::{
     errors::{render, CardError, RenderEnv, YbError},
     list_blobs,
     report::{CardReport, SlotCertificate, StorePresence},
     store::constants::DEFAULT_SUBJECT,
-    Context, PinRef, SlotKeyCheck,
+    Context, MgmtAlgo, PinRef, SlotKeyCheck, Zeroizing,
 };
 
 use crate::cli::format::{
-    apply, EraseStep, FormatPlan, ManagementStep, Prepared, Settings, SlotStep,
+    apply, EraseStep, FormatPlan, KeyChoice, ManagementStep, Prepared, Settings, SlotStep,
 };
-use crate::cli::util::{quote_name, read_back_hint};
-use crate::cli::wizard;
+use crate::cli::new_key::KeyRules;
+use crate::cli::text::{sac_detected, short_name, terminal_width, wrap, MAX_WIDTH};
+use crate::cli::util::quote_name;
+use crate::cli::wizard::{self, KeyAnswer, NewKey, PinKind, Status};
 
 /// The context of an error that stopped the flow before any change.
 pub(crate) fn nothing_changed(family: DeviceFamily) -> String {
@@ -43,6 +51,15 @@ pub trait Prompter {
     fn ask(&mut self, prompt: &str) -> Result<String>;
     /// Ask for a secret; the answer is not echoed.
     fn ask_secret(&mut self, prompt: &str) -> Result<String>;
+    /// The width prose is wrapped to, at most 80 columns (spec 0059 S2).
+    fn width(&self) -> usize {
+        terminal_width()
+    }
+    /// Show lines from a callback while the flow waits on the device (the
+    /// touch prompts), in order with [`Prompter::say`].
+    fn line_writer(&mut self) -> Box<dyn Fn(&str)> {
+        Box::new(|line| eprintln!("{line}"))
+    }
 }
 
 /// The real terminal: prompts on stderr, answers from stdin.
@@ -64,13 +81,73 @@ impl Prompter for TtyPrompter {
     }
 
     fn ask_secret(&mut self, prompt: &str) -> Result<String> {
-        Ok(rpassword::prompt_password(prompt)?)
+        Ok(crate::cli::secret::read_secret(prompt)?.to_string())
     }
 }
 
+/// A section of the flow: a blank line before its first text, none when
+/// it says nothing (a key yb keeps is used silently).
+pub(crate) struct Section<'a> {
+    p: &'a mut dyn Prompter,
+    started: bool,
+}
+
+impl<'a> Section<'a> {
+    pub fn new(p: &'a mut dyn Prompter) -> Self {
+        Self { p, started: false }
+    }
+
+    fn start(&mut self) {
+        if !self.started {
+            self.started = true;
+            self.p.say("");
+        }
+    }
+}
+
+impl Prompter for Section<'_> {
+    fn say(&mut self, text: &str) {
+        self.start();
+        self.p.say(text);
+    }
+    fn ask(&mut self, prompt: &str) -> Result<String> {
+        self.start();
+        self.p.ask(prompt)
+    }
+    fn ask_secret(&mut self, prompt: &str) -> Result<String> {
+        self.start();
+        self.p.ask_secret(prompt)
+    }
+    fn width(&self) -> usize {
+        self.p.width()
+    }
+    fn line_writer(&mut self) -> Box<dyn Fn(&str)> {
+        self.p.line_writer()
+    }
+}
+
+/// Prose, wrapped to the prompter's width (spec 0059 S2).  Prompts are
+/// never wrapped.
+pub(crate) fn tell(p: &mut dyn Prompter, text: &str) {
+    let width = p.width().min(MAX_WIDTH);
+    p.say(&wrap(text, width));
+}
+
+/// What the user chose on the command line for the guided format.
+#[derive(Debug, Clone, Default)]
+pub struct GuidedOptions {
+    /// `--allow-factory-credentials` (or the global `--allow-defaults`):
+    /// keep a factory PIN or PUK instead of requiring a change.
+    pub allow_factory: bool,
+    /// `--separate-pins`: keep different PIV and FIDO2 PINs.
+    pub separate_pins: bool,
+    /// `--management-key-algorithm` (spec 0060 S3).
+    pub algorithm: Option<MgmtAlgo>,
+}
+
 /// The user declined, or answered in a way that stops the flow.  The flow
-/// has already said `Nothing was changed on the <family>.`; `main` exits 1
-/// without another message.
+/// has already said that nothing was changed; `main` exits 1 without
+/// another message.
 #[derive(Debug)]
 pub struct Cancelled;
 
@@ -87,19 +164,130 @@ fn cancel(p: &mut dyn Prompter, family: DeviceFamily) -> anyhow::Error {
     Cancelled.into()
 }
 
-/// The PIV credentials the flow collected and checked (spec 0055 S2–S4),
-/// before anything changes.
+/// Run the guided format with the default options.
+pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
+    run_with(ctx, p, &GuidedOptions::default())
+}
+
+/// Run the guided format: a store (not a legacy one); on Windows, a
+/// legacy store, after a warning (spec 0058).
+pub fn run_with(ctx: &mut Context, p: &mut dyn Prompter, opts: &GuidedOptions) -> Result<()> {
+    let opts = effective(ctx, opts);
+    #[cfg(not(windows))]
+    {
+        crate::cli::format_pq::run_guided(ctx, p, &opts)
+    }
+    #[cfg(windows)]
+    {
+        p.say(crate::cli::format::LEGACY_FORMAT_WARNING);
+        run_legacy_with(ctx, p, &opts)
+    }
+}
+
+/// The options, with the global `--allow-defaults` counted as
+/// `--allow-factory-credentials`.
+fn effective(ctx: &Context, opts: &GuidedOptions) -> GuidedOptions {
+    GuidedOptions {
+        allow_factory: opts.allow_factory || ctx.allow_defaults,
+        ..opts.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What every guided format shares (spec 0059 S1, S2)
+// ---------------------------------------------------------------------------
+
+/// The status block under the first line (spec 0059 S2): what the device
+/// tells without a try.  A YubiKey reports whether its PIN, PUK and
+/// management key are the factory ones; an eToken doesn't, so only its
+/// management key's algorithm is shown.  `fido2_pin`: whether a FIDO2 PIN
+/// is set (`None` for a legacy store, which doesn't use FIDO2).
+pub(crate) fn status_block(ctx: &Context, report: &CardReport, fido2_pin: Option<bool>) -> String {
+    const WARN: &str = "\u{26A0}";
+    const OK: &str = "\u{2714}";
+    let line = |label: &str, text: String| format!("  {label:<17}{text}");
+    let factory = |factory: bool| {
+        if factory {
+            format!("{WARN} factory default")
+        } else {
+            format!("{OK} set")
+        }
+    };
+    let mut lines = Vec::new();
+    for (label, which) in [("PIV PIN", PinRef::Pin), ("PUK", PinRef::Puk)] {
+        if let Some(f) = Status::of(report, which).factory {
+            lines.push(line(label, factory(f)));
+        }
+    }
+    let algo = ctx
+        .piv
+        .management_key_algorithm(&ctx.reader)
+        .map(|a| a.name().to_owned())
+        .unwrap_or_else(|_| "unknown algorithm".to_owned());
+    let key = if ctx.protection == ProtectionMode::Standard {
+        format!("{OK} kept by yb ({algo})")
+    } else {
+        match ctx.piv.credential_status(&ctx.reader).mgmt.is_default {
+            Some(f) => format!("{} ({algo})", factory(f)),
+            None => algo,
+        }
+    };
+    lines.push(line("Management key", key));
+    if let Some(set) = fido2_pin {
+        lines.push(line(
+            "FIDO2 PIN",
+            if set {
+                format!("{OK} set")
+            } else {
+                format!("{WARN} not set")
+            },
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The first line (spec 0059 S2): the device and its store.
+pub(crate) fn header(ctx: &Context, store: &StorePresence) -> String {
+    let what = match store {
+        StorePresence::None => "no yb store yet".to_owned(),
+        StorePresence::Unreadable(_) => "a store yb can't read".to_owned(),
+        StorePresence::Present(store) => {
+            let legacy = if store.kind.is_post_quantum() {
+                ""
+            } else {
+                "legacy "
+            };
+            let names: Vec<String> = list_blobs(store)
+                .into_iter()
+                .map(|b| quote_name(&b.name))
+                .collect();
+            match names.len() {
+                0 => format!("an empty {legacy}yb store"),
+                1 => format!("a {legacy}yb store with 1 blob ({})", names[0]),
+                n => format!("a {legacy}yb store with {n} blobs ({})", names.join(", ")),
+            }
+        }
+    };
+    format!(
+        "{} {} (firmware {}): {what}.",
+        ctx.family(),
+        ctx.serial(),
+        ctx.firmware()
+    )
+}
+
+/// The PIV credentials the flow collected and checked, before anything
+/// changes.
 pub(crate) struct Credentials {
     /// The PIV PIN the device has now, verified.
     pub pin: String,
-    /// The PIV PIN to set (the current one is the factory value).
+    /// The PIN to set (PIV, and FIDO2 with one PIN).
     pub new_pin: Option<String>,
-    /// The PUK the device has now, when known and checked.
-    pub puk: Option<String>,
-    /// The PUK to set (the current one is the factory value).
+    /// The PUK to set; the current one is the factory PUK (a YubiKey that
+    /// reports it).
     pub new_puk: Option<String>,
-    /// A factory PIN or PUK kept (`--allow-defaults`).
-    pub kept_factory: bool,
+    /// Factory values kept (`--allow-factory-credentials`): "PIN", "PUK".
+    pub kept_factory: Vec<&'static str>,
 }
 
 impl Credentials {
@@ -115,10 +303,9 @@ impl Credentials {
             // The value set, which a complexity rejection may have changed.
             self.new_pin = Some(new);
             done.push("changing the PIV PIN".to_owned());
-            say_progress(ctx, p, "PIV PIN changed.");
         }
-        if let (Some(new), Some(current)) = (self.new_puk.clone(), self.puk.as_deref()) {
-            change_credential(ctx, PinRef::Puk, current, new, p).with_context(|| {
+        if let Some(new) = self.new_puk.clone() {
+            change_credential(ctx, PinRef::Puk, DEFAULT_PUK, new, p).with_context(|| {
                 if done.is_empty() {
                     nothing_changed(family)
                 } else {
@@ -128,7 +315,6 @@ impl Credentials {
                 }
             })?;
             done.push("changing the PUK".to_owned());
-            say_progress(ctx, p, "PUK changed.");
         }
         ctx.refresh_defaults();
         Ok(done)
@@ -140,161 +326,338 @@ impl Credentials {
     }
 }
 
-/// Ask for the PIV PIN and PUK as spec 0055 S2–S3 says, and for new values
-/// where the current ones are the factory values (S4).
-fn ask_credentials(
+/// The PIV PIN (spec 0059 S1), and whether it must change: a factory PIN
+/// is refused unless kept on purpose.  The new PIN is asked by the caller,
+/// after the management key and the FIDO2 PIN (S2).
+pub(crate) fn ask_piv_pin(
     ctx: &Context,
     report: &CardReport,
     p: &mut dyn Prompter,
-    pin_purpose: &str,
-) -> Result<Credentials> {
-    let family = ctx.family();
-    let (pin, pin_factory) = wizard::current_pin(ctx, report, p)?;
-    let mut kept_factory = false;
-    let new_pin = if !pin_factory {
-        None
-    } else if ctx.allow_defaults {
-        p.say("Keeping the factory PIV PIN (--allow-defaults).");
-        kept_factory = true;
-        None
+    opts: &GuidedOptions,
+) -> Result<(Credentials, bool)> {
+    let pin = wizard::piv_pin(ctx, report, p)?;
+    let mut kept_factory = Vec::new();
+    // A factory PIN leads to the new-PIN step (spec 0059 S1); the status
+    // block already said so where the device reports it.
+    let must_change = if !pin.factory {
+        false
+    } else if opts.allow_factory {
+        kept_factory.push("PIN");
+        false
     } else {
-        p.say("The PIV PIN is the factory value: choose your own.");
-        Some(wizard::new_value(p, family, PinRef::Pin, pin_purpose)?)
+        true
     };
-    let (puk, new_puk) = match wizard::current_puk(ctx, report, p)? {
-        wizard::PukAnswer::Known {
-            current,
-            factory: true,
-        } => {
-            if ctx.allow_defaults {
-                p.say("Keeping the factory PUK (--allow-defaults).");
-                kept_factory = true;
-                (Some(current), None)
-            } else {
-                p.say("The PUK is the factory value: choose your own.");
-                let new = wizard::new_value(p, family, PinRef::Puk, "unblocks the PIV PIN")?;
-                (Some(current), Some(new))
-            }
+    Ok((
+        Credentials {
+            pin: pin.pin,
+            new_pin: None,
+            new_puk: None,
+            kept_factory,
+        },
+        must_change,
+    ))
+}
+
+/// What the eToken's PUK gets instead of a question (spec 0059 S1).
+pub(crate) const ETOKEN_PUK_WARNING: &str = "\u{26A0} Make sure the PUK isn't the factory one \
+     (12345678): anyone who knows it can reset your PIN.";
+
+/// The PUK (spec 0059 S1): on a YubiKey that reports the factory PUK, a
+/// new one; nothing otherwise.  On an eToken, never asked: a warning.
+pub(crate) fn ask_puk(
+    ctx: &Context,
+    report: &CardReport,
+    p: &mut dyn Prompter,
+    opts: &GuidedOptions,
+    credentials: &mut Credentials,
+) -> Result<()> {
+    if ctx.family() == DeviceFamily::ETokenFusion {
+        tell(p, ETOKEN_PUK_WARNING);
+        return Ok(());
+    }
+    let status = Status::of(report, PinRef::Puk);
+    if status.factory != Some(true) || status.tries.is_some_and(|(left, _)| left == 0) {
+        return Ok(());
+    }
+    if opts.allow_factory {
+        credentials.kept_factory.push("PUK");
+        return Ok(());
+    }
+    credentials.new_puk = Some(wizard::new_puk(p)?);
+    Ok(())
+}
+
+/// What happens to the management key: it always ends up kept on the
+/// device, PIN-protected (spec 0059 S1).
+pub(crate) struct KeyPlan {
+    pub current: KeyAnswer,
+    /// The new key, when it changes.
+    pub change: Option<NewKey>,
+}
+
+impl KeyPlan {
+    /// The key and algorithm the store uses once the plan has run.
+    pub fn final_key(&self, ctx: &Context) -> Result<(Zeroizing<String>, MgmtAlgo)> {
+        Ok(match &self.change {
+            Some(new) => (new.key.clone(), new.algo),
+            None => (
+                self.current.key.clone(),
+                ctx.piv.management_key_algorithm(&ctx.reader)?,
+            ),
+        })
+    }
+
+    /// The plan's words for it (spec 0059 S2).
+    pub fn plan_item(&self) -> String {
+        match &self.change {
+            Some(new) => format!(
+                // A no-break space keeps the parenthesis on one line.
+                "change the management key ({},\u{a0}{})",
+                new.algo.name(),
+                if new.random { "automatic" } else { "yours" }
+            ),
+            None => "keep the management key".to_owned(),
         }
-        wizard::PukAnswer::Known { current, .. } => (Some(current), None),
-        wizard::PukAnswer::Unknown => (None, None),
+    }
+}
+
+/// The management key's choice (spec 0059 S1), once the current key is
+/// known: keep it (not offered for the factory key), set the user's own,
+/// or automatic (Enter: random, the strongest algorithm the device
+/// supports, spec 0060).  Then one line: the key is kept on the device.
+pub(crate) fn choose_management_key(
+    ctx: &Context,
+    p: &mut dyn Prompter,
+    rules: &KeyRules,
+    current: KeyAnswer,
+) -> Result<KeyPlan> {
+    let change = wizard::new_management_key(p, rules, !current.factory)?;
+    tell(
+        p,
+        &format!(
+            "It is kept on the {}, unlocked by your PIN: you won't type it.",
+            short_name(ctx.family())
+        ),
+    );
+    Ok(KeyPlan { current, change })
+}
+
+/// Carry out the management key's part of the plan: a new key, or the
+/// current one, kept on the device PIN-protected.  The SAC note comes
+/// first, only where SAC runs (spec 0059 S2).
+pub(crate) fn apply_management_key(
+    ctx: &Context,
+    p: &mut dyn Prompter,
+    plan: &KeyPlan,
+) -> Result<()> {
+    let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
+    let clearing_legacy_flag = ctx.protection == ProtectionMode::LegacyOrPukBlocked;
+    match &plan.change {
+        Some(new) => {
+            say_sac_note(ctx, p);
+            let old_key_in_printed = plan.current.kept || ctx.management_key_in_printed()?;
+            enable_pin_protected_management_key(
+                reader,
+                piv,
+                &KeySwitch {
+                    old_key: &plan.current.key,
+                    old_key_in_printed,
+                    new_key: &new.key,
+                    algo: new.algo,
+                    clearing_legacy_flag,
+                },
+            )
+        }
+        None if plan.current.kept => {
+            ctx.complete_pending_repairs();
+            Ok(())
+        }
+        None => keep_management_key_on_device(reader, piv, &plan.current.key, clearing_legacy_flag),
+    }
+}
+
+/// Before an eToken's management key changes, where SafeNet Authentication
+/// Client runs (spec 0054 S2b, spec 0059 S2): one of its tools still
+/// logged in with the old key would spend a try.
+fn say_sac_note(ctx: &Context, p: &mut dyn Prompter) {
+    if ctx.family() == DeviceFamily::ETokenFusion && !ctx.quiet && sac_detected() {
+        tell(
+            p,
+            "Note: close SafeNet Authentication Client's tools first: one still logged in with \
+             the old management key would spend one of the token's 16 tries.",
+        );
+    }
+}
+
+/// "Ready to: a, b, and c." (spec 0059 S2: the plan is one sentence).
+pub(crate) fn plan_sentence(items: &[String]) -> String {
+    let list = match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     };
-    Ok(Credentials {
-        pin,
-        new_pin,
-        puk,
-        new_puk,
-        kept_factory,
+    format!("Ready to: {list}.")
+}
+
+/// "set the PIN and the PUK".
+pub(crate) fn credentials_item(credentials: &Credentials) -> Option<String> {
+    match (credentials.new_pin.is_some(), credentials.new_puk.is_some()) {
+        (true, true) => Some("set the PIN and the PUK".to_owned()),
+        (true, false) => Some("set the PIN".to_owned()),
+        (false, true) => Some("set the PUK".to_owned()),
+        (false, false) => None,
+    }
+}
+
+/// "keep the factory PIN and PUK (--allow-factory-credentials)".
+pub(crate) fn kept_factory_item(credentials: &Credentials) -> Option<String> {
+    (!credentials.kept_factory.is_empty()).then(|| {
+        format!(
+            "keep the factory {} (--allow-factory-credentials)",
+            credentials.kept_factory.join(" and ")
+        )
     })
 }
 
-/// What the guided format says it makes, outside Windows (spec 0058 S2).
-#[cfg(not(windows))]
-fn store_intro(family: DeviceFamily) -> String {
-    format!(
-        "yb will create a store that is safe against future quantum computers, because it \
-         uses only symmetric cryptography.  The {family}'s FIDO2 application protects it: \
-         the FIDO2 PIN and a touch for each blob."
-    )
+/// "PIN, PUK and management key changed." after the changes, or `None`.
+pub(crate) fn changed_line(changed: &[&str]) -> Option<String> {
+    let list = match changed {
+        [] => return None,
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let mut text = format!("{list} changed.");
+    if let Some(first) = text.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(text)
 }
 
-/// Run the guided format: a store of the current mechanism; on Windows, a
-/// legacy store, after a warning (spec 0058).
-pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
-    #[cfg(not(windows))]
-    {
-        let family = ctx.family();
-        let (store, _, credentials) = begin(
-            ctx,
-            p,
-            Some(&store_intro(family)),
-            "unlocks the management key kept on the device",
-        )?;
-        crate::cli::format_pq::run_guided(ctx, p, &store, credentials)
-    }
-    #[cfg(windows)]
-    {
-        p.say(crate::cli::format::LEGACY_FORMAT_WARNING);
-        run_legacy(ctx, p)
-    }
-}
-
-/// The start of every guided format: the device report, the store's
-/// summary, `intro`, blocking errors, then the PIV credentials (spec 0055
-/// S2–S4).  Returns the store found, the report and the credentials.
-fn begin(
+/// The one closing message (spec 0059 S2): what protects the store, that
+/// losing that PIN or resetting the device loses it for good, and on an
+/// a reminder of any factory value kept.
+pub(crate) fn closing(
     ctx: &Context,
     p: &mut dyn Prompter,
-    intro: Option<&str>,
-    pin_purpose: &str,
-) -> Result<(StorePresence, CardReport, Credentials)> {
+    separate_pins: bool,
+    kept_factory: &[&str],
+) {
+    let short = short_name(ctx.family());
+    p.say(&format!(
+        "Done: a yb store on {} {}.",
+        ctx.family(),
+        ctx.serial()
+    ));
+    let pin = if separate_pins { "FIDO2 PIN" } else { "PIN" };
+    tell(
+        p,
+        &format!(
+            "Your {pin} protects it.  If the {pin} is lost or blocked, or the {short} is reset, \
+             the store is lost for good: there is no recovery.  Back up your secrets."
+        ),
+    );
+    if !kept_factory.is_empty() {
+        tell(
+            p,
+            &format!(
+                "You kept the factory {}: factory values are the same on every device and \
+                 published.  Change them soon.",
+                kept_factory.join(" and ")
+            ),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The guided legacy format (Windows, spec 0058 S3)
+// ---------------------------------------------------------------------------
+
+/// The guided legacy format with the default options.
+pub fn run_legacy(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
+    run_legacy_with(ctx, p, &GuidedOptions::default())
+}
+
+/// The guided legacy format: what `yb format` runs on Windows (spec 0058
+/// S3), without its warning.  Its own questions (the store's key) and plan
+/// (a list); the credentials and the management key as every guided
+/// format (spec 0059 S1).
+pub fn run_legacy_with(
+    ctx: &mut Context,
+    p: &mut dyn Prompter,
+    opts: &GuidedOptions,
+) -> Result<()> {
+    let opts = &effective(ctx, opts);
     let family = ctx.family();
     let slot = ctx.family().profile().default_key_slot;
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     let report = CardReport::build(ctx, slot);
-
-    // The device, and blocking errors.
-    p.say(&report.render(None, false));
-    p.say(&store_summary(&store));
-    if let Some(intro) = intro {
-        p.say("");
-        p.say(intro);
-    }
+    p.say(&header(ctx, &store));
+    p.say(&status_block(ctx, &report, None));
     stop_if_blocked(ctx, &report).with_context(|| nothing_changed(family))?;
+    let rules =
+        KeyRules::for_device(ctx, opts.algorithm).with_context(|| nothing_changed(family))?;
 
-    // The PIV credentials (spec 0055 S2–S4).
-    p.say("");
-    let credentials = ask_credentials(ctx, &report, p, pin_purpose)?;
-    Ok((store, report, credentials))
-}
+    // The credentials (spec 0059 S1): the current values, then new ones.
+    let (mut credentials, slot_key, key_plan) = {
+        let mut section = Section::new(p);
+        let (mut credentials, must_change) = ask_piv_pin(ctx, &report, &mut section, opts)?;
+        let current_key = wizard::management_key(ctx, &mut section)?;
+        if must_change {
+            tell(&mut section, "yb requires you to change the PIV PIN.");
+            credentials.new_pin = Some(wizard::new_pin(&mut section, family, PinKind::Piv)?);
+        }
+        ask_puk(ctx, &report, &mut section, opts, &mut credentials)?;
 
-/// The guided legacy format: what `yb format` runs on Windows (spec 0058
-/// S3), without its warning.
-pub fn run_legacy(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
-    let family = ctx.family();
-    let slot = ctx.family().profile().default_key_slot;
-    let (store, report, mut credentials) = begin(ctx, p, None, "unlocks the store's key")?;
+        // The store's key.
+        let mut section = Section::new(p);
+        let slot_key = ask_slot_key(ctx, &report, &store, &mut section)?;
 
-    // The store's key.
-    let slot_key = ask_slot_key(ctx, &report, &store, p)?;
-
-    // The management key (spec 0055 S5): a factory key is replaced by a
-    // random one kept on the device; a key yb keeps stays; the user's own
-    // key stays, unless they want yb to replace it.
-    let key = wizard::management_key(ctx, p)?;
-    let protect = if key.factory {
-        p.say(&format!(
-            "That's the factory management key: yb will replace it with a random one, kept \
-             on the {family} and unlocked by your PIV PIN; you'll never need to type it."
-        ));
-        true
-    } else if key.kept {
-        true
-    } else {
-        is_yes(&p.ask(&format!(
-            "Replace your management key with a random one kept on the {family}, unlocked \
-             by your PIV PIN?  [y/N] "
-        ))?)
+        // The management key.
+        let key_plan = choose_management_key(ctx, &mut section, &rules, current_key)?;
+        (credentials, slot_key, key_plan)
     };
-    let mut prepared = Prepared::resolve(ctx, protect, credentials.pin.clone())
+    let current_algo = ctx
+        .piv
+        .management_key_algorithm(&ctx.reader)
         .with_context(|| nothing_changed(family))?;
+    let mut prepared = Prepared {
+        management_key: key_plan.current.key.clone(),
+        management_key_in_printed: key_plan.current.kept,
+        already_protected: key_plan.current.kept && key_plan.change.is_none(),
+        pin: credentials.pin.clone(),
+    };
+    let key_choice = match &key_plan.change {
+        Some(new) => KeyChoice::Given {
+            key: new.key.clone(),
+            algo: new.algo,
+            random: new.random,
+        },
+        None => KeyChoice::StoreCurrent,
+    };
+    let management = match (&key_plan.change, key_plan.current.kept) {
+        (Some(new), _) if new.random => ManagementStep::Protect(new.algo),
+        (Some(new), _) => ManagementStep::ProtectGiven(new.algo),
+        (None, true) => ManagementStep::KeepProtected(current_algo),
+        (None, false) => ManagementStep::StoreCurrent(current_algo),
+    };
 
     // The store's size: the device's maximum (spec 0055 S7).
     let object_count = ctx.family().profile().store.legacy_max;
-
     let settings = Settings {
         object_count,
         slot,
         generate: slot_key != SlotStep::Keep,
         subject: DEFAULT_SUBJECT.to_owned(),
-        protect,
+        protect: true,
+        key: key_choice,
     };
     let plan = FormatPlan {
         family: ctx.family(),
         serial: ctx.serial().to_owned(),
         change_pin: credentials.new_pin.is_some(),
         change_puk: credentials.new_puk.is_some(),
-        management: ManagementStep::new(ctx, &settings, &prepared)?,
+        management,
         erase: EraseStep::from_store(&store),
         slot_key,
         slot,
@@ -309,50 +672,18 @@ pub fn run_legacy(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     // Execution (spec 0023 §6).
     let done = credentials.apply(ctx, p)?;
     prepared.pin = credentials.final_pin().to_owned();
-    let management = plan.management;
     apply(ctx, &settings, prepared, done)?;
 
     if !ctx.quiet {
-        p.say(&summary(
-            ctx,
-            &settings,
-            slot_key,
-            &management,
-            &credentials,
-        ));
+        p.say("");
+        closing(ctx, p, false, &credentials.kept_factory);
     }
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Report
-// ---------------------------------------------------------------------------
-
-fn store_summary(store: &StorePresence) -> String {
-    match store {
-        StorePresence::None => "Store: none.".to_owned(),
-        StorePresence::Unreadable(reason) => format!("Store: unreadable ({reason})."),
-        StorePresence::Present(store) => {
-            let names: Vec<String> = list_blobs(store)
-                .into_iter()
-                .map(|b| quote_name(&b.name))
-                .collect();
-            let blobs = match names.len() {
-                0 => "empty".to_owned(),
-                1 => format!("1 blob: {}", names[0]),
-                n => format!("{n} blobs: {}", names.join(", ")),
-            };
-            format!(
-                "Store: {} objects, slot 0x{:02x}, {blobs}.",
-                store.object_count, store.store_key_slot
-            )
-        }
-    }
-}
-
 /// Stop, before any question, on a card the flow cannot set up (spec 0023
 /// §4 step 1).
-fn stop_if_blocked(ctx: &Context, report: &CardReport) -> Result<()> {
+pub(crate) fn stop_if_blocked(ctx: &Context, report: &CardReport) -> Result<()> {
     ctx.ensure_supported_protection()?;
     if report.pin_blocked() {
         let err = YbError::new("the PIN is blocked").why("too many wrong attempts");
@@ -376,6 +707,9 @@ fn stop_if_blocked(ctx: &Context, report: &CardReport) -> Result<()> {
             ),
         }
         .into());
+    }
+    if report.management_key_deactivated {
+        return Err(yb_core::piv::family::etoken::deactivated_error());
     }
     Ok(())
 }
@@ -454,7 +788,7 @@ fn ask_slot_key(
     }
 }
 
-fn is_yes(answer: &str) -> bool {
+pub(crate) fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -475,7 +809,7 @@ fn confirm(serial: &str, plan: &FormatPlan, p: &mut dyn Prompter) -> Result<()> 
             }
         }
         None => {
-            let answer = p.ask("Proceed?  [Y/n] ")?;
+            let answer = p.ask("Proceed? [Y/n] ")?;
             if matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
                 return Err(cancel(p, plan.family));
             }
@@ -503,7 +837,10 @@ fn change_credential(
             Ok(()) => return Ok(new),
             Err(e) if is_complexity_rejection(&e) => {
                 p.say(&render(&e, &RenderEnv::default()));
-                new = wizard::new_value(p, ctx.family(), which, "choose another one")?;
+                new = match which {
+                    PinRef::Pin => wizard::new_pin(p, ctx.family(), PinKind::Piv)?,
+                    PinRef::Puk => wizard::new_puk(p)?,
+                };
             }
             Err(e) => return Err(e),
         }
@@ -515,57 +852,4 @@ fn is_complexity_rejection(e: &anyhow::Error) -> bool {
         e.downcast_ref::<CardError>(),
         Some(CardError::Status { sw: 0x6985, .. })
     )
-}
-
-fn say_progress(ctx: &Context, p: &mut dyn Prompter, text: &str) {
-    if !ctx.quiet {
-        p.say(text);
-    }
-}
-
-fn summary(
-    ctx: &Context,
-    settings: &Settings,
-    slot_key: SlotStep,
-    management: &ManagementStep,
-    credentials: &Credentials,
-) -> String {
-    let key = match slot_key {
-        SlotStep::Keep => "kept",
-        SlotStep::Generate | SlotStep::Replace => "new",
-    };
-    let mut lines = vec![
-        format!("Done.  {} {} is ready.", ctx.family(), ctx.serial()),
-        format!(
-            "  Store: {} objects, empty.  Key: slot 0x{:02x} ({key}).",
-            settings.object_count, settings.slot
-        ),
-    ];
-    match management {
-        ManagementStep::Protect(algo) => {
-            lines.push(format!(
-                "  Management key: new ({algo}), kept on the {}, unlocked by your PIN.",
-                ctx.family()
-            ));
-            lines.push(format!("  {}", read_back_hint(ctx.family())));
-        }
-        ManagementStep::KeepProtected(algo) => lines.push(format!(
-            "  Management key ({algo}): kept on the {}, unlocked by your PIN.",
-            ctx.family()
-        )),
-        ManagementStep::Keep => {}
-    }
-    if credentials.kept_factory {
-        lines.push(
-            "  The factory PIN/PUK were kept: `yb store` refuses until they are changed, \
-             unless it too gets --allow-defaults."
-                .to_owned(),
-        );
-    }
-    lines.push("  Keep your PIV PIN and PUK.".to_owned());
-    lines.push(String::new());
-    lines.push("Next:  echo \"s3cr3t\" | yb store -n my-secret".to_owned());
-    lines.push("       yb ls -l".to_owned());
-    lines.push("       yb fsck          (health check)".to_owned());
-    lines.join("\n")
 }

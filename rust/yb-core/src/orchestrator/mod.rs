@@ -462,7 +462,7 @@ pub fn fetch_unencrypted(
             return Ok(data.map(|d| (d, SigVerdict::ChecksumOk)));
         }
         #[cfg(windows)]
-        bail!("quantum-safe stores are not supported on Windows yet");
+        bail!("this store is not supported on Windows yet (only legacy stores are)");
     }
     let verifying_key = piv
         .read_public_key(reader, store.store_key_slot)

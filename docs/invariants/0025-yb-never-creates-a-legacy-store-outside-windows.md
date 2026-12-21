@@ -10,22 +10,21 @@ SPDX-License-Identifier: MIT
 
 ## Invariant
 
-Outside Windows, `yb format`, guided or not, makes only stores of the
-current mechanism (safe against future quantum computers, because they
-use only symmetric cryptography).  No flag, answer or environment
+Outside Windows, `yb format`, guided or not, makes only stores, never a
+legacy store (which used ECDH).  No flag, answer or environment
 variable makes a legacy store: the legacy format's flags (`--key-slot`,
 `--generate`, `--subject`, `--protect`) are refused before anything is
 written, `--post-quantum` has no effect, and the guided format asks no
 question about the kind of store.
 
-On Windows, until the current mechanism is supported there (spec 0041
+On Windows, until the store is supported there (spec 0041
 phase 2), `yb format` makes legacy stores, after a warning.
 
 ## Why
 
 A legacy store is less secure: it relies on public-key cryptography
-that is not (yet) quantum-safe.  Offering it where the current
-mechanism works invites the weaker choice.
+(ECDH) that a future quantum computer could break.  Offering it where the
+store works invites the weaker choice.
 
 ## Where the code keeps it
 
@@ -44,4 +43,4 @@ mechanism works invites the weaker choice.
 ## Regression tests
 
 - `rust/yb/tests/one_format_tests.rs`: `legacy_flags_are_refused_and_write_nothing`, `yb_format_never_makes_a_legacy_store`, `post_quantum_is_not_a_format_flag`
-- `rust/yb-fido2-emulator/tests/guided_format_tests.rs`: `guided_format_makes_a_quantum_safe_store_without_asking`
+- `rust/yb-fido2-emulator/tests/guided_format_tests.rs`: `factory_yubikey_with_a_fido2_pin_matches_the_mock_up`, `factory_etoken_with_a_fido2_pin_matches_the_mock_up`

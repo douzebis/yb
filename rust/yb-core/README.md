@@ -36,11 +36,10 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 ## Features
 
 - **Two kinds of store:**
-  - **the current one:** safe against future quantum computers, because
-    it uses only symmetric cryptography; the FIDO2 PIN and one touch per
-    blob;
-  - **legacy:** less secure, it relies on public-key cryptography that
-    is not (yet) quantum-safe; still read and written, and made by
+  - **the store:** protected by the security key's FIDO2 application;
+    the PIN and one touch per blob;
+  - **the legacy store,** which used ECDH: less secure, it relies on
+    public-key cryptography (ECDH) that a future quantum computer could break; still read and written, and made by
     `yb format` on Windows only, for now.
 - **Blobs** of any content, compressed when it helps (brotli or xz),
   listed with their sizes and modification times.

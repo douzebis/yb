@@ -13,8 +13,8 @@ SPDX-License-Identifier: MIT
 binary blobs directly within a [YubiKey](https://www.yubico.com/products/)
 or a [Thales eToken Fusion](#thales-etoken-fusion), in its PIV
 application. Blobs are stored under human-friendly names, optionally
-encrypted, in a store that is safe against future quantum computers
-because it uses only symmetric cryptography.
+encrypted, in a store protected by the security key's FIDO2 application
+(your PIN and a touch).
 
 > **Installing with `cargo install`?**  It builds yb from source.  On Linux,
 > install `pkg-config` and the development files of PC/SC (pcsclite) and
@@ -28,9 +28,9 @@ because it uses only symmetric cryptography.
 ## Features
 
 - **Store** binary blobs under human-friendly names (files or stdin)
-- **Quantum-safe:** the store uses only symmetric cryptography, with keys
-  computed by the security key (its FIDO2 application, with the FIDO2 PIN
-  and a touch), so it stays safe against future quantum computers
+- **Protected by the security key:** every key comes from the security
+  key's FIDO2 application, computed on the device with your PIN and a
+  touch
 - **Tamper detection:** every blob, its name and metadata included, is
   sealed; `fetch` checks the seal before returning anything
 - **Integrity checking** in `list` and `fsck`, no PIN or touch required —
@@ -155,10 +155,10 @@ cargo build --release
 Each release from 0.7.0 on carries `yb-X.Y.Z-windows-x86_64.zip`
 (x86-64), built and tested by CI against a simulated YubiKey, not yet on a
 real one: please report problems.  **Legacy stores only, for now:** the
-store of the current mechanism is not supported on Windows yet (spec
-0041), so `yb format` makes legacy stores there, with a warning: they are
-less secure, as they rely on public-key cryptography that is not (yet)
-quantum-safe.  This lasts until quantum-safe stores come to Windows.
+store is not supported on Windows yet (spec 0041), so `yb format` makes
+legacy stores there, with a warning: they are less secure, as they rely on
+public-key cryptography (ECDH) that a future quantum computer could
+break.  This lasts until the store comes to Windows.
 
 1. Download the zip and `SHA256SUMS` from the
    [release page](https://github.com/douzebis/yb/releases).
@@ -209,14 +209,14 @@ completions are activated for the current session automatically.
 ## Quick Start
 
 ```shell
-# One-time setup, guided: changes a factory PIV PIN/PUK, replaces a
-# factory management key, sets the FIDO2 PIN if there is none
+# One-time setup, guided: one PIN for PIV and FIDO2 (factory values are
+# refused), the management key kept on the security key
 yb format
 
-# Stash a secret (the FIDO2 PIN, a touch)
+# Stash a secret (your PIN, a touch)
 echo "s3cr3t" | yb store -n api-token
 
-# Retrieve it (the FIDO2 PIN, a touch)
+# Retrieve it (your PIN, a touch)
 yb fetch -p api-token
 
 # See what's there — checksums checked automatically, no PIN or touch
@@ -232,9 +232,12 @@ For full option details: `yb <command> --help` or `man yb`.
 
 ## PIN Handling
 
-A store asks for the FIDO2 PIN (a legacy store: the PIV PIN); the guided
-`yb format` asks for the PIV PIN and PUK too.  yb resolves the PIN in
-this order:
+yb keeps **one PIN** for the PIV and FIDO2 applications: the guided
+`yb format` requires both to be the same (it sets a new common PIN where
+they differ, or where one is the factory value), so a store asks for
+"PIN:" (a legacy store: the PIV PIN).  With `yb format --separate-pins`,
+the two stay different, and that prompt is for the FIDO2 PIN.  yb
+resolves the PIN in this order:
 
 1. `--pin-stdin` — reads one line from stdin (for scripting and pipelines)
 2. `YB_PIN` environment variable
@@ -255,11 +258,10 @@ store: its signature, with the public key of the store's certificate).
 
 ## Cryptographic Model
 
-### The current mechanism
+### The store
 
-The store is **safe against future quantum computers, because it uses
-only symmetric cryptography**.  Every key comes from the security key's
-FIDO2 application, computed on the device with the FIDO2 PIN and a touch;
+Every key of the store comes from the security key's FIDO2 application,
+computed on the device with the PIN and a touch;
 yb uses it to encrypt a blob (AES-256-GCM) or to seal an unencrypted one,
 so that a blob altered on the security key is refused before it is
 decrypted or returned.  `yb ls` and `yb fsck` check a checksum of each
@@ -279,12 +281,12 @@ A FIDO2 reset destroys the store's keys, and so its blobs: keep backups.
 ### Legacy stores
 
 Stores made by earlier versions of yb, and for now by `yb format` on
-Windows, use the legacy mechanism: **less secure, it relies on public-key
-cryptography that is not (yet) quantum-safe**.  yb still reads and writes
+Windows, are legacy stores, which used ECDH: **less secure, they rely on
+public-key cryptography that a future quantum computer could break**.  yb still reads and writes
 them, and says so once per command:
 
 ```text
-Warning: this is a legacy store: less secure, it relies on public-key cryptography that is not (yet) quantum-safe.  Consider moving its blobs to a new store (yb format).
+Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
 ```
 
 (`--quiet` silences it.)  To move: fetch the blobs, run `yb format`
@@ -338,10 +340,19 @@ Differences from a YubiKey:
   before each authentication and won't try with 3 or fewer left (unless
   `--allow-low-management-key-attempts`); 16 failures block it for good.
 - The token can't tell whether the PIN or the PUK is still the factory
-  value: guided `yb format` asks.  Resetting it (`yb self-test`) needs the
-  PUK, from `YB_PUK` or confirmed as the factory one.
+  value without spending a try: the guided `yb format` asks for the PIN
+  ("PIV PIN:", Enter shows the factory value as a hint and costs nothing)
+  and refuses the factory PIN; it never asks for, checks or changes the
+  PUK, and warns you to make sure it isn't the factory one (12345678):
+  anyone who knows it can reset your PIN.  Resetting the token (`yb self-test`) needs
+  the PUK, from `YB_PUK` or confirmed as the factory one.
+- The management key keeps its algorithm and length (AES-128 on a stock
+  token): yb never writes another one, which would deactivate the key for
+  good (only Thales could reinitialize the token).  `yb fsck` reports a
+  deactivated key.
 - Close SafeNet Authentication Client's tools before yb changes the
-  management key: one still logged in with the old key would spend a try.
+  management key (yb says so when it sees SAC running): one still logged
+  in with the old key would spend a try.
 
 On Linux, libfido2's udev rules don't list the eToken's FIDO2 interface
 (`08e6:34d2`), which is then only accessible to root; add the rule
@@ -377,8 +388,12 @@ yb checks for factory-default credentials (PIN `123456`, PUK `12345678`,
 management key `010203...`).  It refuses to store secrets in a legacy
 store behind a factory PIV PIN or PUK, and warns elsewhere; `yb fsck`
 reports them.  On a new
-security key, the guided `yb format` changes them.  To change them on a
-YubiKey without touching the store:
+security key, the guided `yb format` requires you to change them: factory
+values are the same on every device, and published.  (`yb format
+--allow-factory-credentials` keeps a factory PIN or PUK, for tests.)  yb
+never tries a factory value by itself: it spends a try only on a value
+you typed, or chose with Enter where the prompt says so (invariant
+0026).  To change them on a YubiKey without touching the store:
 
 ```shell
 ykman piv access change-pin
@@ -391,9 +406,15 @@ key itself (the PRINTED PIV object), which only your PIV PIN unlocks.  You
 then never need to keep or type the management key.  This is a
 convenience, not extra security.  ykman calls this "PIN-protected" mode.
 
-The guided `yb format` sets it up when it replaces the factory key, and
-keeps it when yb already keeps the key; with your own key, it keeps yours
-as it is.  This copy in PRINTED is read with the PIV PIN, never with the
+The guided `yb format` always ends with the management key kept on the
+security key.  It asks "Management key: keep, set, automatic?": keep
+(not offered for the factory key), set your own (16, 24 or 32 characters,
+or 32, 48 or 64 hex digits, whose length sets the algorithm: AES-128,
+AES-192, AES-256), or automatic (the default: a random key).  A random key gets the strongest algorithm the
+device supports (AES-256 on a YubiKey from firmware 5.4; an eToken keeps
+its own); `--management-key-algorithm` forces one.  With the key kept on
+the device, anyone with the PIV PIN can delete blobs (not read or forge
+them).  This copy in PRINTED is read with the PIV PIN, never with the
 FIDO2 application.  A store's writes use the store's own copy, in its
 descriptor, which the FIDO2 application decrypts (see
 [Cryptographic Model](#cryptographic-model)); the copy in PRINTED is what
@@ -410,7 +431,7 @@ To change the management key of a store, use ykman (or SafeNet
 Authentication Client on an eToken), then tell yb with
 `yb management-key set`.  On a legacy store, `yb rotate-management-key`
 replaces the key with a random one kept on the security key, without
-touching the store.
+touching the store (`--management-key-algorithm` as for `yb format`).
 
 To bypass the default-credential check (testing only): `--allow-defaults` or
 `YB_SKIP_DEFAULT_CHECK=1`.
@@ -460,9 +481,9 @@ objects can interoperate with a yblob store without using `yb` itself.
 The yblob binary format is registered in the
 [`file` magic database](https://github.com/file/file): legacy stores since
 June 2025 ([bug #666](https://bugs.astron.com/view.php?id=666)),
-stores of the current mechanism since October 2026
+stores since October 2026
 ([bug #813](https://bugs.astron.com/view.php?id=813)), which `file` calls
-"post-quantum".  On any system with
+"post-quantum" (the historical name; yb uses no post-quantum algorithm).  On any system with
 an up-to-date `file` installation, raw PIV object dumps are identified
 automatically:
 
@@ -474,8 +495,8 @@ chunk00.bin:    yblob post-quantum object store image data, chunk, in use
 ```
 
 Every PIV object written by yb starts with a magic number (little-endian
-u32 at offset 0): `0xF2ED5F0B` in a legacy store, `0xF2EDF0B2` in a store
-of the current mechanism.
+u32 at offset 0): `0xF2ED5F0B` in a legacy store, `0xF2EDF0B2` in a
+store.
 
 ---
 

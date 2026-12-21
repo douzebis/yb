@@ -199,7 +199,8 @@ pub struct Context {
     explicit_pin: Option<Zeroizing<String>>,
     /// The FIDO2 PIN of a post-quantum store, once resolved.
     fido2_pin: RefCell<Option<Zeroizing<String>>>,
-    /// Asks for the FIDO2 PIN ("FIDO2 PIN:"), when none was given.
+    /// Asks for the FIDO2 PIN ("PIN:", one PIN for PIV and FIDO2, spec
+    /// 0059), when none was given.
     pub fido2_pin_fn: Box<dyn Fn() -> Result<Option<String>>>,
     /// Called before each FIDO2 operation that waits for a touch.
     pub on_touch: Box<dyn Fn()>,
@@ -428,7 +429,7 @@ impl Context {
         )?;
         self.check_fido2_pin_attempts(&device)?;
         let Some(pin) = self.require_fido2_pin()? else {
-            bail!("the FIDO2 PIN is required (prompt, --pin-stdin or YB_PIN)");
+            bail!("the PIN is required (prompt, --pin-stdin or YB_PIN)");
         };
         Ok(PostQuantumSession { device, pin })
     }
@@ -506,14 +507,34 @@ impl Context {
                  another tool); yb leaves it alone"
             );
         }
-        let resolved = self.resolve_management_key()?;
+        let resolved = self.resolve_management_key(true)?;
         let key = resolved.key.clone();
         *self.resolved.borrow_mut() = Some(resolved);
         Ok(key)
     }
 
-    fn resolve_management_key(&self) -> Result<ResolvedKey> {
+    /// [`Context::management_key_for_write`] without the factory key: the
+    /// explicit key, or the key yb keeps in PRINTED; never a key the user
+    /// didn't give (spec 0059's invariant: the guided format asks for the
+    /// factory key instead of trying it).  The result is cached as by
+    /// `management_key_for_write`.
+    pub fn management_key_kept_or_given(&self) -> Result<Zeroizing<String>> {
+        if let Some(r) = self.resolved.borrow().as_ref() {
+            return Ok(r.key.clone());
+        }
+        self.ensure_supported_protection()?;
+        let resolved = self.resolve_management_key(false)?;
+        let key = resolved.key.clone();
+        *self.resolved.borrow_mut() = Some(resolved);
+        Ok(key)
+    }
+
+    fn resolve_management_key(&self, try_factory: bool) -> Result<ResolvedKey> {
         let piv = self.piv.as_ref();
+        // A deactivated key is never tried (spec 0060 S6).
+        if piv.management_key_deactivated(&self.reader) {
+            return Err(crate::piv::family::etoken::deactivated_error());
+        }
         let accepts = |key: &str| piv.authenticate_management_key(&self.reader, key).is_ok();
 
         if let Some(ref key) = self.management_key {
@@ -558,11 +579,12 @@ impl Context {
         // not be regained: on a family whose management key has a retry
         // counter (an eToken), only with every try left (spec 0054 S4).
         let factory = auxiliaries::default_management_key(&self.reader, piv);
-        let factory_allowed = !self.family().profile().management_key_tries
-            || matches!(
-                piv.credential_status(&self.reader).mgmt.tries,
-                Some((left, max)) if left == max
-            );
+        let factory_allowed = try_factory
+            && (!self.family().profile().management_key_tries
+                || matches!(
+                    piv.credential_status(&self.reader).mgmt.tries,
+                    Some((left, max)) if left == max
+                ));
         let candidates = [
             (
                 printed.current.as_ref().map(|k| k.as_str()),
@@ -606,7 +628,7 @@ impl Context {
             return Ok(ResolvedKey::new(key, source, repairs));
         }
         let error = YbError::new(MANAGEMENT_KEY_NOT_FOUND).fix("set YB_MANAGEMENT_KEY");
-        if !factory_allowed {
+        if !factory_allowed && try_factory {
             return Err(error
                 .why(
                     "yb tries the factory key only while the management key has every \

@@ -39,7 +39,7 @@ An age that wrapped to 0 would make an object look empty.
   headers, must fit the free memory minus a 1,024-byte margin, replayed
   as the objects are; else nothing is written (exit status 3).
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 The same check, with their overheads.  Also: a blob is protected (the
 FIDO2 PIN, a touch) before anything is written, so a refused protection

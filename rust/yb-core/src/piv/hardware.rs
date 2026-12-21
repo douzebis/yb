@@ -36,6 +36,8 @@ pub struct HardwarePiv {
     families: Mutex<HashMap<String, DeviceFamily>>,
     /// A virtual eToken in place of PC/SC (tests, spec 0054 S13.7).
     virtual_etoken: Option<Arc<Mutex<VirtualETokenState>>>,
+    /// The APDUs the virtual eToken received (tests).
+    virtual_log: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 /// A connection kept open by [`PivBackend::exclusive`].
@@ -52,6 +54,7 @@ impl HardwarePiv {
             held: Mutex::new(Vec::new()),
             families: Mutex::new(HashMap::new()),
             virtual_etoken: None,
+            virtual_log: Arc::default(),
         }
     }
 
@@ -71,12 +74,21 @@ impl HardwarePiv {
             .map(|s| s.lock().unwrap().clone())
     }
 
+    /// Every APDU the virtual eToken received so far, in order (tests:
+    /// what yb sent, spec 0059's invariant).
+    pub fn virtual_etoken_apdus(&self) -> Vec<Vec<u8>> {
+        self.virtual_log.lock().unwrap().clone()
+    }
+
     /// A connection to `reader`: PC/SC, or the virtual eToken.
     fn connect(&self, reader: &str) -> Result<PcscSession> {
         match &self.virtual_etoken {
-            Some(state) if reader == VIRTUAL_ETOKEN_READER => PcscSession::with_transport(
-                Box::new(VirtualETokenTransport::new(Arc::clone(state))),
-            ),
+            Some(state) if reader == VIRTUAL_ETOKEN_READER => {
+                PcscSession::with_transport(Box::new(VirtualETokenTransport::with_log(
+                    Arc::clone(state),
+                    Arc::clone(&self.virtual_log),
+                )))
+            }
             Some(_) => Err(CardError::Pcsc {
                 op: PcscOp::Connect,
                 code: crate::errors::PcscCode::NoReaders,
@@ -242,6 +254,15 @@ impl PivBackend for HardwarePiv {
                 p256::PublicKey::from_sec1_bytes(&point)
                     .with_context(|| format!("the key in slot 0x{slot:02x} is not an EC P-256 key"))
             }
+        }
+    }
+
+    fn management_key_deactivated(&self, reader: &str) -> bool {
+        match self.family(reader) {
+            DeviceFamily::YubiKey => false,
+            DeviceFamily::ETokenFusion => self
+                .with_session(reader, |s| s.etoken_management_key_deactivated())
+                .unwrap_or(false),
         }
     }
 
@@ -433,21 +454,21 @@ impl PivBackend for HardwarePiv {
         );
         algo.check_key_len(&new_bytes)?;
         self.with_session(reader, |session| {
-            session.authenticate_management_key(old_key_hex)?;
             if session.family == DeviceFamily::ETokenFusion {
-                // Same algorithm and length only (spec 0054 S4).
-                let current = session.management_key_algorithm()?;
-                if current != algo {
-                    bail!(
-                        "an eToken keeps its management key's algorithm ({}), not {}",
-                        current.name(),
-                        algo.name()
-                    );
-                }
+                // Same algorithm and length only, checked before any
+                // authentication or write: another one would deactivate
+                // the key for good (spec 0060 S6).
+                super::family::etoken::check_same_management_key_algorithm(
+                    session.management_key_algorithm()?,
+                    algo,
+                    new_bytes.len(),
+                )?;
+                session.authenticate_management_key(old_key_hex)?;
                 session.etoken_set_management_key(algo, &new_bytes)?;
                 session.forget_authentication();
                 return Ok(());
             }
+            session.authenticate_management_key(old_key_hex)?;
             session.yubikey_set_management_key(algo, &new_bytes)?;
             session.set_cached_management_key_algorithm(algo);
             // Authenticated with the old key, which no longer is the card's.

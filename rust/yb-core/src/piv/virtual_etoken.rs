@@ -52,9 +52,19 @@ pub struct VirtualETokenState {
     pub puk: String,
     pub pin_tries: u8,
     pub puk_tries: u8,
-    /// The management key (AES-128), as hex.
+    /// The management key, as hex (16 bytes: AES-128, the stock
+    /// token's).
     pub management_key: String,
     pub management_key_tries: u8,
+    /// The management key's algorithm (`08` AES-128, `0A` AES-192, `0C`
+    /// AES-256): a token personalized with another one (spec 0060 S6).
+    #[serde(default = "default_management_key_alg")]
+    pub management_key_alg: u8,
+    /// The management key container's life cycle (metadata `8A`): `05`
+    /// active, `04` deactivated by a refused key write (spec 0060 S6,
+    /// measured on 433RFL61 on 2026-12-21).
+    #[serde(default = "default_management_key_state")]
+    pub management_key_state: u8,
     /// Data objects with content, by real tag (hex), as hex.
     #[serde(default)]
     pub objects: BTreeMap<String, String>,
@@ -95,12 +105,30 @@ impl Default for VirtualETokenState {
             puk_tries: 5,
             management_key: "01020304050607080102030405060708".to_owned(),
             management_key_tries: 16,
+            management_key_alg: default_management_key_alg(),
+            management_key_state: default_management_key_state(),
             objects,
             keys: BTreeMap::new(),
             params: BTreeMap::new(),
             reserved: 0,
             allocations: BTreeMap::new(),
         }
+    }
+}
+
+fn default_management_key_alg() -> u8 {
+    0x08
+}
+
+fn default_management_key_state() -> u8 {
+    0x05
+}
+
+/// The management key's algorithm of a virtual token (`08`, `0A`, `0C`).
+fn mgmt_algo(alg: u8) -> Option<crate::piv::MgmtAlgo> {
+    match crate::piv::MgmtAlgo::from_id(alg)? {
+        crate::piv::MgmtAlgo::Tdes => None,
+        algo => Some(algo),
     }
 }
 
@@ -186,6 +214,8 @@ fn needs_pin(tag: u32) -> bool {
 /// forgets at a reset.
 pub struct VirtualETokenTransport {
     state: Arc<Mutex<VirtualETokenState>>,
+    /// Every APDU received, in order (tests: what yb sent).
+    log: Arc<Mutex<Vec<Vec<u8>>>>,
     pin_verified: bool,
     authenticated: bool,
     challenge: Option<Vec<u8>>,
@@ -201,8 +231,14 @@ pub struct VirtualETokenTransport {
 
 impl VirtualETokenTransport {
     pub fn new(state: Arc<Mutex<VirtualETokenState>>) -> Self {
+        Self::with_log(state, Arc::default())
+    }
+
+    /// A connection that records every APDU it receives in `log`.
+    pub fn with_log(state: Arc<Mutex<VirtualETokenState>>, log: Arc<Mutex<Vec<Vec<u8>>>>) -> Self {
         Self {
             state,
+            log,
             pin_verified: false,
             authenticated: false,
             challenge: None,
@@ -379,13 +415,26 @@ impl VirtualETokenTransport {
         };
         let tag = u32::from_be_bytes([0, *a, *b, *c]);
         let mut state = self.state.lock().unwrap();
-        // The management key: 7F4A { 80 01 08, 90 10 <key> }.
+        // The management key: 7F4A { 80 01 <alg>, 90 <len> <key> }.  The
+        // current algorithm and length only: anything else is refused
+        // (6A80) and deactivates the key container for good (spec 0060
+        // S6, measured).
         if tag == 0xFF_840B {
+            let current_len = mgmt_algo(state.management_key_alg).map_or(16, |a| a.key_len());
             return match body {
-                [0x7F, 0x4A, _, 0x80, 0x01, 0x08, 0x90, 0x10, key @ ..] if key.len() == 16 => {
+                [0x7F, 0x4A, _, 0x80, 0x01, alg, 0x90, len, key @ ..]
+                    if *alg == state.management_key_alg
+                        && usize::from(*len) == current_len
+                        && key.len() == current_len =>
+                {
                     state.management_key = hex::encode(key);
                     drop(state);
                     self.sw(0x9000)
+                }
+                [0x7F, 0x4A, ..] => {
+                    state.management_key_state = 0x04;
+                    drop(state);
+                    self.sw(0x6A80)
                 }
                 _ => {
                     drop(state);
@@ -456,10 +505,15 @@ impl VirtualETokenTransport {
     }
 
     fn mgmt_auth(&mut self, p1: u8, data: &[u8]) -> Vec<u8> {
-        if p1 != 0x08 {
-            return self.sw(0x6A86);
-        }
         let mut state = self.state.lock().unwrap();
+        // A deactivated key container refuses every authentication, and
+        // no try is spent (spec 0060 S6, measured).
+        let Some(algo) = mgmt_algo(state.management_key_alg)
+            .filter(|_| p1 == state.management_key_alg && state.management_key_state == 0x05)
+        else {
+            drop(state);
+            return self.sw(0x6A86);
+        };
         if state.management_key_tries == 0 {
             drop(state);
             return self.sw(0x6983);
@@ -480,12 +534,12 @@ impl VirtualETokenTransport {
                 };
                 let key = hex::decode(&state.management_key).expect("fixture hex");
                 let expected = crate::piv::tlv::crypto_ecb(
-                    crate::piv::MgmtAlgo::Aes128,
+                    algo,
                     &key,
                     &challenge,
                     crate::piv::tlv::EcbDir::Encrypt,
                 )
-                .expect("AES-128");
+                .expect("the fixture's key fits its algorithm");
                 if expected == response {
                     state.management_key_tries = 16;
                     self.authenticated = true;
@@ -691,6 +745,7 @@ impl VirtualETokenTransport {
 
 impl CardTransport for VirtualETokenTransport {
     fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>> {
+        self.log.lock().unwrap().push(apdu.to_vec());
         Ok(self.handle(apdu))
     }
 
@@ -742,10 +797,22 @@ fn metadata(state: &VirtualETokenState, tag: u32) -> Option<Vec<u8>> {
         0xFF_8180 => return Some(credential(state.pin_tries, 5, Some(&PIN_POLICY))),
         0xFF_8181 => return Some(credential(state.puk_tries, 5, Some(&PUK_POLICY))),
         0xFF_840B => {
-            let mut out = encode_tlv(0xE2, &[0xA0, 0x00, 0x83, 0x01, 0x9B, 0x8A, 0x01, 0x05]);
+            let mut out = encode_tlv(
+                0xE2,
+                &[
+                    0xA0,
+                    0x00,
+                    0x83,
+                    0x01,
+                    0x9B,
+                    0x8A,
+                    0x01,
+                    state.management_key_state,
+                ],
+            );
             out.extend(encode_tlv(0x9A, &[16]));
             out.extend(encode_tlv(0x9B, &[state.management_key_tries]));
-            out.extend(encode_tlv(0x80, &[0x08]));
+            out.extend(encode_tlv(0x80, &[state.management_key_alg]));
             return Some(out);
         }
         _ => {}
@@ -782,6 +849,52 @@ mod tests {
         let back = VirtualETokenState::from_yaml(&yaml).unwrap();
         assert_eq!(back.serial, "VIRT0001");
         assert!(VirtualETokenState::from_yaml("family: yubikey\nserial: x").is_err());
+    }
+
+    /// The model, as measured on 433RFL61 (2026-12-21, spec 0060 S6): a
+    /// key write with another algorithm is refused (6A80) and deactivates
+    /// the key container (`8A` 05 → 04); every 9B authentication is then
+    /// refused (6A86) without spending a try.  yb must never send such a
+    /// write (`virtual_etoken_tests::yb_never_writes_another_algorithm`).
+    #[test]
+    fn a_refused_key_write_deactivates_the_key() {
+        let state = Arc::new(Mutex::new(VirtualETokenState::default()));
+        let mut t = VirtualETokenTransport::new(Arc::clone(&state));
+        let piv_aid = [
+            0x00, 0xA4, 0x04, 0x00, 0x0B, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00,
+            0x01, 0x00,
+        ];
+        assert_eq!(t.transmit(&piv_aid).unwrap(), [0x90, 0x00]);
+        let challenge_apdu = [0x00, 0x87, 0x08, 0x9B, 0x04, 0x7C, 0x02, 0x81, 0x00, 0x00];
+        let reply = t.transmit(&challenge_apdu).unwrap();
+        let key = hex::decode("01020304050607080102030405060708").unwrap();
+        let response = crate::piv::tlv::crypto_ecb(
+            crate::piv::MgmtAlgo::Aes128,
+            &key,
+            &reply[4..20],
+            crate::piv::tlv::EcbDir::Encrypt,
+        )
+        .unwrap();
+        let mut apdu = vec![0x00, 0x87, 0x08, 0x9B, 0x14, 0x7C, 0x12, 0x82, 0x10];
+        apdu.extend(&response);
+        apdu.push(0x00);
+        assert_eq!(t.transmit(&apdu).unwrap(), [0x90, 0x00]);
+        // PUT DATA FF840B with alg 0A and a 24-byte key.
+        let mut field = vec![
+            0x5C, 0x03, 0xFF, 0x84, 0x0B, 0x7F, 0x4A, 0x1D, 0x80, 0x01, 0x0A, 0x90, 0x18,
+        ];
+        field.extend([0x11; 24]);
+        let mut put = vec![0x00, 0xDB, 0x3F, 0xFF, field.len() as u8];
+        put.extend(field);
+        assert_eq!(t.transmit(&put).unwrap(), [0x6A, 0x80]);
+        let s = state.lock().unwrap().clone();
+        assert_eq!(s.management_key_state, 0x04, "deactivated");
+        assert_eq!((s.management_key_alg, s.management_key_tries), (0x08, 16));
+        let md = metadata(&s, 0xFF_840B).unwrap();
+        assert!(md.windows(3).any(|w| w == [0x8A, 0x01, 0x04]), "{md:02x?}");
+        // Every authentication is now refused, no try spent.
+        assert_eq!(t.transmit(&challenge_apdu).unwrap(), [0x6A, 0x86]);
+        assert_eq!(state.lock().unwrap().management_key_tries, 16);
     }
 
     #[test]

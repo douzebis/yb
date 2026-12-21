@@ -70,7 +70,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Create an empty store (quantum-safe; on Windows, legacy for now).
+    /// Create an empty store (on Windows, a legacy store for now).
     Format(cli::format::FormatArgs),
     /// Store a blob on the security key.
     Store(cli::store::StoreArgs),
@@ -87,7 +87,7 @@ pub enum Commands {
     /// Replace the management key with a random one, kept on the security key
     /// and unlocked by the PIN (legacy stores; the store is kept).
     RotateManagementKey(cli::rotate_management_key::RotateManagementKeyArgs),
-    /// The management key of a quantum-safe store (`set`: after changing it
+    /// The management key of a store (not a legacy one) (`set`: after changing it
     /// with ykman).
     ManagementKey(cli::management_key::ManagementKeyArgs),
     /// List PC/SC readers.

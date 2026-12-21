@@ -13,10 +13,8 @@ SPDX-License-Identifier: MIT
 
 yb keeps small files (API tokens, SSH or GPG keys, a password database)
 on a YubiKey 5 (or a Thales eToken Fusion), in its PIV data objects:
-about 50 KB in all.  The store is safe against future quantum computers,
-because it uses only symmetric cryptography: each blob is encrypted with a
-key the YubiKey computes, with its FIDO2 PIN and a touch, and sealed by
-it, so that tampering is detected before use.  No copy needs to stay on
+about 50 KB in all.  Each blob is encrypted with a key the YubiKey
+computes, with your PIN and a touch, and sealed by it, so that tampering is detected before use.  No copy needs to stay on
 the computer: the secret travels with the YubiKey.
 
 ## Example
@@ -28,7 +26,6 @@ Stored 'api-token' (7 bytes, encrypted)
 $ yb store notes.txt
 Stored 'notes.txt' (7 bytes, encrypted)
 $ yb ls -l                       # no PIN, no touch: checksums checked
-quantum-safe store
 -  1  Oct 18 19:20       7  api-token
 -  1  Oct 18 19:20       7  notes.txt
 $ yb fetch -p api-token
@@ -37,17 +34,19 @@ $ yb rm notes.txt
 Removed 'notes.txt'
 ```
 
-The FIDO2 PIN is asked only when needed (writing, decrypting), at a
-prompt, or from `YB_PIN` or `--pin-stdin` for scripts; each blob written
-or read needs a touch.
+yb keeps one PIN for the PIV and FIDO2 applications (the guided format
+sets it, refusing factory values; `--separate-pins` keeps two, and the
+prompt is then for the FIDO2 PIN).  The PIN is asked only when needed
+(writing, decrypting), at a prompt, or from `YB_PIN` or `--pin-stdin`
+for scripts; each blob written or read needs a touch.
 
 ## Features
 
-- **Quantum-safe:** the store uses only symmetric cryptography, so it
-  stays safe against future quantum computers.
-- **Legacy stores** of earlier versions are still read and written, with
-  a warning: they are less secure, as they rely on public-key
-  cryptography that is not (yet) quantum-safe.
+- **Protected by the YubiKey:** every key comes from its FIDO2
+  application, computed with your PIN and a touch.
+- **Legacy stores** of earlier versions, which used ECDH, are still read
+  and written, with a warning: they are less secure, as they rely on
+  public-key cryptography (ECDH) that a future quantum computer could break.
 - **Safe writes:** a YubiKey pulled out mid-write keeps the previous
   version; several programs using one YubiKey at once get the outcome of
   running one at a time.
@@ -83,7 +82,7 @@ libraries:
 On Linux, PC/SC's daemon (`pcscd`) must be running.  Also packaged in
 nixpkgs (`yb`); on Windows, a preview, on the
 [release page](https://github.com/douzebis/yb/releases): it makes and
-reads legacy stores only, until quantum-safe stores come to Windows.
+reads legacy stores only, until the store comes to Windows.
 
 ## Which crate?
 

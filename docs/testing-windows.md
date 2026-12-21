@@ -76,9 +76,9 @@ unexpected, even when the step passes.
 16. Pull the YubiKey out during a `yb store` of a large file; plug it
     back: `yb fsck` reports the store intact, and the blob has its old
     content or the new one (invariant 0001).
-17. A store of the current mechanism, made on Linux: every command says
-    "quantum-safe stores are not supported on Windows yet", and changes
-    nothing.
+17. A store (not a legacy one), made on Linux: every command says "this
+    store is not supported on Windows yet (only legacy stores are)", and
+    changes nothing.
 
 ### Across systems
 

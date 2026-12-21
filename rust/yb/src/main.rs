@@ -101,19 +101,22 @@ fn run(cli: Cli) -> Result<()> {
     let mut ctx = ctx;
     // Post-quantum stores (spec 0028): the FIDO2 PIN's own prompt, the
     // touch message, the attempts flag.
+    // One PIN for PIV and FIDO2 (spec 0059): the prompt says "PIN:"; with
+    // --separate-pins, it is the FIDO2 PIN.
     ctx.fido2_pin_fn = Box::new(|| {
         if atty::is(atty::Stream::Stderr) {
-            if let Ok(p) = rpassword::prompt_password("FIDO2 PIN: ") {
-                if !p.is_empty() {
-                    return Ok(Some(p));
-                }
+            // A cancel (Ctrl-C) stops the command with its own message.
+            let p = yb::cli::secret::read_secret("PIN: ")?;
+            if !p.is_empty() {
+                return Ok(Some(p.to_string()));
             }
         }
         Ok(None)
     });
     if !cli.quiet {
         let family = ctx.family();
-        ctx.on_touch = Box::new(move || eprintln!("Touch your {family}…"));
+        // One wording per family, in every command (spec 0059 S3).
+        ctx.on_touch = Box::new(move || eprintln!("{}", cli::text::touch_prompt(family, None)));
     }
     ctx.allow_low_pin_attempts = cli.allow_low_pin_attempts;
     let result = match cli.command {
@@ -123,7 +126,11 @@ fn run(cli: Cli) -> Result<()> {
                 && atty::is(atty::Stream::Stdin)
                 && atty::is(atty::Stream::Stderr) =>
         {
-            cli::guided::run(&mut ctx, &mut cli::guided::TtyPrompter)
+            cli::guided::run_with(
+                &mut ctx,
+                &mut cli::guided::TtyPrompter,
+                &args.guided_options(),
+            )
         }
         Commands::Format(args) => cli::format::run(&ctx, &args),
         Commands::Store(args) => cli::store::run(&ctx, &args),
@@ -200,8 +207,8 @@ fn make_pin_resolver(pin_stdin: bool) -> Result<(Option<String>, PinFn)> {
         None,
         Box::new(|| {
             if atty::is(atty::Stream::Stderr) {
-                match rpassword::prompt_password("PIV PIN: ") {
-                    Ok(p) if !p.is_empty() => return Ok(Some(p)),
+                match yb::cli::secret::read_secret("PIV PIN: ") {
+                    Ok(p) if !p.is_empty() => return Ok(Some(p.to_string())),
                     Ok(_) => {}
                     Err(_) => {}
                 }

@@ -358,6 +358,8 @@ fn list_long_format() {
     assert!(stdout.contains("blob"), "list -l output: {stdout}");
     // Flag char 'P' because we stored unencrypted.
     assert!(stdout.contains('P'), "expected P flag: {stdout}");
+    // A legacy store says what it is (spec 0059).
+    assert!(stdout.starts_with("legacy store\n"), "{stdout}");
 }
 
 fn list_sort_reverse() {
@@ -687,8 +689,8 @@ fn list_readers_with_fixture() {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Stores of the current mechanism (spec 0028; "post-quantum" in the
-// code, "quantum-safe" to users, spec 0058)
+// Stores (spec 0028; "post-quantum" in the code, "store" to users, spec
+// 0059), as opposed to legacy stores
 // ---------------------------------------------------------------------------
 
 /// The emulated YubiKey's serial (the fixture's) and the user's own
@@ -817,7 +819,9 @@ fn pq_store_fetch_one_touch_per_blob() {
     let (out, _) = f.expect(0, &[], &["ls"]);
     assert_eq!(out, "public.txt\nsecret.txt\n");
     let (out, _) = f.expect(0, &[], &["ls", "-l"]);
-    assert!(out.starts_with("quantum-safe store\n"), "{out}");
+    // No kind line: only a legacy store says what it is.
+    assert!(out.lines().all(|l| !l.ends_with(" store")), "{out}");
+    assert!(out.ends_with("secret.txt\n"), "{out}");
 }
 
 fn pq_remove() {
@@ -843,11 +847,10 @@ fn pq_fsck() {
     assert_eq!(f.server.touches(), touches, "fsck touched the YubiKey");
     for line in [
         "\nPIV application — holds the store's objects\n",
-        "— not used by this store",
         "\nFIDO2 application — protects this store\n",
         "  PIN              set, 8/8 tries left\n",
         "-byte ID, not checked\n",
-        "Store: quantum-safe, 16 objects",
+        "Store: 16 objects",
         "  Management key   a copy, wrapped by FIDO2 (3DES), not checked\n",
         "CHECKSUM OK",
         "Not checked: credential, management key, seals — check with `yb fsck --seals` (needs the \
@@ -862,7 +865,7 @@ fn pq_fsck() {
     // The touches announced before the PIN, then numbered (spec 0051 S4).
     assert!(err.contains("Checking the seals: "), "{err}");
     assert!(
-        err.contains("Touch your YubiKey (1/")
+        err.contains("Touch your YubiKey (1 of ")
             && err.contains(" to check the credential and the management key…"),
         "{err}"
     );
@@ -1107,14 +1110,14 @@ fn pq_format_flags() {
     assert!(!err.contains("--post-quantum"), "{err}");
     assert_eq!(f.server.touches() - before, 2, "format: two touches");
     let (out, _) = f.expect(0, &[], &["fsck"]);
-    assert!(out.contains("Store: quantum-safe, 8 objects"), "{out}");
+    assert!(out.contains("Store: 8 objects"), "{out}");
     let (_, err) = f.expect(0, &own, &["format", "--post-quantum", "--yes", "-c", "4"]);
     assert!(
         err.contains("--post-quantum is deprecated and has no effect"),
         "{err}"
     );
     let (out, _) = f.expect(0, &[], &["fsck"]);
-    assert!(out.contains("Store: quantum-safe, 4 objects"), "{out}");
+    assert!(out.contains("Store: 4 objects"), "{out}");
     let doc = f.file("doc.txt", b"after format");
     f.expect(0, &[], &["store", &doc]);
     let (out, _) = f.expect(0, &[], &["fetch", "-p", "doc.txt"]);
@@ -1211,19 +1214,20 @@ impl yb::cli::guided::Prompter for Script {
 }
 
 /// The guided format, in-process: no question on the kind of store (spec
-/// 0058), set a FIDO2 PIN, type the management key, confirm.
+/// 0058); one PIN (spec 0059): no FIDO2 PIN yet, so a new common PIN; the
+/// own management key typed, kept; confirm.
 fn pq_guided_format() {
     use std::sync::Arc;
     use yb_core::piv::{PivBackend, VirtualPiv};
+    const NEW_PIN: &str = "975310";
     let f = PqFixture::bare();
     let piv = Arc::new(VirtualPiv::from_fixture(&f.fx.path()).unwrap());
-    std::env::set_var("YB_SKIP_DEFAULT_CHECK", "1");
     let mut ctx = yb_core::Context::with_backend(piv.clone(), None, false).unwrap();
     let mut script = Script {
-        // Spec 0055: the PIV PIN (the device reports it isn't the factory
-        // one), the own management key, the FIDO2 PIN twice, keep it
-        // although it equals the PIV PIN, proceed.
-        answers: [PIN, OWN_MGMT, PIN, PIN, "y", ""]
+        // The PIV PIN (the device reports it isn't the factory one), the
+        // own management key, the new common PIN twice, keep the key,
+        // proceed.
+        answers: [PIN, OWN_MGMT, NEW_PIN, NEW_PIN, "k", ""]
             .iter()
             .map(|a| a.to_string())
             .collect(),
@@ -1233,17 +1237,28 @@ fn pq_guided_format() {
     yb::cli::guided::run(&mut ctx, &mut script)
         .unwrap_or_else(|e| panic!("{e:#}\n{}", script.transcript.join("\n")));
     assert!(script.answers.is_empty(), "unused answers");
-    let text = script.transcript.join("\n");
+    let text = script.transcript.join("\n").replace('\n', " ");
     assert!(
-        text.contains("safe against future quantum computers, because it uses only symmetric"),
+        text.contains(
+            "yb will create a store protected by the YubiKey's FIDO2 application: each secret \
+             needs your PIN and a touch."
+        ),
         "{text}"
     );
+    assert!(!text.to_lowercase().contains("quantum"), "{text}");
     assert!(!text.contains("Kind of store"), "{text}");
-    assert!(text.contains("no unblocking code"), "{text}");
+    assert!(
+        text.contains("yb requires you to set the PIN and FIDO2 PIN to the same value."),
+        "{text}"
+    );
     assert_eq!(f.server.touches() - before, 2, "format: two touches");
     piv.save_fixture(&f.fx.path()).unwrap();
     let (out, _) = f.expect(0, &[], &["fsck"]);
-    assert!(out.contains("Store: quantum-safe, 32 objects"), "{out}");
+    assert!(out.contains("Store: 32 objects"), "{out}");
+    // One PIN: the new PIN opens the store.
+    let doc = f.file("doc.txt", b"one PIN");
+    let (_, err) = f.expect(0, &[("YB_PIN", NEW_PIN)], &["store", &doc]);
+    assert!(err.contains("Touch your YubiKey…"), "{err}");
 }
 
 fn main() {

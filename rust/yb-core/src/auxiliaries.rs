@@ -410,11 +410,92 @@ pub fn pin_derived_unsupported() -> crate::errors::YbError {
         )
 }
 
-/// Generate a random management key for `algo`, returned as a hex string.
+/// Generate a random management key for `algo`, from the operating
+/// system's random generator (spec 0060 S2), returned as a hex string.
+/// Never the factory key (spec 0059 S1), however unlikely.
 pub fn generate_random_management_key(algo: MgmtAlgo) -> Zeroizing<String> {
-    let bytes: Zeroizing<Vec<u8>> =
-        Zeroizing::new((0..algo.key_len()).map(|_| rand::random::<u8>()).collect());
-    Zeroizing::new(hex::encode(&*bytes))
+    use rand::RngCore as _;
+    loop {
+        let mut bytes = Zeroizing::new(vec![0u8; algo.key_len()]);
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        if !is_factory_key_bytes(&bytes) {
+            return Zeroizing::new(hex::encode(&*bytes));
+        }
+    }
+}
+
+/// Whether `key` (raw bytes) is a factory management key in any form: the
+/// factory pattern `01 02 … 08`, repeated, at any management key length
+/// (spec 0059 S1: refused as a new key, whatever its source).
+pub fn is_factory_key_bytes(key: &[u8]) -> bool {
+    !key.is_empty()
+        && key.len() % 8 == 0
+        && key
+            .iter()
+            .enumerate()
+            .all(|(i, b)| usize::from(*b) == i % 8 + 1)
+}
+
+/// Keep the card's current management key on the device, PIN-protected,
+/// without changing it (spec 0059 S1: the user's own key, kept): PRINTED =
+/// `88 { 89 <key> }`, then ADMIN DATA's flag `0x02` where the family has
+/// ADMIN DATA.  `key` must authenticate.  PRINTED holding something else
+/// is never overwritten.
+pub fn keep_management_key_on_device(
+    reader: &str,
+    piv: &dyn PivBackend,
+    key: &str,
+    clearing_legacy_flag: bool,
+) -> Result<()> {
+    let _lock = piv.exclusive(reader)?;
+    if piv.protection_state(reader).foreign_printed {
+        return Err(crate::errors::YbError::new(
+            "PRINTED holds data that isn't a management key: yb won't overwrite it",
+        )
+        .why("another tool (e.g. a card-management system) wrote the token's PRINTED object")
+        .fix("clear PRINTED with the tool that wrote it, or keep the management key elsewhere")
+        .into());
+    }
+    let admin_payload = if piv.family(reader).profile().has_admin_data {
+        Some(admin_data_with_stored_key(
+            reader,
+            piv,
+            clearing_legacy_flag,
+        )?)
+    } else {
+        None
+    };
+    piv.write_object(reader, OBJ_PRINTED, &encode_printed(key, None)?, key)?;
+    if let Some(admin_payload) = admin_payload {
+        use anyhow::Context as _;
+        piv.write_object(reader, OBJ_ADMIN_DATA, &admin_payload, key)
+            .context(
+                "the management key was saved in PRINTED, but ADMIN DATA could not be updated",
+            )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod factory_key_tests {
+    use super::*;
+
+    #[test]
+    fn the_factory_key_in_every_form() {
+        assert!(is_factory_key_bytes(
+            &hex::decode(DEFAULT_MANAGEMENT_KEY).unwrap()
+        ));
+        assert!(is_factory_key_bytes(
+            &hex::decode("01020304050607080102030405060708").unwrap()
+        ));
+        assert!(is_factory_key_bytes(
+            &hex::decode("0102030405060708".repeat(4)).unwrap()
+        ));
+        assert!(!is_factory_key_bytes(&[0x01; 16]));
+        assert!(!is_factory_key_bytes(&[]));
+        let key = generate_random_management_key(MgmtAlgo::Aes256);
+        assert_eq!(key.len(), 64);
+    }
 }
 
 /// A switch to a new, PIN-protected management key (spec 0022 §2, B1).
@@ -453,6 +534,19 @@ pub fn enable_pin_protected_management_key(
 
     // The whole switch under the card lock (spec 0048).
     let _lock = piv.exclusive(reader)?;
+    let family = piv.family(reader);
+    // An eToken keeps its algorithm and length: checked before any write
+    // (spec 0060 S6), and a deactivated key is not tried.
+    if family == crate::piv::DeviceFamily::ETokenFusion {
+        if piv.management_key_deactivated(reader) {
+            return Err(crate::piv::family::etoken::deactivated_error());
+        }
+        crate::piv::family::etoken::check_same_management_key_algorithm(
+            piv.management_key_algorithm(reader)?,
+            sw.algo,
+            sw.new_key.len() / 2,
+        )?;
+    }
     // PRINTED holding something else (spec 0054 S6): never overwritten
     // without asking.
     if piv.protection_state(reader).foreign_printed {
@@ -464,7 +558,6 @@ pub fn enable_pin_protected_management_key(
         .into());
     }
     // A family without ADMIN DATA (an eToken) keeps only PRINTED (S6).
-    let family = piv.family(reader);
     let has_admin_data = family.profile().has_admin_data;
     let admin_payload = if has_admin_data {
         Some(admin_data_with_stored_key(

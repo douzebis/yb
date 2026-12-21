@@ -13,9 +13,7 @@ SPDX-License-Identifier: MIT
 
 libyubiblob keeps small files (secrets, keys, a password database) in a
 YubiKey 5's PIV data objects: about 50 KB in all, under names you
-choose.  The store is safe against future quantum computers, because it
-uses only symmetric cryptography: each blob can be encrypted with a key
-the YubiKey computes, and is sealed by it, so that tampering is detected
+choose.  Each blob can be encrypted with a key the YubiKey computes, and is sealed by it, so that tampering is detected
 before use.  It is the C interface of
 [yb](https://github.com/douzebis/yb): programs list, fetch, store and
 remove blobs in their own process, with typed status codes and the PIN
@@ -36,12 +34,12 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 ## Features
 
 - **Two kinds of store,** told apart by `yubiblob_store_info()`:
-  - **the current one** (`YUBIBLOB_KIND_POST_QUANTUM`, made by
-    `yb format`): quantum-safe because it uses only symmetric
-    cryptography; the FIDO2 PIN and one touch per blob, announced by
+  - **the store** (`YUBIBLOB_KIND_POST_QUANTUM`, a historical name, made
+    by `yb format`): protected by the FIDO2 application; the PIN and one
+    touch per blob, announced by
     `yubiblob_set_touch_callback()` and `yubiblob_set_touched_callback()`;
-  - **legacy** (`YUBIBLOB_KIND_LEGACY`): less secure, it relies on
-    public-key cryptography that is not (yet) quantum-safe; the PIV PIN.
+  - **the legacy store** (`YUBIBLOB_KIND_LEGACY`), which used ECDH: less
+    secure, it relies on public-key cryptography (ECDH) that a future quantum computer could break; the PIV PIN.
     Still read and written; `yb format` makes it on Windows only, for
     now.
 - **PINs only when needed:** listing needs none; writing and decrypting

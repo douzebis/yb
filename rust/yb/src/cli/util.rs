@@ -177,10 +177,13 @@ pub fn read_back_hint(family: yb_core::piv::DeviceFamily) -> String {
 
 /// Before yb changes an eToken's management key (spec 0054 S2b): a SAC
 /// tool still logged in with the old key would spend one of the token's
-/// 16 tries on its next administrative operation.  Always said, as yb
-/// doesn't try to detect SAC.
+/// 16 tries on its next administrative operation.  Said only where SAC
+/// runs (spec 0059 S2).
 pub fn warn_close_sac(ctx: &yb_core::Context) {
-    if ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion && !ctx.quiet {
+    if ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion
+        && !ctx.quiet
+        && crate::cli::text::sac_detected()
+    {
         eprintln!(
             "Note: close SafeNet Authentication Client's tools first: one still logged in \
              with the old management key would spend one of the token's 16 tries."
@@ -195,13 +198,13 @@ pub fn warn_close_sac(ctx: &yb_core::Context) {
 /// What yb says about a legacy store, once per command (spec 0058 S4).
 #[cfg(not(windows))]
 pub const LEGACY_STORE_WARNING: &str = "Warning: this is a legacy store: less secure, it relies \
-     on public-key cryptography that is not (yet) quantum-safe.  Consider moving its blobs to a \
-     new store (yb format).";
+     on public-key cryptography that a future quantum computer could break.  Consider moving its \
+     blobs to a new store (yb format).";
 /// What yb says about a legacy store, once per command (spec 0058 S4):
 /// on Windows, the only kind of store yb makes for now.
 #[cfg(windows)]
 pub const LEGACY_STORE_WARNING: &str = "Warning: this is a legacy store: less secure, it relies \
-     on public-key cryptography that is not (yet) quantum-safe.";
+     on public-key cryptography that a future quantum computer could break.";
 
 /// The legacy-store warning, the first time a command reads a legacy
 /// store and `quiet` is off; `None` otherwise (spec 0058 S4).
@@ -219,4 +222,18 @@ pub fn warn_legacy_store(ctx: &yb_core::Context, store: &yb_core::store::Store) 
     if let Some(warning) = legacy_store_warning(ctx.quiet, &store.kind) {
         eprintln!("{warning}");
     }
+}
+
+/// Ask a question on standard error and read the answer, shown as typed
+/// (a management key, spec 0059 S2).
+pub fn read_visible_line(prompt: &str) -> anyhow::Result<String> {
+    use std::io::{BufRead, Write};
+    let mut err = std::io::stderr();
+    write!(err, "{prompt}")?;
+    err.flush()?;
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line)? == 0 {
+        anyhow::bail!("no answer (input closed)");
+    }
+    Ok(line.trim_end_matches(['\n', '\r']).to_owned())
 }

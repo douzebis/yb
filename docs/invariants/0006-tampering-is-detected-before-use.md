@@ -40,7 +40,7 @@ rename blobs unnoticed.
   installations (yb 0.5 did).  Changing the version byte gains an
   attacker nothing a stripped signature does not already give.
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 The seal replaces the signature as proof of authorship (D5, D6): each
 blob is encrypted with AES-GCM under a key from the YubiKey's FIDO2
@@ -54,7 +54,7 @@ anyone can recompute it.
 ## Reads without the PIN (spec 0044)
 
 On request only (`yb fetch --no-check`, `yubiblob_fetch_unencrypted`),
-an **unencrypted** blob of a post-quantum store is read with its checksum
+an **unencrypted** blob of a store is read with its checksum
 alone: corruption is still detected (exit status 4), forgery is not.  yb
 says so on standard error every time, even with `--quiet`.  Encrypted
 blobs never have this exception.  On legacy stores these reads still

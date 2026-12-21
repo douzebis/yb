@@ -25,7 +25,7 @@ Errors are pasted into bug reports and chats.
 
 - The firmware version appears in the report for unexpected errors.
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 Also no FIDO2 PIN, `hmac-secret` output, derived key or credential ID in
 messages; the touch prompt names no serial.

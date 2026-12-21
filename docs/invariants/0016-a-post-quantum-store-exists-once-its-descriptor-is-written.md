@@ -4,15 +4,15 @@ SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 SPDX-License-Identifier: MIT
 -->
 
-# 0016 — A Post-Quantum Store Exists Only Once Its Descriptor Is Written
+# 0016 — A Store Exists Only Once Its Descriptor Is Written
 
 **Sources:** spec 0028 (D13)
 
 ## Invariant
 
-Formatting a post-quantum store writes the empty chunks, deletes the yb
+Formatting a store writes the empty chunks, deletes the yb
 objects beyond them, and writes the descriptor in `0x5F_0000` last.
-Interrupted at any write, it never leaves a post-quantum store; a store
+Interrupted at any write, it never leaves a store; a store
 still readable afterwards is the previous one, intact.  A new format
 succeeds.
 

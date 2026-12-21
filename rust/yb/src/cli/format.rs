@@ -24,8 +24,8 @@ use yb_core::piv::FamilyProfile;
 use yb_core::Zeroizing;
 use yb_core::{
     auxiliaries::{
-        enable_pin_protected_management_key, generate_random_management_key, KeySwitch,
-        ProtectionMode,
+        enable_pin_protected_management_key, generate_random_management_key,
+        keep_management_key_on_device, KeySwitch, ProtectionMode,
     },
     errors::YbError,
     list_blobs,
@@ -34,6 +34,7 @@ use yb_core::{
     Context, MgmtAlgo, SecretOp, SlotKeyCheck,
 };
 
+use crate::cli::new_key::KeyRules;
 use crate::cli::util::quote_name;
 
 #[derive(Args, Debug, Default)]
@@ -79,7 +80,7 @@ pub struct FormatArgs {
     #[arg(long = "yes")]
     pub yes: bool,
 
-    /// Deprecated, no effect: `yb format` always makes a quantum-safe store
+    /// Deprecated, no effect: `yb format` always makes a store
     /// (spec 0058).
     #[arg(long = "post-quantum", hide = true)]
     pub post_quantum: bool,
@@ -89,12 +90,41 @@ pub struct FormatArgs {
     /// Talks to the security key (and verifies the PIN) but writes nothing.
     #[arg(long = "plan")]
     pub plan: bool,
+
+    /// Keep a factory PIN or PUK in use instead of requiring a change.
+    ///
+    /// By default the guided format refuses factory values: they are the
+    /// same on every device, and published.  The management key is still
+    /// kept on the security key, unlocked by the PIN.
+    #[arg(long = "allow-factory-credentials")]
+    pub allow_factory_credentials: bool,
+
+    /// Keep different PIV and FIDO2 PINs.
+    ///
+    /// By default the guided format requires one PIN for both
+    /// applications.  With this flag it asks for each, and `store`,
+    /// `fetch`, `rm` and `fsck --seals` ask for the FIDO2 PIN.
+    #[arg(long = "separate-pins")]
+    pub separate_pins: bool,
+
+    /// The algorithm of a new management key: aes128, aes192, aes256 or
+    /// 3des.
+    ///
+    /// By default, the key typed sets it (16, 24 or 32 characters, or 32,
+    /// 48 or 64 hex digits: AES-128, AES-192, AES-256), and a random key
+    /// gets the strongest the device supports (AES-256 on a YubiKey from
+    /// firmware 5.4).  An eToken keeps its algorithm (AES-128 on a stock
+    /// token): another one is refused.
+    #[arg(long = "management-key-algorithm", value_enum)]
+    pub management_key_algorithm: Option<crate::cli::new_key::AlgorithmArg>,
 }
 
 impl FormatArgs {
     /// No format flag was given: from a terminal, the format is guided
     /// (spec 0023 §3).  `--post-quantum`, without effect, is not one
-    /// (spec 0058 S2).
+    /// (spec 0058 S2), nor are the guided format's own options
+    /// (`--allow-factory-credentials`, `--separate-pins`,
+    /// `--management-key-algorithm`, spec 0059, 0060).
     pub fn has_no_format_flags(&self) -> bool {
         !(self.generate
             || self.protect
@@ -103,6 +133,15 @@ impl FormatArgs {
             || self.subject.is_some()
             || self.yes
             || self.plan)
+    }
+
+    /// The guided format's options.
+    pub fn guided_options(&self) -> crate::cli::guided::GuidedOptions {
+        crate::cli::guided::GuidedOptions {
+            allow_factory: self.allow_factory_credentials,
+            separate_pins: self.separate_pins,
+            algorithm: self.management_key_algorithm.map(|a| a.algo()),
+        }
     }
 
     /// A flag of the legacy format only was given.
@@ -114,7 +153,7 @@ impl FormatArgs {
 /// The deprecation warning of `--post-quantum` (spec 0058 S2, S3).
 #[cfg(not(windows))]
 pub const POST_QUANTUM_DEPRECATED: &str = "Warning: --post-quantum is deprecated and has no \
-     effect: yb format always makes a quantum-safe store";
+     effect";
 /// The deprecation warning of `--post-quantum` (spec 0058 S2, S3).
 #[cfg(windows)]
 pub const POST_QUANTUM_DEPRECATED: &str = "Warning: --post-quantum is deprecated and has no effect";
@@ -122,8 +161,8 @@ pub const POST_QUANTUM_DEPRECATED: &str = "Warning: --post-quantum is deprecated
 /// What `yb format` says on Windows before making a legacy store (spec
 /// 0058 S3).
 pub const LEGACY_FORMAT_WARNING: &str = "Warning: on Windows, yb creates legacy stores: less \
-     secure, they rely on public-key cryptography that is not (yet) quantum-safe.  Quantum-safe \
-     stores come to Windows later (spec 0041).";
+     secure, they rely on public-key cryptography that a future quantum computer could break.  \
+     yb's store comes to Windows later (spec 0041).";
 
 /// Flag-driven `yb format` (and `--plan`): a store of the current
 /// mechanism; on Windows, a legacy store (spec 0058).
@@ -148,7 +187,14 @@ pub fn run_legacy(ctx: &Context, args: &FormatArgs) -> Result<()> {
 
 /// [`run_legacy`], writing the `--plan` output to `out`.
 pub fn run_legacy_with_output(ctx: &Context, args: &FormatArgs, out: &mut dyn Write) -> Result<()> {
-    let settings = Settings::from_args(args, ctx.family().profile())?;
+    let mut settings = Settings::from_args(args, ctx.family().profile())?;
+    // A new key for --protect: random, the strongest the device supports,
+    // or the algorithm forced (spec 0060 S2, S3), checked before anything.
+    if settings.protect {
+        let rules = KeyRules::for_device(ctx, args.management_key_algorithm.map(|a| a.algo()))
+            .with_context(|| format!("nothing was changed on the {}", ctx.family()))?;
+        settings.key = KeyChoice::Random(rules.random_algo());
+    }
     let report = args.plan.then(|| CardReport::build(ctx, settings.slot));
     if let Some(ref report) = report {
         writeln!(out, "{}", report.render(None, false))?;
@@ -200,6 +246,23 @@ pub(crate) struct Settings {
     pub generate: bool,
     pub subject: String,
     pub protect: bool,
+    /// The management key kept on the device, with `protect`.
+    pub key: KeyChoice,
+}
+
+/// The management key `--protect` keeps on the device, when it isn't
+/// there yet.
+pub(crate) enum KeyChoice {
+    /// A new random key of this algorithm (the flags).
+    Random(MgmtAlgo),
+    /// A new key chosen in the guided flow.
+    Given {
+        key: Zeroizing<String>,
+        algo: MgmtAlgo,
+        random: bool,
+    },
+    /// The current key, kept as it is (the user's own, spec 0059 S1).
+    StoreCurrent,
 }
 
 impl Settings {
@@ -238,6 +301,7 @@ impl Settings {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_SUBJECT.to_owned()),
             protect: args.protect,
+            key: KeyChoice::Random(profile.default_management_algo),
         })
     }
 }
@@ -279,6 +343,10 @@ pub(crate) enum ManagementStep {
     Keep,
     /// Replace it with a random PIN-protected key.
     Protect(MgmtAlgo),
+    /// Replace it with the user's own key, PIN-protected.
+    ProtectGiven(MgmtAlgo),
+    /// Keep the current key, now PIN-protected.
+    StoreCurrent(MgmtAlgo),
     /// It is already PIN-protected: keep it.
     KeepProtected(MgmtAlgo),
 }
@@ -288,11 +356,16 @@ impl ManagementStep {
         if !settings.protect {
             return Ok(Self::Keep);
         }
-        let algo = ctx.piv.management_key_algorithm(&ctx.reader)?;
+        let current = ctx.piv.management_key_algorithm(&ctx.reader)?;
         Ok(if prepared.already_protected {
-            Self::KeepProtected(algo)
+            Self::KeepProtected(current)
         } else {
-            Self::Protect(algo)
+            match &settings.key {
+                KeyChoice::Random(algo) => Self::Protect(*algo),
+                KeyChoice::Given { algo, random, .. } if *random => Self::Protect(*algo),
+                KeyChoice::Given { algo, .. } => Self::ProtectGiven(*algo),
+                KeyChoice::StoreCurrent => Self::StoreCurrent(current),
+            }
         })
     }
 }
@@ -365,6 +438,15 @@ impl FormatPlan {
             ManagementStep::Protect(algo) => format!(
                 "Replace the management key with a random one ({algo}), kept on the {} \
                  and unlocked by the PIN",
+                self.family
+            ),
+            ManagementStep::ProtectGiven(algo) => format!(
+                "Replace the management key with yours ({algo}), kept on the {} and \
+                 unlocked by the PIN",
+                self.family
+            ),
+            ManagementStep::StoreCurrent(algo) => format!(
+                "Keep the management key ({algo}) on the {}, unlocked by the PIN",
                 self.family
             ),
             ManagementStep::KeepProtected(algo) => {
@@ -514,10 +596,25 @@ pub(crate) fn apply(
     let switching = settings.protect && !prepared.already_protected;
 
     // B1 — --protect first: it touches neither the store nor its key.
-    if switching {
-        // Keep the card's current algorithm (spec 0021 §3).
-        let algo = piv.management_key_algorithm(reader)?;
-        let new_key = generate_random_management_key(algo);
+    if switching && matches!(settings.key, KeyChoice::StoreCurrent) {
+        // The user's own key, kept as it is (spec 0059 S1).
+        let storing = format!("keeping the management key on the {}", ctx.family());
+        phase.run(&storing, "", || {
+            keep_management_key_on_device(
+                reader,
+                piv,
+                &management_key,
+                ctx.protection == ProtectionMode::LegacyOrPukBlocked,
+            )
+        })?;
+    } else if switching {
+        // A new key: random (the strongest algorithm, or the one forced,
+        // spec 0060), or the one the guided flow got.
+        let (new_key, algo) = match &settings.key {
+            KeyChoice::Random(algo) => (generate_random_management_key(*algo), *algo),
+            KeyChoice::Given { key, algo, .. } => (key.clone(), *algo),
+            KeyChoice::StoreCurrent => unreachable!("handled above"),
+        };
         crate::cli::util::warn_close_sac(ctx);
         let storing = format!("storing a new management key on the {}", ctx.family());
         phase.run(&storing, "", || {

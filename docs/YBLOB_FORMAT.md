@@ -28,18 +28,17 @@ The format is self-describing: every chunk encodes the total object count, so
 any single object is sufficient to reconstruct the full store layout.  Each
 object's actual byte length is inferred from the `GET DATA` response.
 
-Two kinds of store exist.  **Stores of the current mechanism** ("v2",
-magic `0xF2EDF0B2`, section 11), the only kind `yb format` makes (spec
-0058; on Windows, legacy stores for now), are safe against future quantum
-computers because they use only symmetric cryptography: they reuse the
-legacy chunks, with a descriptor in object `0x5F_0000` and keys from the
-security key's FIDO2 application.  Sections 2–10 describe **legacy
-stores** (magic `0xF2ED5F0B`), protected by the PIV application: less
-secure, they rely on public-key cryptography that is not (yet)
-quantum-safe; yb still reads and writes them.  A reader tells them apart
-by object `0x5F_0000`'s magic.  The format's own names (the `file`
-description, the `yb-pq-v1` labels, `PQ_MAGIC` in the code) keep the
-earlier word "post-quantum".
+Two kinds of store exist.  **The store** ("v2", magic `0xF2EDF0B2`,
+section 11), the only kind `yb format` makes (spec 0058; on Windows,
+legacy stores for now), reuses the legacy chunks, with a descriptor in
+object `0x5F_0000` and keys from the security key's FIDO2 application.
+Sections 2–10 describe **the legacy store** (magic `0xF2ED5F0B`), which
+used ECDH in the PIV application: less secure, it relies on public-key
+cryptography that a future quantum computer could break; yb still reads
+and writes it.  A reader tells them apart by object `0x5F_0000`'s magic.
+The format's own names (the `file` description, the `yb-pq-v1` labels,
+`PQ_MAGIC` in the code) keep the historical word "post-quantum": yb uses
+no post-quantum algorithm.
 
 ---
 
@@ -62,7 +61,7 @@ Where a store's objects live, and how many there may be, depends on the
 device family, not on the format (spec 0054): nothing in the objects
 records it.
 
-| Family | Object IDs | Legacy store | Store of the current mechanism |
+| Family | Object IDs | Legacy store | Store |
 |---|---|---|---|
 | YubiKey | from `0x5F_0000` | up to 32 objects | descriptor + up to 32 chunks (`0x5F_0000`–`0x5F_0020`) |
 | Thales eToken Fusion | `0x5F_FF20`–`0x5F_FF33` | up to 20 objects | descriptor + up to 19 chunks |
@@ -353,8 +352,9 @@ The store age is the maximum `OBJECT_AGE` value across all chunks.
 The yblob format is registered in the
 [`file` magic database](https://github.com/file/file): legacy stores
 ([bug #666](https://bugs.astron.com/view.php?id=666), merged June 2025)
-and stores of the current mechanism (section 11;
-[bug #813](https://bugs.astron.com/view.php?id=813), merged October 2026):
+and stores (section 11;
+[bug #813](https://bugs.astron.com/view.php?id=813), merged October 2026),
+under the historical name "post-quantum":
 
 ```
 # YBLOB mini object storage
@@ -411,7 +411,7 @@ chunk01.bin:    yblob post-quantum object store image data, chunk, empty
 
 ---
 
-## 11. Stores of the Current Mechanism (v2)
+## 11. The Store (v2)
 
 Spec 0028.  No asymmetric cryptography protects the blobs: every key
 comes from the YubiKey's FIDO2 `hmac-secret` extension, "K2(salt)",

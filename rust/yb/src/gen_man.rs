@@ -54,10 +54,8 @@ fn extra_sections(page: &str) -> (&'static str, &'static str) {
         "yb" => (
             r#".PP
 \fByb\fR stores and retrieves arbitrary binary blobs on a security key: a
-YubiKey, or a Thales eToken Fusion.  Its store is safe against future
-quantum computers, because it uses only symmetric cryptography: the
-security key's FIDO2 application protects it, with the FIDO2 PIN and a
-touch for each blob.  Without the security key the data cannot be
+YubiKey, or a Thales eToken Fusion.  The security key's FIDO2 application
+protects the store, with the PIN and a touch for each blob.  Without the security key the data cannot be
 decrypted.
 .PP
 The store is a flat sequence of PIV objects provisioned by \fByb format\fR.
@@ -67,14 +65,17 @@ on an eToken Fusion).  Large blobs are
 automatically split across multiple objects (chunk chaining); the number of
 objects can be tuned at format time (\fB\-\-object\-count\fR).
 .PP
-\fBstore\fR, \fBremove\fR and \fBfetch\fR ask for the FIDO2 PIN and a
-touch (\fBfetch\fR: one per blob).  \fBlist\fR and \fBfsck\fR need neither:
+\fBstore\fR, \fBremove\fR and \fBfetch\fR ask for the PIN ("PIN:") and a
+touch (\fBfetch\fR: one per blob).  \fByb\fR keeps one PIN for the PIV and
+FIDO2 applications (see \fByb\-format\fR(1)); with
+\fByb format \-\-separate\-pins\fR, this is the FIDO2 PIN.  \fBlist\fR and \fBfsck\fR need neither:
 they check each blob's checksum.
 .PP
 Legacy stores, made by earlier versions of \fByb\fR (and, for now, by
 \fByb format\fR on Windows), are still read and written, with a warning:
-they are less secure, as they rely on public-key cryptography that is not
-(yet) quantum-safe.  They use the PIV PIN instead of the FIDO2 PIN; their
+they are less secure, as they rely on public-key cryptography (ECDH) that a
+future quantum computer could break.  They use the PIV PIN instead of the
+FIDO2 PIN; their
 \fBlist\fR and \fBfsck\fR check each blob's signature without any PIN."#,
             r#".SH ENVIRONMENT
 .TP
@@ -147,10 +148,9 @@ The store has no room for the blobs (\fBstore\fR); nothing was written.
 An integrity check failed (checksum, seal or management key); nothing
 was returned or written.
 .SH SECURITY
-The store is safe against future quantum computers, because it uses only
-symmetric cryptography, with keys computed by the security key, with the
-FIDO2 PIN and a touch.  Legacy stores are less secure: they rely on
-public-key cryptography that is not (yet) quantum-safe.
+The store is encrypted with keys computed by the security key, with the
+PIN and a touch.  Legacy stores are less secure: they rely on public-key
+cryptography (ECDH) that a future quantum computer could break.
 .PP
 \fBDo not\fR use the factory-default PIN or management key in production.
 \fByb\fR refuses to operate with default credentials unless
@@ -171,30 +171,55 @@ public-key cryptography that is not (yet) quantum-safe.
         "yb-format" => (
             r#".PP
 Prepare a security key for use with \fByb\fR(1).
-\fBformat\fR creates an empty store, safe against future quantum
-computers because it uses only symmetric cryptography: the security key's
-FIDO2 application protects it, with the FIDO2 PIN and a touch for each
-blob.  Any existing \fByb\fR data on the card is erased.  It is the only
+\fBformat\fR creates an empty store: the security key's FIDO2
+application protects it, with the PIN and a touch for each blob.  Any existing \fByb\fR data on the card is erased.  It is the only
 kind of store \fBformat\fR makes, except on Windows (see below).
 .PP
 Run without format options from a terminal, \fBformat\fR is \fBguided\fR:
-it shows the state of the security key (as \fByb fsck\fR does), changes a
-factory-default PIV PIN and PUK, replaces a factory management key with a
-random one kept on the security key and unlocked by the PIV PIN, sets the
-FIDO2 PIN if there is none, shows the plan, and asks for confirmation
-before writing anything.  When the plan destroys blobs, the confirmation
-is the device's serial number.  Any format option, or \fB\-\-yes\fR,
-selects the flag-driven mode, as does running without a terminal: the
-management key from \fBYB_MANAGEMENT_KEY\fR (not the factory one), and a
-FIDO2 PIN already set.
+it names the security key and its store, asks for each credential when it
+needs it and checks it at once, shows the plan in one sentence, and asks
+for confirmation before writing anything.  When the plan destroys blobs,
+the confirmation is the device's serial number.
+.PP
+The guided format keeps \fBone PIN\fR for the PIV and FIDO2 applications:
+it first shows what the security key reports (a factory PIN, PUK or
+management key, whether a FIDO2 PIN is set), asks for the current values
+it can't know (the PIV PIN, the management key, the FIDO2 PIN), and asks
+for a new common PIN (6 to 8 characters) when a PIN is the factory one,
+no FIDO2 PIN is set, or the two differ.  Factory values in use are
+refused: they are the same on every device, and published.  \fB\-\-allow\-factory\-credentials\fR
+keeps a factory PIN or PUK; \fB\-\-separate\-pins\fR keeps two different
+PINs.  A YubiKey's factory PUK is replaced.  An eToken's PUK is never
+asked for, checked or changed: yb warns you to make sure it isn't the
+factory one, since anyone who knows it can reset your PIN.  \fByb\fR never tries a factory value by itself: a
+try is spent only on a value you typed, or chose with Enter where the
+prompt says what Enter means.
+.PP
+The management key always ends up kept on the security key, unlocked by
+the PIV PIN, so that you never type it again; anyone with the PIV PIN can
+then delete blobs, though not read or forge them.  A key \fByb\fR already
+keeps is used silently; otherwise the guided format asks for it ("Enter:
+factory default").  Then: keep (not for the factory key), set your own,
+or automatic (the default, a random key).  Your own key has 16, 24 or 32
+characters, or 32, 48 or 64 hex digits, whose length sets the algorithm
+(AES-128, AES-192, AES-256).  A random key gets the strongest algorithm
+the device supports (AES-256 on a YubiKey from firmware 5.4);
+\fB\-\-management\-key\-algorithm\fR forces one.  An eToken keeps its
+algorithm and length: another would deactivate its management key for
+good, so \fByb\fR never writes one.
+.PP
+Any format option, or \fB\-\-yes\fR, selects the flag-driven mode, as does
+running without a terminal: the management key from
+\fBYB_MANAGEMENT_KEY\fR (not the factory one), and a FIDO2 PIN already
+set.  \fB\-\-allow\-factory\-credentials\fR, \fB\-\-separate\-pins\fR and
+\fB\-\-management\-key\-algorithm\fR keep the guided mode.
 .PP
 The store keeps a copy of the PIV management key, encrypted with a key
 the security key computes with the FIDO2 PIN and a touch; a write
-decrypts it and checks it against the card.  When the guided format
-replaces the factory management key, or finds it already kept by
-\fByb\fR, it also keeps the key in the PRINTED PIV object, unlocked by the
-PIV PIN (ykman's "PIN-protected" mode), so that the PIV application can
-still be managed after a FIDO2 reset.
+decrypts it and checks it against the card.  The guided format also keeps
+the key in the PRINTED PIV object, unlocked by the PIV PIN (ykman's
+"PIN-protected" mode), so that the PIV application can still be managed
+after a FIDO2 reset.
 .PP
 Pass \fB\-\-plan\fR to run the checks and print the plan without writing
 anything.
@@ -206,8 +231,8 @@ refused.
 .PP
 On Windows, where the FIDO2 application cannot be used yet, \fBformat\fR
 still creates legacy stores, with a warning: they are less secure, as
-they rely on public-key cryptography that is not (yet) quantum-safe.
-This lasts until quantum-safe stores come to Windows.
+they rely on public-key cryptography (ECDH) that a future quantum computer
+could break.  This lasts until the store comes to Windows.
 .PP
 \fBformat\fR must be run once before \fBstore\fR, \fBfetch\fR, or any other
 command that accesses the store."#,
@@ -388,7 +413,7 @@ and plaintext size.
 Every blob is checked automatically, without any PIN: its checksum (on a
 legacy store, its signature).  If a blob is CORRUPTED the word
 \fBCORRUPTED\fR is appended to its output line and \fByb list\fR exits
-with status 1 (4 on a store of the current mechanism).  On a legacy
+with status 1 (4 on a store; 1 on a legacy store).  On a legacy
 store, unsigned blobs (written by a yb version before 0.3, without a
 signature trailer) are marked
 \fBUNSIGNED\fR, and blobs encrypted with the legacy, unauthenticated
@@ -528,7 +553,7 @@ Integrity: <n> verified, <n> unsigned, <n> corrupted
 .fi
 .RE
 .PP
-A store of the current mechanism ("Store: quantum\-safe") shows the PIV
+A store (not a legacy one) shows the PIV
 application as holding the store's objects, and the FIDO2 application as
 protecting it, with the FIDO2 PIN's attempts left (read without using
 one); each blob's verdict is \fBCHECKSUM OK\fR or \fBCORRUPTED\fR.  Without \fB\-\-seals\fR,
@@ -617,10 +642,13 @@ a write needs it.  On a security key that already keeps its key this way, the
 command replaces it (rotation); on one that does not, it sets this up,
 without erasing the store.
 .PP
-A store of the current mechanism uses the security key's own management
+A store (not a legacy one) uses the security key's own management
 key: change it with ykman, then run \fByb management\-key set\fR.
 .PP
-The new key has the same algorithm as the current one.  The current key
+The new key gets the strongest algorithm the security key supports
+(AES-256 on a YubiKey from firmware 5.4; an eToken keeps its own, as
+another would deactivate its management key), or the one given with
+\fB\-\-management\-key\-algorithm\fR.  The current key
 is taken from \fBYB_MANAGEMENT_KEY\fR, else from the security key, else the
 factory default.  The command refuses while the PIN or PUK is still the
 factory default (unless \fB\-\-allow\-defaults\fR is given), since the

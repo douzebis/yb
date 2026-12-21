@@ -35,7 +35,7 @@ pub struct FsckArgs {
     #[arg(long = "check-key")]
     pub check_key: bool,
 
-    /// Quantum-safe stores: also check, with the FIDO2 PIN, the store's
+    /// Stores (not legacy ones): also check, with the PIN, the store's
     /// credential and the management key (one touch), then every blob's
     /// seal (one touch per blob).  Without it, fsck asks for nothing.
     #[arg(long = "seals")]
@@ -343,7 +343,7 @@ fn check_post_quantum_store(
         .count();
     writeln!(
         out,
-        "Store: quantum-safe, {} objects, age {}",
+        "Store: {} objects, age {}",
         store.object_count, store.store_age
     )?;
     let not_checked = if args.seals { "" } else { ", not checked" };
@@ -443,7 +443,9 @@ fn check_with_fido2(
     let error = |e: &anyhow::Error| format!("ERROR: {e:#}");
     // How many touches, and why, before the FIDO2 PIN is asked; then each
     // touch numbered (spec 0051 S4).
-    let total = 1 + heads.len();
+    let total = u32::try_from(heads.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(1);
     if !ctx.quiet {
         eprintln!("{}", seals_notice(heads.len()));
     }
@@ -455,15 +457,17 @@ fn check_with_fido2(
         }
     };
     // Each touch says what it checks.
-    let touches = std::cell::Cell::new(0);
+    let touches = std::cell::Cell::new(0u32);
     let purpose = std::cell::RefCell::new(String::from("the credential and the management key"));
     let numbered = || {
         touches.set(touches.get() + 1);
         if !ctx.quiet {
+            // The same wording as every command (spec 0059 S3), with what
+            // the touch checks.
+            let prompt = crate::cli::text::touch_prompt(ctx.family(), Some((touches.get(), total)));
             eprintln!(
-                "Touch your {} ({}/{total}) to check {}…",
-                ctx.family(),
-                touches.get(),
+                "{} to check {}…",
+                prompt.trim_end_matches('…'),
                 purpose.borrow()
             );
         }
@@ -515,7 +519,10 @@ fn check_post_quantum_store(
     _: &Store,
     out: &mut dyn Write,
 ) -> Result<bool> {
-    writeln!(out, "Store: quantum-safe (not supported on Windows yet)")?;
+    writeln!(
+        out,
+        "Store: not supported on Windows yet (only legacy stores are)"
+    )?;
     Ok(false)
 }
 

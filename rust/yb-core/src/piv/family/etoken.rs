@@ -50,6 +50,55 @@ pub fn low_tries_error(left: u8) -> anyhow::Error {
 }
 
 // ---------------------------------------------------------------------------
+// The management key's algorithm and life cycle (spec 0060 S6)
+// ---------------------------------------------------------------------------
+
+/// What yb says of a deactivated management key, in `yb fsck` and when a
+/// command needs the key.
+pub const MANAGEMENT_KEY_DEACTIVATED: &str =
+    "deactivated (unusable): only the issuer can reinitialize it";
+
+/// The error of a command that needs a deactivated management key: it
+/// stops before any authentication (spec 0060 S6).
+pub fn deactivated_error() -> anyhow::Error {
+    YbError::new(format!("the management key is {MANAGEMENT_KEY_DEACTIVATED}"))
+        .why(
+            "a refused key write deactivated the eToken's management key container; every              authentication is now refused",
+        )
+        .fix("only an issuer reinitialization (Thales) can restore the token's PIV administration")
+        .into()
+}
+
+/// Refuse a new management key whose algorithm or length differs from
+/// the eToken's current one, before anything is sent: the token refuses
+/// such a write and deactivates its key for good (spec 0060 S6, tested on
+/// 433RFL61, 2026-12-21).
+pub fn check_same_management_key_algorithm(
+    current: MgmtAlgo,
+    new: MgmtAlgo,
+    new_len: usize,
+) -> Result<()> {
+    if current != new || new_len != current.key_len() {
+        return Err(YbError::new(format!(
+            "an eToken keeps its management key's algorithm and length ({}, {} bytes): yb              won't write a {}-byte {} key",
+            current.name(),
+            current.key_len(),
+            new_len,
+            new.name()
+        ))
+        .why("the token refuses such a write and deactivates its management key for good")
+        .fix(format!(
+            "use a {} key ({} characters or {} hex digits), or a random one",
+            current.name(),
+            current.key_len(),
+            2 * current.key_len()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Key slots and key containers
 // ---------------------------------------------------------------------------
 
@@ -142,12 +191,27 @@ impl PcscSession {
             .ok_or_else(|| anyhow::anyhow!("eToken metadata FF840B: no retry counter"))
     }
 
+    /// Whether the management key container is deactivated (metadata
+    /// `FF840B` tag `8A` not `05`, spec 0060 S6).  A reply without the tag
+    /// counts as active.
+    pub(crate) fn etoken_management_key_deactivated(&mut self) -> Result<bool> {
+        let md = self.admin_metadata(TAG_MGMT)?;
+        Ok(md.state.is_some_and(|state| state != 0x05))
+    }
+
     /// Authenticate the management key with the challenge flow (spec 0054
-    /// S4), after the guard: the card sends a challenge (tag `81`), yb
-    /// returns it encrypted with the key (tag `82`).  A failure costs one
-    /// of 16 tries; the error then says how many are left.
+    /// S4), after the guards: a deactivated key is not tried (spec 0060
+    /// S6), nor one with few tries left; the card sends a challenge (tag
+    /// `81`), yb returns it encrypted with the key (tag `82`).  A failure
+    /// costs one of 16 tries; the error then says how many are left.
     pub(crate) fn etoken_authenticate(&mut self, algo: MgmtAlgo, key: &[u8]) -> Result<()> {
-        let (left, _) = self.etoken_management_key_tries()?;
+        let md = self.admin_metadata(TAG_MGMT)?;
+        if md.state.is_some_and(|state| state != 0x05) {
+            return Err(deactivated_error());
+        }
+        let (left, _) = md
+            .tries()
+            .ok_or_else(|| anyhow::anyhow!("eToken metadata FF840B: no retry counter"))?;
         if left <= MANAGEMENT_KEY_LOW_TRIES && !low_tries_allowed() {
             return Err(low_tries_error(left));
         }
@@ -192,6 +256,18 @@ impl PcscSession {
     /// Replace the management key (PUT DATA `FF840B`): same algorithm and
     /// length only.  The caller authenticated with the current key.
     pub(crate) fn etoken_set_management_key(&mut self, algo: MgmtAlgo, key: &[u8]) -> Result<()> {
+        // The last guard before the write (spec 0060 S6), whatever the
+        // caller checked: the token's own algorithm, and an active key.
+        let md = self.admin_metadata(TAG_MGMT)?;
+        if md.state.is_some_and(|state| state != 0x05) {
+            return Err(deactivated_error());
+        }
+        let current = md
+            .max_or_algo
+            .and_then(|id| u8::try_from(id).ok())
+            .and_then(MgmtAlgo::from_id)
+            .ok_or_else(|| anyhow::anyhow!("eToken metadata FF840B: no algorithm"))?;
+        check_same_management_key_algorithm(current, algo, key.len())?;
         let mut inner = vec![0x80, 0x01, algo.id()];
         inner.extend(encode_tlv(0x90, key));
         let body = encode_tlv_2(0x7F4A, &inner);

@@ -70,5 +70,5 @@ fn post_quantum_management_key(ctx: &Context, store: &Store) -> Result<yb_core::
 
 #[cfg(windows)]
 fn post_quantum_management_key(_: &Context, _: &Store) -> Result<yb_core::Zeroizing<String>> {
-    anyhow::bail!("quantum-safe stores are not supported on Windows yet")
+    anyhow::bail!("this store is not supported on Windows yet (only legacy stores are)")
 }

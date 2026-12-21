@@ -9,13 +9,13 @@
 //! blobs on a security key set up with `yb format`, with yb's guarantees
 //! (`docs/invariants/`).
 //!
-//! Stores come in two kinds (`yubiblob_store_info`): the current one, safe
-//! against future quantum computers because it uses only symmetric
-//! cryptography (`YUBIBLOB_KIND_POST_QUANTUM`, a name kept for the ABI),
-//! and the legacy one, less secure: it relies on public-key cryptography
-//! that is not (yet) quantum-safe (`YUBIBLOB_KIND_LEGACY`).  `yb format`
-//! makes the current kind (on Windows, for now, the legacy kind; spec
-//! 0058).  The library reads and writes both, and prints nothing.
+//! Stores come in two kinds (`yubiblob_store_info`): the store, protected
+//! by the FIDO2 application (`YUBIBLOB_KIND_POST_QUANTUM`, a historical
+//! name kept for the ABI: yb uses no post-quantum algorithm), and the
+//! legacy store, which used ECDH, less secure: it relies on public-key
+//! cryptography that a future quantum computer could break
+//! (`YUBIBLOB_KIND_LEGACY`).  `yb format` makes the store (on Windows, for
+//! now, the legacy store; spec 0058).  The library reads and writes both, and prints nothing.
 //!
 //! Conventions, for every function:
 //! - it returns a `yubiblob_status_t`; results come through out
@@ -153,14 +153,13 @@ pub const YUBIBLOB_FAMILY_YUBIKEY: u32 = 0;
 pub const YUBIBLOB_FAMILY_ETOKEN_FUSION: u32 = 1;
 
 /// `StoreInfo.kind`: a legacy store, protected by the PIV application (the
-/// PIV PIN): less secure, it relies on public-key cryptography that is not
-/// (yet) quantum-safe.  `yb format` no longer makes it, except on Windows
+/// PIV PIN), which used ECDH: less secure, it relies on public-key
+/// cryptography that a future quantum computer could break.  `yb format` no longer makes it, except on Windows
 /// for now (spec 0058).
 pub const YUBIBLOB_KIND_LEGACY: u32 = 0;
-/// `StoreInfo.kind`: a store of the current kind, safe against future
-/// quantum computers because it uses only symmetric cryptography; protected
-/// by the FIDO2 application (the FIDO2 PIN and a touch per blob; spec
-/// 0028).  The name is kept for the ABI.
+/// `StoreInfo.kind`: a store (not a legacy one), protected by the FIDO2
+/// application (the PIN and a touch per blob; spec 0028).  The name is
+/// historical, kept for the ABI: yb uses no post-quantum algorithm.
 pub const YUBIBLOB_KIND_POST_QUANTUM: u32 = 1;
 /// `yubiblob_store` flag: encrypt to the store's key (recommended).
 pub const YUBIBLOB_STORE_ENCRYPT: u32 = 0x1;
@@ -697,7 +696,7 @@ mod post_quantum {
     fn descriptor(store: &Store) -> Outcome<&yb_core::store::Descriptor> {
         store
             .descriptor()
-            .ok_or_else(|| fail(YUBIBLOB_ERR_INTERNAL, "not a quantum-safe store"))
+            .ok_or_else(|| fail(YUBIBLOB_ERR_INTERNAL, "a legacy store"))
     }
 
     type Cache = yb_core::orchestrator::post_quantum::ManagementKeyCache;
@@ -776,7 +775,7 @@ mod post_quantum {
     fn unsupported<T>() -> Outcome<T> {
         Err(fail(
             YUBIBLOB_ERR_INTERNAL,
-            "quantum-safe stores are not supported on Windows yet",
+            "this store is not supported on Windows yet (only legacy stores are)",
         ))
     }
 

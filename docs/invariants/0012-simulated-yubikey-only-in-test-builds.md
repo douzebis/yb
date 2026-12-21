@@ -29,7 +29,7 @@ yb, and the secrets it stores, to a file.
 - The NixOS VM test also runs the packaged `yb` with `YB_FIXTURE` set to
   a nonexistent file and expects success (`nixpkgs/nixos/tests/yb.nix`).
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 The same for the FIDO2 emulator: only a `test-fixture` build has the
 module that reads `YB_FIDO2_SOCKET` (`yb_core::fido2::socket`), and

@@ -321,3 +321,118 @@ fn a_removed_blob_gives_its_memory_back() {
     assert!(yb_core::orchestrator::remove_blob(&mut store, &piv, "big", KEY).unwrap());
     assert_eq!(free(), formatted);
 }
+
+// ---------------------------------------------------------------------------
+// Spec 0060 S6: an eToken keeps its management key's algorithm and length
+// ---------------------------------------------------------------------------
+
+/// The PUT DATA APDUs of the management key (`FF840B`) the token received.
+fn key_writes(piv: &HardwarePiv) -> usize {
+    piv.virtual_etoken_apdus()
+        .iter()
+        .filter(|a| {
+            a.len() > 10
+                && a[..4] == [0x00, 0xDB, 0x3F, 0xFF]
+                && a[5..10] == [0x5C, 0x03, 0xFF, 0x84, 0x0B]
+        })
+        .count()
+}
+
+/// yb never writes a management key of another algorithm or length on an
+/// eToken, whatever asks it: refused before any authentication or write.
+#[test]
+fn yb_never_writes_another_algorithm() {
+    use yb_core::auxiliaries::{enable_pin_protected_management_key, KeySwitch};
+    use yb_core::piv::MgmtAlgo;
+    let piv = token();
+    let aes192 = "a1".repeat(24);
+    let aes256 = "b2".repeat(32);
+    for (key, algo) in [
+        (aes192.as_str(), MgmtAlgo::Aes192),
+        (aes256.as_str(), MgmtAlgo::Aes256),
+        (aes192.as_str(), MgmtAlgo::Tdes),
+    ] {
+        let err = piv.set_management_key(READER, KEY, key, algo).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("keeps its management key's algorithm"),
+            "{err:#}"
+        );
+        let err = enable_pin_protected_management_key(
+            READER,
+            &piv,
+            &KeySwitch {
+                old_key: KEY,
+                old_key_in_printed: false,
+                new_key: key,
+                algo,
+                clearing_legacy_flag: false,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("keeps its management key's algorithm"),
+            "{err:#}"
+        );
+    }
+    // The token's own algorithm and length: written.
+    assert!(piv
+        .set_management_key(READER, KEY, &"c3".repeat(16), MgmtAlgo::Aes128)
+        .is_ok());
+    let state = piv.virtual_etoken_state().unwrap();
+    assert_eq!(state.management_key_state, 0x05, "never deactivated");
+    assert_eq!(state.management_key_tries, 16);
+    assert_eq!(key_writes(&piv), 1, "only the AES-128 key was written");
+    assert!(
+        piv.read_object(READER, 0x5F_C109).is_err(),
+        "PRINTED never written by the refused switches"
+    );
+}
+
+/// A token personalized with an AES-256 management key (spec 0060 S6):
+/// yb uses it, and writes only AES-256 keys.
+#[test]
+fn an_aes256_token_keeps_aes256() {
+    use yb_core::piv::MgmtAlgo;
+    let key256 = "d4".repeat(32);
+    let piv = HardwarePiv::virtual_etoken(VirtualETokenState {
+        management_key: key256.clone(),
+        management_key_alg: 0x0C,
+        ..Default::default()
+    });
+    assert_eq!(
+        piv.management_key_algorithm(READER).unwrap(),
+        MgmtAlgo::Aes256
+    );
+    piv.authenticate_management_key(READER, &key256).unwrap();
+    assert!(piv
+        .set_management_key(READER, &key256, &"e5".repeat(16), MgmtAlgo::Aes128)
+        .is_err());
+    piv.set_management_key(READER, &key256, &"e5".repeat(32), MgmtAlgo::Aes256)
+        .unwrap();
+    assert_eq!(
+        piv.virtual_etoken_state().unwrap().management_key_state,
+        0x05
+    );
+}
+
+/// A deactivated key (spec 0060 S6) is reported and never tried.
+#[test]
+fn a_deactivated_key_is_detected_and_not_tried() {
+    let piv = HardwarePiv::virtual_etoken(VirtualETokenState {
+        management_key_state: 0x04,
+        ..Default::default()
+    });
+    assert!(piv.management_key_deactivated(READER));
+    let err = piv.authenticate_management_key(READER, KEY).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("deactivated (unusable): only the issuer can reinitialize it"),
+        "{err:#}"
+    );
+    let tries = piv
+        .virtual_etoken_apdus()
+        .iter()
+        .filter(|a| a.starts_with(&[0x00, 0x87]))
+        .count();
+    assert_eq!(tries, 0, "no authentication attempted");
+    assert!(!token().management_key_deactivated(READER));
+}

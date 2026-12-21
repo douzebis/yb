@@ -16,7 +16,7 @@ attempts left, FIDO2 reset).  An encrypted blob never can.
 
 - **Legacy stores:** `yb fetch` and `yubiblob_fetch_unencrypted` check
   the signature (no PIN) and never ask for or try the PIV PIN.
-- **Post-quantum stores:** on request (`yb fetch --no-check`,
+- **Stores (not legacy ones):** on request (`yb fetch --no-check`,
   `yubiblob_fetch_unencrypted`), with the checksum only (invariant 0006).
 
 ## Why

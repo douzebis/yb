@@ -12,6 +12,11 @@ SPDX-License-Identifier: MIT
 
 (0057 is left to the NFC spec announced by specs 0054 and 0055.)
 
+**Amended on 2026-12-21 (spec 0059, "No quantum claim"):** yb uses no
+post-quantum algorithm, so its texts no longer claim that the store
+resists quantum computers.  There is "the store" and "the legacy store"
+(which used ECDH); the words and messages below are the amended ones.
+
 ## Problem
 
 yb has two store formats, and presents them as a choice:
@@ -26,10 +31,8 @@ yb has two store formats, and presents them as a choice:
 What is wrong with that:
 
 1. **The name.**  "Post-quantum" suggests post-quantum (public-key)
-   algorithms, such as ML-KEM.  The current mechanism uses none: it is
-   safe against future quantum computers *because it uses only symmetric
-   cryptography*.  The legacy mechanism is the one that relies on
-   public-key cryptography, which is not (yet) quantum-safe.
+   algorithms, such as ML-KEM.  The store uses none.  The legacy store is
+   the one that relies on public-key cryptography that a future quantum computer could break (ECDH).
 2. **The choice.**  There is no reason left to make a legacy store on a
    system where the current mechanism works.  Offering it invites users
    to pick the less secure store, and the non-interactive `yb format`
@@ -47,11 +50,10 @@ What is wrong with that:
   format, README, crate READMEs, man pages, libyubiblob's header
   comments, docs) no longer call stores "post-quantum" or "PQ", and give
   no technical detail of the mechanisms:
-  - the current mechanism: safe against future quantum computers because
-    it uses only symmetric cryptography ("quantum-safe because
-    symmetric", never "secure because symmetric");
-  - the legacy mechanism: less secure, it relies on public-key
-    cryptography that is not (yet) quantum-safe.
+  - the store: protected by the security key's FIDO2 application (no
+    claim about quantum computers: yb uses no post-quantum algorithm);
+  - the legacy store, which used ECDH: less secure, it relies on
+    public-key cryptography that a future quantum computer could break.
 - G2. **One format.**  `yb format`, guided or not, makes stores of the
   current mechanism only, except on Windows (G5).
 - G3. **Legacy stores are still read** (and written, and checked), with a
@@ -84,22 +86,22 @@ What is wrong with that:
 
 ### S1. Words in user-facing texts
 
-- "post-quantum store" becomes "store" where the kind doesn't matter,
-  "quantum-safe store" where it must be told apart (fsck, `ls -l`,
-  Windows refusals), and "legacy store" for the other kind.
+- "post-quantum store" becomes "store", and the other kind "legacy
+  store"; only the legacy store is named where they must be told apart
+  (`ls -l` prints "legacy store", `fsck` "Store: legacy, …").
 - When a text explains the difference, it uses G1's two sentences and
   nothing more technical.  The FIDO2 PIN and the touches stay named:
   users need them.
 - `file(1)`'s descriptions ("yblob post-quantum object store image
-  data") are quoted as `file` prints them: they are registered upstream.
+  data") are quoted as `file` prints them, as the historical name: they
+  are registered upstream.
 
 ### S2. `yb format` on Unix (not Windows)
 
 - **Guided** (bare `yb format` in a terminal): no question about the kind
   of store.  After the device report, the flow says once what it makes
-  (a store safe against future quantum computers, because it uses only
-  symmetric cryptography; protected by the FIDO2 application: the FIDO2
-  PIN and a touch per blob), then continues as spec 0055's flow for the
+  (a store protected by the FIDO2 application: the PIN and a touch per
+  blob), then continues as spec 0055's flow for the
   current mechanism.
 - **Flag-driven** (any format flag, `--yes`, or no terminal): the flow of
   today's `yb format --post-quantum`: the management key from
@@ -111,16 +113,15 @@ What is wrong with that:
 - `--post-quantum`: accepted, hidden, no effect; it no longer counts as a
   format flag (a bare `yb format --post-quantum` in a terminal is guided).
   yb says on standard error: `Warning: --post-quantum is deprecated and
-  has no effect: yb format always makes a quantum-safe store`.
+  has no effect`.
 
 ### S3. `yb format` on Windows
 
 - As before this spec: the legacy format, guided or flag-driven, with
   every legacy flag.  No kind question (none was asked on Windows).
 - Before anything else, the warning: `Warning: on Windows, yb creates
-  legacy stores: less secure, they rely on public-key cryptography that
-  is not (yet) quantum-safe.  Quantum-safe stores come to Windows later
-  (spec 0041).`
+  legacy stores: less secure, they rely on public-key cryptography that a future quantum computer could break.
+  yb's store comes to Windows later (spec 0041).`
 - `--post-quantum`: hidden, no effect, with `Warning: --post-quantum is
   deprecated and has no effect`.
 - Temporary: spec 0041 phase 2 removes S3.
@@ -133,8 +134,8 @@ What is wrong with that:
 - `yb ls`, `fetch`, `store`, `rm` and `fsck` on a legacy store print, on
   standard error, once per command:
   - Unix: `Warning: this is a legacy store: less secure, it relies on
-    public-key cryptography that is not (yet) quantum-safe.  Consider
-    moving its blobs to a new store (yb format).`
+    public-key cryptography that a future quantum computer could break.  Consider moving its blobs to
+    a new store (yb format).`
   - Windows: the first sentence only (no other store is possible there).
 - `--quiet` suppresses it (scripts asked for silence; `yb fsck` still
   says "legacy" in its report).
@@ -146,8 +147,8 @@ What is wrong with that:
 
 - Doc comments only (they become the header's): `YUBIBLOB_KIND_LEGACY`
   and `YUBIBLOB_KIND_POST_QUANTUM` (name kept) described with G1's words;
-  the open flags and statuses that say "post-quantum store" say "a store
-  of the current mechanism" or "quantum-safe store".  ABI version
+  the open flags and statuses that say "post-quantum store" say "a
+  store" (or "not a legacy store").  ABI version
   unchanged.
 
 ### S6. The management key, described as the code does it
@@ -225,16 +226,15 @@ PIV)":
   `store`, `orchestrator`, `report`); yubiblob doc comments.
 - **Warnings, exactly:**
   - legacy store (Unix): `Warning: this is a legacy store: less secure,
-    it relies on public-key cryptography that is not (yet) quantum-safe.
-    Consider moving its blobs to a new store (yb format).`  (Windows: the
+    it relies on public-key cryptography that a future quantum computer could break.  Consider moving
+    its blobs to a new store (yb format).`  (Windows: the
     first sentence.)
-  - `--post-quantum` (Unix): `Warning: --post-quantum is deprecated and
-    has no effect: yb format always makes a quantum-safe store`
-    (Windows: up to "effect").
+  - `--post-quantum`: `Warning: --post-quantum is deprecated and has no
+    effect`.
   - `yb format` on Windows: S3's text.
   - legacy flags (Unix): `--key-slot, --generate, --subject and
     --protect applied to legacy stores, which yb no longer creates`, with
-    `Try: drop them: yb format makes a quantum-safe store`.
+    `Try: drop them: yb format makes a store without them`.
 - **The legacy format stays compiled everywhere** (S3), as public
   functions of the yb library, and its tests (specs 0022, 0023, 0054,
   0055, invariants 0008 and 0009) call `run_legacy` and
@@ -247,10 +247,10 @@ PIV)":
   dev-dependency of that crate); the tier-2 harness's legacy fixtures and
   `pq_*` format tests updated (it runs with `--test-threads 1`: its
   emulator socket is process-wide, as before).
-- **Other words:** `yb fsck` prints `Store: quantum-safe, …`, `yb ls -l`
-  `quantum-safe store`; Windows refusals say `quantum-safe stores are
-  not supported on Windows yet`.  libyubiblob says "store of the current
-  kind".  `yb fsck`'s `a copy, wrapped by FIDO2` (the descriptor's copy)
+- **Other words:** `yb fsck` prints `Store: <n> objects, age <n>`, `yb
+  ls -l` no kind line (a legacy store: `legacy store`); Windows refusals
+  say `this store is not supported on Windows yet (only legacy stores
+  are)`.  libyubiblob says "a store (not a legacy one)".  `yb fsck`'s `a copy, wrapped by FIDO2` (the descriptor's copy)
   is accurate and kept.
 - **Fixed on the way:** `yb rotate-management-key` on a store of the
   current mechanism printed a run of spaces inside its message (a missing

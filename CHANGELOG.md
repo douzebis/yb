@@ -16,7 +16,7 @@ All notable changes to yb are recorded here.  The format follows
 
 - **Thales SafeNet eToken Fusion NFC PIV support** (spec 0054): detected
   next to YubiKeys, listed with its family, printed serial and label;
-  every command works on it (legacy and post-quantum stores, `--protect`,
+  every command works on it (stores and legacy stores, `--protect`,
   rotation, `fsck`, `self-test`), with its own object layout (20 objects
   of up to 32,763 bytes), slot 9D without a certificate, the AES-128
   challenge flow, a guard on the management key's 16 tries
@@ -25,7 +25,7 @@ All notable changes to yb are recorded here.  The format follows
 - **libyubiblob 0.7.0** (ABI version 3, spec 0056): `Device.family` and
   `Device.label`; `yubiblob_open_serial` takes `<family>/<serial>`; a
   session opened with `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY` keeps the
-  post-quantum store's management key (zeroized, locked in memory, still
+  store's management key (zeroized, locked in memory, still
   checked against the card before each use), so unencrypted blobs are
   written and read without a touch; `yubiblob_forget_management_key`.
 - **Qualified serials:** `--serial yubikey/<serial>` or
@@ -38,10 +38,50 @@ All notable changes to yb are recorded here.  The format follows
 
 ### Changed
 
+- **A clearer guided `yb format`** (spec 0059): the first line names the
+  security key and its store, followed by a short status (⚠ factory
+  default, ✔ set, the management key's algorithm, whether a FIDO2 PIN is
+  set); current values are asked only when the device doesn't report
+  them as factory ones (PIV PIN, management key, FIDO2 PIN), checked at
+  once; **one PIN** for PIV and FIDO2 ("yb requires you to set the PIN
+  and FIDO2 PIN to the same value."; `--separate-pins` keeps two); a
+  YubiKey's factory PUK is replaced ("Set the PUK"); an eToken's PUK is
+  never asked nor touched, with a warning instead; factory values are
+  refused unless `--allow-factory-credentials`; the management key is
+  always kept on the device, unlocked by the PIN ("Management key: keep,
+  set, automatic? [k/s/A]", keep only for a key that isn't the factory
+  one); the plan is one sentence, the closing message one; prose is
+  wrapped to the terminal (at most 80 columns), with balanced lines; the
+  SafeNet Authentication Client note only where SAC runs.  New invariant
+  0026: a try is spent only on a value the user gave.
+- **No quantum claim:** yb uses no post-quantum algorithm, so it no
+  longer claims its store resists quantum computers.  There is "the store" and "the legacy store" (which used
+  ECDH): `yb ls -l` prints a kind line only for a legacy store, `yb fsck`
+  prints `Store: <n> objects, age <n>`, and the legacy warning says the
+  legacy store relies on public-key cryptography that a future quantum
+  computer could break.  Identifiers, the ABI and the `file` magic's
+  historical "post-quantum" name are unchanged.
+- **Touch prompts:** one wording per family in every command ("Touch
+  the tip of the eToken…", "Touch your YubiKey…", with " (N of M)" when
+  several touches are needed).  The FIDO2 PIN prompt of `store`,
+  `fetch`, `rm` and `fsck --seals` says "PIN:" (the FIDO2 PIN, with
+  `--separate-pins`).
+- **The management key's algorithm** (spec 0060): a new key's length
+  sets it (16, 24, 32 characters or 32, 48, 64 hex digits: AES-128,
+  AES-192, AES-256); a random key gets the strongest the device supports
+  (AES-256 on a YubiKey from firmware 5.4), in the guided format,
+  `yb format --protect` and `yb rotate-management-key`;
+  `--management-key-algorithm aes128|aes192|aes256|3des` forces one.
+  Random keys come from the operating system's generator.
+- **eToken management key** (spec 0060 S6): yb never writes a key of
+  another algorithm or length than the token's (such a write
+  deactivates the key for good), checked before any APDU whatever the
+  flags; a deactivated key is reported by `yb fsck` ("deactivated
+  (unusable): only the issuer can reinitialize it") and stops every
+  command that needs it before any authentication.
 - **One kind of store** (spec 0058): `yb format`, guided or not, makes
-  only stores that are safe against future quantum computers, because
-  they use only symmetric cryptography (the security key's FIDO2
-  application: the FIDO2 PIN and a touch per blob).  The guided format no
+  only stores protected by the security key's FIDO2 application (the PIN
+  and a touch per blob), never a legacy store.  The guided format no
   longer asks which kind; without flags, a non-interactive `yb format`
   no longer makes a legacy store.  `--post-quantum` is still accepted,
   hidden, with a deprecation warning, and has no effect; `--key-slot`,
@@ -49,15 +89,15 @@ All notable changes to yb are recorded here.  The format follows
   stores, are hidden and refused.
 - **Legacy stores** are still read and written, with a warning once per
   command (not with `--quiet`): they are less secure, as they rely on
-  public-key cryptography that is not (yet) quantum-safe.
-- **Windows, for now:** the current mechanism isn't supported there yet
+  public-key cryptography (ECDH) that a future quantum computer could
+  break.
+- **Windows, for now:** the store isn't supported there yet
   (spec 0041), so `yb format` still makes legacy stores, with a warning,
   and every legacy flag.
 - **Words:** messages, help, man pages and READMEs no longer say
-  "post-quantum": the store is "quantum-safe", the other kind "legacy"
-  (`yb fsck`: `Store: quantum-safe, …`; `yb ls -l`: `quantum-safe
-  store`).  libyubiblob's names, ABI and store format are unchanged;
-  its header's comments use the new words.
+  "post-quantum": there is "the store" and "the legacy store".
+  libyubiblob's names, ABI and store format are unchanged; its header's
+  comments use the new words.
 - **Documentation:** the management key of a store is described as yb
   handles it: a copy in the store's descriptor, decrypted with the FIDO2
   application for each write; and, when the guided format replaced the

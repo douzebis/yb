@@ -35,7 +35,7 @@ possible.
 
 - No `mlock`, no core-dump suppression (spec 0034 non-goals).
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 Also the FIDO2 PIN (`Context`, and the C string given to libfido2),
 every `hmac-secret` output, every key derived from them, and the

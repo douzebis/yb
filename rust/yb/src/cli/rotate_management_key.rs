@@ -19,12 +19,19 @@ use yb_core::{
     Context, SecretOp,
 };
 
+use crate::cli::new_key::KeyRules;
 use crate::cli::util::read_back_hint;
 
 #[derive(Args, Debug, Default)]
-pub struct RotateManagementKeyArgs {}
+pub struct RotateManagementKeyArgs {
+    /// The new key's algorithm: aes128, aes192, aes256 or 3des [default:
+    /// the strongest the device supports: AES-256 on a YubiKey from
+    /// firmware 5.4; an eToken keeps its own].
+    #[arg(long = "management-key-algorithm", value_enum)]
+    pub management_key_algorithm: Option<crate::cli::new_key::AlgorithmArg>,
+}
 
-pub fn run(ctx: &Context, _args: &RotateManagementKeyArgs) -> Result<()> {
+pub fn run(ctx: &Context, args: &RotateManagementKeyArgs) -> Result<()> {
     // A store of the current mechanism uses the device's own key (spec
     // 0028, D7).
     if let StorePresence::Present(store) = StorePresence::probe(&ctx.reader, ctx.piv.as_ref()) {
@@ -35,12 +42,16 @@ pub fn run(ctx: &Context, _args: &RotateManagementKeyArgs) -> Result<()> {
             );
         }
     }
+    // The new key's algorithm: the strongest the device supports, or the
+    // one forced, checked before anything (spec 0060 S2, S3, S6).
+    let rules = KeyRules::for_device(ctx, args.management_key_algorithm.map(|a| a.algo()))
+        .with_context(|| format!("nothing was changed on the {}", ctx.family()))?;
     let (old_key, old_key_in_printed, was_stored) =
         preflight(ctx).with_context(|| format!("nothing was changed on the {}", ctx.family()))?;
 
-    // The switch: spec 0022 B1, keeping the card's algorithm (spec 0021 §3).
+    // The switch: spec 0022 B1.
     let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
-    let algo = piv.management_key_algorithm(reader)?;
+    let algo = rules.random_algo();
     let new_key = generate_random_management_key(algo);
     crate::cli::util::warn_close_sac(ctx);
     enable_pin_protected_management_key(

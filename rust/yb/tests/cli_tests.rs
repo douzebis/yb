@@ -1404,7 +1404,7 @@ mod mgmt_key_tests {
     use yb_core::{KeySource, MgmtAlgo, PivBackend};
 
     #[test]
-    fn format_protect_on_firmware_57_keeps_aes192() {
+    fn format_protect_on_firmware_57_gets_aes256() {
         let ctx = make_ctx(VirtualPiv::from_fixture_yaml(fixtures::AES192).unwrap());
         let args = FormatArgs {
             object_count: Some(DEFAULT_OBJECT_COUNT),
@@ -1416,9 +1416,10 @@ mod mgmt_key_tests {
         };
         format_run(&ctx, &args).unwrap();
 
+        // The strongest algorithm the device supports (spec 0060 S3).
         assert_eq!(
             ctx.piv.management_key_algorithm(&ctx.reader).unwrap(),
-            MgmtAlgo::Aes192
+            MgmtAlgo::Aes256
         );
         let admin = AdminData::parse(&read_admin(&ctx)).unwrap();
         assert_eq!(admin.flags, Some(0x02), "standard (ykman) flag");
@@ -2419,19 +2420,30 @@ mod guided_tests {
         let mut ctx = context(&piv, None);
         // Spec 0055: the YubiKey reports its factory credentials, so no
         // current value is asked; no object count; Enter proceeds.
-        let (outcome, script) = guided(&mut ctx, &[NEW_PIN, NEW_PIN, NEW_PUK, NEW_PUK, ""]);
+        let (outcome, script) = guided(&mut ctx, &[NEW_PIN, NEW_PIN, NEW_PUK, NEW_PUK, "", ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         let text = script.text();
-        assert!(text.contains("The PIV PIN is the factory value"), "{text}");
-        assert!(text.contains("The PUK is the factory value"), "{text}");
-        assert!(!text.contains("Current PIV PIN"), "{text}");
+        assert!(
+            text.contains("  PIV PIN          ⚠ factory default\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  PUK              ⚠ factory default\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("yb requires you to change the PIV PIN."),
+            "{text}"
+        );
+        assert!(text.contains("Set the PUK (8 characters): "), "{text}");
+        assert!(!text.lines().any(|l| l.starts_with("PIV PIN:")), "{text}");
         assert!(!text.contains("Number of objects"), "{text}");
         assert!(
             text.contains(
                 "Plan for YubiKey 99999999:\n\
                  \x20 1. Change PIN\n\
                  \x20 2. Change PUK\n\
-                 \x20 3. Replace the management key with a random one (3DES), kept on the \
+                 \x20 3. Replace the management key with a random one (AES-256), kept on the \
                  YubiKey and unlocked by the PIN\n\
                  \x20 4. Create the store: 32 objects, key slot 0x82\n\
                  \x20 5. Generate a new key in slot 0x82\n"
@@ -2462,7 +2474,7 @@ mod guided_tests {
         let cert_before = piv.read_certificate(&setup.reader, 0x82).unwrap();
         let mut ctx = context(&piv, Some(PIN));
         // Keep the key, confirm with the serial (a blob dies).
-        let (outcome, script) = guided(&mut ctx, &["k", " 88888888 "]);
+        let (outcome, script) = guided(&mut ctx, &["k", "", " 88888888 "]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         let text = script.text();
         assert!(
@@ -2485,7 +2497,7 @@ mod guided_tests {
         let (piv, setup) = formatted_card_with_piv();
         let before = piv.write_count();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["g", "12345678"]);
+        let (outcome, script) = guided(&mut ctx, &["g", "", "12345678"]);
         assert!(is_cancelled(&outcome), "{outcome:?}");
         assert!(script
             .text()
@@ -2495,7 +2507,7 @@ mod guided_tests {
         // The right serial goes through.
         let cert_before = piv.read_certificate(&setup.reader, 0x82).unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, _) = guided(&mut ctx, &["g", "88888888"]);
+        let (outcome, _) = guided(&mut ctx, &["g", "", "88888888"]);
         outcome.unwrap();
         assert_ne!(
             piv.read_certificate(&ctx.reader, 0x82).unwrap(),
@@ -2528,7 +2540,7 @@ mod guided_tests {
         assert_eq!(piv.write_count(), before);
 
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["y", "88888888"]);
+        let (outcome, script) = guided(&mut ctx, &["y", "", "88888888"]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(script
             .text()
@@ -2571,13 +2583,12 @@ mod guided_tests {
         let outcome = guided_run(&mut ctx, &mut script);
         assert!(outcome.is_err(), "the script ends at the second prompt");
         let text = script.text();
-        assert!(text.contains("Not the PIV PIN (2/3 tries left"), "{text}");
-        assert_eq!(
-            text.matches("Current PIV PIN (").count(),
-            2,
-            "asked again\n{text}"
+        assert!(text.contains("Wrong PIV PIN (2 tries left)."), "{text}");
+        assert_eq!(text.matches("PIV PIN: ").count(), 2, "asked again\n{text}");
+        assert!(
+            !text.contains("123456"),
+            "no factory value mentioned: {text}"
         );
-        assert!(!text.contains("[Enter = factory"), "{text}");
         assert_eq!(piv.write_count(), 0);
     }
 
@@ -2587,7 +2598,7 @@ mod guided_tests {
         piv.write_object(&setup.reader, OBJECT_ID_ZERO, b"garbage", MGMT)
             .unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["k", "y"]);
+        let (outcome, script) = guided(&mut ctx, &["k", "", "y"]);
         assert!(is_cancelled(&outcome), "a plain yes is not enough");
         assert!(script
             .text()
@@ -2613,11 +2624,15 @@ mod guided_tests {
         let mut ctx = context(&piv, None);
         ctx.allow_defaults = true;
         ctx.quiet = false;
-        let (outcome, script) = guided(&mut ctx, &[""]);
+        let (outcome, script) = guided(&mut ctx, &["", ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         let text = script.text();
         assert!(!text.contains("Change PIN"), "{text}");
-        assert!(text.contains("The factory PIN/PUK were kept"), "{text}");
+        assert!(
+            !text.contains("yb requires you to change it.\nNew PIV PIN"),
+            "{text}"
+        );
+        assert!(text.contains("You kept the factory PIN and PUK"), "{text}");
         let defaults = detect_default_credentials(&piv.reader_name(), piv.as_ref());
         assert!(defaults.pin && defaults.puk && !defaults.management_key);
     }
@@ -2629,7 +2644,9 @@ mod guided_tests {
         let mut ctx = context(&piv, None);
         let (outcome, script) = guided(
             &mut ctx,
-            &["111111", "111111", NEW_PUK, NEW_PUK, "", NEW_PIN, NEW_PIN],
+            &[
+                "111111", "111111", NEW_PUK, NEW_PUK, "", "", NEW_PIN, NEW_PIN,
+            ],
         );
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(
@@ -2646,7 +2663,7 @@ mod guided_tests {
     fn legacy_flag_is_repaired_and_the_key_kept() {
         let (piv, _) = protected_card_with_piv(&ADMIN_LEGACY);
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["k", ""]);
+        let (outcome, script) = guided(&mut ctx, &["k", "k", ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         assert!(script
             .text()
@@ -2659,16 +2676,17 @@ mod guided_tests {
     }
 
     #[test]
-    fn firmware_57_keeps_aes192() {
+    fn firmware_57_gets_aes256() {
         let piv = Arc::new(VirtualPiv::from_fixture_yaml(fixtures::AES192).unwrap());
         let mut ctx = context(&piv, Some(PIN));
         // The key in slot 0x82 has no certificate: replaced, so the serial.
-        let (outcome, script) = guided(&mut ctx, &["77777777"]);
+        let (outcome, script) = guided(&mut ctx, &["", "77777777"]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
-        assert!(script.text().contains("with a random one (AES-192)"));
+        // A random key gets the strongest algorithm (spec 0060 S2).
+        assert!(script.text().contains("with a random one (AES-256)"));
         assert_eq!(
             piv.management_key_algorithm(&ctx.reader).unwrap(),
-            MgmtAlgo::Aes192
+            MgmtAlgo::Aes256
         );
         assert_ready(&piv, PIN);
     }
@@ -2680,9 +2698,9 @@ mod guided_tests {
         piv.set_management_key(&setup.reader, MGMT, OTHER_KEY, MgmtAlgo::Tdes)
             .unwrap();
         let mut ctx = context(&piv, Some(PIN));
-        // Spec 0055 S5: asked with Enter for the factory key; the user's own
-        // key is replaced only if they say so.
-        let (outcome, script) = guided(&mut ctx, &["k", OTHER_KEY, "y", ""]);
+        // Spec 0059 S1: the key is asked first (the device says it isn't
+        // the factory one); the user keeps it, now kept on the device.
+        let (outcome, script) = guided(&mut ctx, &[OTHER_KEY, "k", "k", ""]);
         outcome.unwrap_or_else(|e| panic!("{e:#}\n{}", script.text()));
         // The fsck hint (spec 0027 §8) is not shown: the flow stores the key.
         assert!(!script.text().contains("rotate-management-key"));
@@ -2753,7 +2771,7 @@ mod guided_tests {
 
         // Same choices in the guided flow: generate, 32 objects; then say no.
         let mut ctx = context(&piv, Some(PIN));
-        let (outcome, script) = guided(&mut ctx, &["g", "no"]);
+        let (outcome, script) = guided(&mut ctx, &["g", "", "no"]);
         assert!(is_cancelled(&outcome));
         assert!(
             script.text().contains(plan),
@@ -2884,7 +2902,7 @@ mod rotation_tests {
     const THIRD_KEY: &str = "d1d2d3d4d5d6d7d8e1e2e3e4e5e6e7e8f1f2f3f4f5f6f7f8";
 
     fn rotate(ctx: &Context) -> anyhow::Result<()> {
-        rotate_run(ctx, &RotateManagementKeyArgs {})
+        rotate_run(ctx, &RotateManagementKeyArgs::default())
     }
 
     fn printed_keys(ctx: &Context) -> PrintedKeys {
@@ -2969,16 +2987,60 @@ mod rotation_tests {
         assert_rotated(&ctx, OTHER_KEY);
     }
 
+    /// Spec 0060 S2, S3: a random key gets the strongest algorithm, or the
+    /// one forced; an algorithm the device lacks is refused before
+    /// anything.
     #[test]
-    fn keeps_aes192() {
+    fn the_strongest_algorithm_or_the_one_forced() {
         let mut ctx = make_ctx(VirtualPiv::from_fixture_yaml(fixtures::AES192).unwrap());
         ctx.management_key = None;
         rotate(&ctx).unwrap();
         assert_eq!(
             ctx.piv.management_key_algorithm(&ctx.reader).unwrap(),
-            MgmtAlgo::Aes192
+            MgmtAlgo::Aes256
         );
         assert_eq!(reopen(&ctx).protection, ProtectionMode::Standard);
+
+        let ctx = reopen(&ctx);
+        rotate_run(
+            &ctx,
+            &RotateManagementKeyArgs {
+                management_key_algorithm: Some(yb::cli::new_key::AlgorithmArg::Aes192),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ctx.piv.management_key_algorithm(&ctx.reader).unwrap(),
+            MgmtAlgo::Aes192
+        );
+
+        // Before firmware 5.4: 3DES only, and AES is refused unwritten.
+        let piv = Arc::new(
+            VirtualPiv::from_fixture_yaml(
+                "identity:\n  serial: 55555555\n  version: \"5.2.7\"\n\
+                 credentials:\n  pin: \"654321\"\n  puk: \"87654321\"\n",
+            )
+            .unwrap(),
+        );
+        let mut ctx = Context::with_backend(piv.clone(), Some(PIN.to_owned()), false).unwrap();
+        ctx.quiet = true;
+        let err = rotate_run(
+            &ctx,
+            &RotateManagementKeyArgs {
+                management_key_algorithm: Some(yb::cli::new_key::AlgorithmArg::Aes256),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("doesn't accept AES-256 management keys"),
+            "{err:#}"
+        );
+        assert_eq!(piv.write_count(), 0);
+        rotate(&ctx).unwrap();
+        assert_eq!(
+            piv.management_key_algorithm(&ctx.reader).unwrap(),
+            MgmtAlgo::Tdes
+        );
     }
 
     #[test]

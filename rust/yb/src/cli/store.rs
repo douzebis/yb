@@ -203,7 +203,7 @@ fn store_post_quantum(
     _: bool,
     _: Compression,
 ) -> Result<()> {
-    bail!("quantum-safe stores are not supported on Windows yet")
+    bail!("this store is not supported on Windows yet (only legacy stores are)")
 }
 
 fn report_stored(ctx: &Context, name: &str, len: usize, encrypted: bool) {

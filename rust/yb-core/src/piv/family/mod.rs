@@ -122,12 +122,52 @@ impl DeviceFamily {
         }
     }
 
+    /// The management key algorithms yb may set on this device, strongest
+    /// first (spec 0060 S5): on a YubiKey, AES-256, AES-192, AES-128 and
+    /// 3DES from firmware 5.4, 3DES only before; on an eToken, its current
+    /// algorithm only (S6: another one deactivates the key).
+    pub fn management_algorithms(self, firmware: &str, current: MgmtAlgo) -> Vec<MgmtAlgo> {
+        match self {
+            Self::YubiKey if firmware_at_least(firmware, (5, 4)) => vec![
+                MgmtAlgo::Aes256,
+                MgmtAlgo::Aes192,
+                MgmtAlgo::Aes128,
+                MgmtAlgo::Tdes,
+            ],
+            Self::YubiKey => vec![MgmtAlgo::Tdes],
+            Self::ETokenFusion => vec![current],
+        }
+    }
+
+    /// The algorithm of a random new management key (spec 0060 S2): the
+    /// strongest the device supports, 3DES only when it is the only one
+    /// (S3: otherwise only when forced).
+    pub fn strongest_management_algorithm(self, firmware: &str, current: MgmtAlgo) -> MgmtAlgo {
+        let algos = self.management_algorithms(firmware, current);
+        algos
+            .iter()
+            .copied()
+            .find(|a| *a != MgmtAlgo::Tdes)
+            .unwrap_or(algos[0])
+    }
+
     /// Whether the token can generate a key in `slot`.
     pub fn can_generate_in(self, slot: u8) -> bool {
         self.profile()
             .generate_slots
             .is_none_or(|slots| slots.contains(&slot))
     }
+}
+
+/// Whether a firmware version ("5.7.1", "v4.00") is at least `min`.
+pub fn firmware_at_least(version: &str, min: (u32, u32)) -> bool {
+    let mut parts = version
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    (major, minor) >= min
 }
 
 impl std::fmt::Display for DeviceFamily {
@@ -152,6 +192,22 @@ mod tests {
             crate::auxiliaries::DEFAULT_MANAGEMENT_KEY
         );
         assert!(DeviceFamily::YubiKey.can_generate_in(0x82));
+    }
+
+    #[test]
+    fn management_algorithms_by_device() {
+        use MgmtAlgo::*;
+        let y = DeviceFamily::YubiKey;
+        assert_eq!(
+            y.management_algorithms("5.4.3", Tdes),
+            [Aes256, Aes192, Aes128, Tdes]
+        );
+        assert_eq!(y.strongest_management_algorithm("5.7.1", Aes192), Aes256);
+        assert_eq!(y.management_algorithms("5.2.7", Tdes), [Tdes]);
+        assert_eq!(y.strongest_management_algorithm("5.2.7", Tdes), Tdes);
+        let e = DeviceFamily::ETokenFusion;
+        assert_eq!(e.management_algorithms("v4.00", Aes128), [Aes128]);
+        assert_eq!(e.strongest_management_algorithm("v4.00", Aes256), Aes256);
     }
 
     #[test]

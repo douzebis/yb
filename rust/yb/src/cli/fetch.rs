@@ -34,7 +34,7 @@ pub struct FetchArgs {
     pub output_dir: Option<PathBuf>,
 
     /// Read unencrypted blobs without any PIN or touch (spec 0044).  On a
-    /// quantum-safe store only their checksum is checked, not their seal
+    /// store only their checksum is checked, not their seal
     /// nor the security key's management key: corruption is detected,
     /// forgery is not.  For a locked security key (blocked or reset FIDO2
     /// PIN).
@@ -209,7 +209,7 @@ fn fetch_post_quantum(
 
 #[cfg(windows)]
 fn fetch_post_quantum(_: &Context, _: &FetchArgs, _: &Store, _: &[String]) -> Result<()> {
-    bail!("quantum-safe stores are not supported on Windows yet")
+    bail!("this store is not supported on Windows yet (only legacy stores are)")
 }
 
 /// `--no-check` refuses encrypted blobs, before anything is fetched.

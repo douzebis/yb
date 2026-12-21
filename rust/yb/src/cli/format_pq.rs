@@ -12,27 +12,26 @@
 //! empty chunks, the descriptor last (D13).
 
 use anyhow::{bail, Context as _, Result};
-use yb_core::auxiliaries::{
-    enable_pin_protected_management_key, generate_random_management_key, is_factory_management_key,
-    KeySwitch, ProtectionMode,
-};
+use yb_core::auxiliaries::is_factory_management_key;
 use yb_core::errors::YbError;
 use yb_core::fido2::{pairing, Device};
 use yb_core::orchestrator::post_quantum::create_post_quantum_store;
-use yb_core::report::StorePresence;
+use yb_core::report::{CardReport, StorePresence};
 use yb_core::{Context, MgmtAlgo, Zeroizing};
 
 use crate::cli::format::{EraseStep, FormatArgs};
-use crate::cli::guided::{nothing_changed, Credentials, Prompter};
+use crate::cli::guided::{
+    apply_management_key, ask_piv_pin, ask_puk, changed_line, choose_management_key, closing,
+    credentials_item, header, kept_factory_item, nothing_changed, plan_sentence, status_block,
+    stop_if_blocked, tell, GuidedOptions, Prompter, Section,
+};
+use crate::cli::new_key::KeyRules;
+use crate::cli::text::short_name;
 use crate::cli::util::quote_name;
-use crate::cli::wizard;
+use crate::cli::wizard::{self, PinKind};
 
 /// yb's minimum for a new FIDO2 PIN (the YubiKey accepts 4).
 const MIN_NEW_PIN: usize = 6;
-
-const PIN_WARNING: &str = "The FIDO2 PIN has no unblocking code: 8 wrong PINs block it for \
-                           good, and only a FIDO2 reset clears it, which destroys this store.  \
-                           Keep backups.";
 
 /// The management key, checked: accepted by the card, not the factory key
 /// (D7).  Returns its algorithm.
@@ -91,14 +90,6 @@ fn apply(
         &*ctx.on_touch,
     )
     .context("formatting the store")?;
-    if !ctx.quiet {
-        eprintln!(
-            "Formatted a quantum-safe store of {object_count} objects on {} {}.  Keep \
-             backups: a FIDO2 or PIV reset destroys it.",
-            ctx.family(),
-            ctx.serial()
-        );
-    }
     Ok(())
 }
 
@@ -113,8 +104,20 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
             "--key-slot, --generate, --subject and --protect applied to legacy stores, which \
              yb no longer creates",
         )
-        .fix("drop them: `yb format` makes a quantum-safe store")
+        .fix("drop them: `yb format` makes a store without them")
         .into());
+    }
+    // The store uses the device's own management key (D7): no new key, so
+    // the algorithm option only gets its check (spec 0060 S3).
+    if let Some(algorithm) = args.management_key_algorithm {
+        KeyRules::for_device(ctx, Some(algorithm.algo()))
+            .with_context(|| nothing_changed(ctx.family()))?;
+        if !ctx.quiet {
+            eprintln!(
+                "Note: --management-key-algorithm has no effect here: the non-guided format \
+                 keeps the device's management key."
+            );
+        }
     }
     let max = ctx.family().profile().store.pq_max_chunks;
     let object_count = args.object_count.unwrap_or(max);
@@ -130,7 +133,7 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     if args.plan {
         println!(
-            "Plan: a quantum-safe store of {object_count} objects on {} {}: create a FIDO2 \
+            "Plan: a store of {object_count} objects on {} {}: create a FIDO2 \
              credential (touch), wrap the management key ({}) with it (touch), erase and \
              write the objects, the descriptor last.",
             ctx.family(),
@@ -157,155 +160,181 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
         &key,
         algo,
         object_count,
-    )
+    )?;
+    if !ctx.quiet {
+        eprintln!(
+            "Formatted a store of {object_count} objects on {} {}.  Keep \
+             backups: a FIDO2 or PIV reset destroys it.",
+            ctx.family(),
+            ctx.serial()
+        );
+    }
+    Ok(())
 }
 
-/// The guided format, once the user gave the PIV credentials (spec
-/// 0055): the management key (a factory key is
-/// replaced by a random one kept on the device, amending D7), the FIDO2
-/// PIN, one plan, one confirmation, then the changes.
+/// The guided format (spec 0059): the device and its store, what yb
+/// makes, the credentials when they are needed (the PIV PIN, the FIDO2
+/// PIN, one new PIN where needed, a YubiKey's factory PUK), the management
+/// key, the plan in one sentence, one confirmation, then the changes and
+/// one closing message.
 pub(crate) fn run_guided(
     ctx: &mut Context,
     p: &mut dyn Prompter,
-    store: &StorePresence,
-    mut credentials: Credentials,
+    opts: &GuidedOptions,
 ) -> Result<()> {
     let family = ctx.family();
-    // 1. The FIDO2 side of this security key.
+    let short = short_name(family);
+    let slot = family.profile().default_key_slot;
+    let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
+    let report = CardReport::build(ctx, slot);
+
+    // 1. The device, its store, its status, what yb makes (spec 0059 S2).
     let device = pairing::open_paired(&ctx.device, ctx.piv_same_family(), &*ctx.on_touch)
         .with_context(|| nothing_changed(family))?;
-
-    // 2. The management key, before the FIDO2 PIN: a key that can't be
-    // used stops the flow first.
-    let key = wizard::management_key(ctx, p)?;
-    let algo = ctx
-        .piv
-        .management_key_algorithm(&ctx.reader)
-        .with_context(|| nothing_changed(family))?;
-    if key.factory {
-        p.say(&format!(
-            "That's the factory management key: yb will replace it with a random one, kept \
-             on the {family} and unlocked by your PIV PIN; you'll never need to type it."
-        ));
-    }
-
-    // 3. The FIDO2 PIN.
+    p.say(&header(ctx, &store));
+    p.say(&status_block(ctx, &report, Some(device.has_pin())));
     p.say("");
-    p.say(PIN_WARNING);
-    let (pin, new_pin) = if device.has_pin() {
-        ctx.check_fido2_pin_attempts(&device)
-            .with_context(|| nothing_changed(family))?;
-        let pin = match ctx.require_fido2_pin()? {
-            Some(pin) => pin,
-            None => Zeroizing::new(p.ask_secret("FIDO2 PIN: ")?),
-        };
-        (pin, false)
+    let pin_words = if opts.separate_pins {
+        "your FIDO2 PIN"
     } else {
-        p.say(&format!("This {family} has no FIDO2 PIN yet: choose one."));
-        let pin = loop {
-            let pin = ask_new_fido2_pin(p)?;
-            if *pin != credentials.final_pin() {
-                break pin;
-            }
-            let answer =
-                p.ask("Same as your PIV PIN: one leaked PIN would open both.  Keep it?  [y/N] ")?;
-            if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-                break pin;
-            }
+        "your PIN"
+    };
+    tell(
+        p,
+        &format!(
+            "yb will create a store protected by the {short}'s FIDO2 application: each secret \
+             needs {pin_words} and a touch."
+        ),
+    );
+    stop_if_blocked(ctx, &report).with_context(|| nothing_changed(family))?;
+    let rules =
+        KeyRules::for_device(ctx, opts.algorithm).with_context(|| nothing_changed(family))?;
+
+    // 2. The current values, when the device doesn't report them as the
+    // factory ones (PIV PIN, management key, FIDO2 PIN), then the new
+    // ones (spec 0059 S1).
+    let (mut credentials, fido2_current, new_fido2, current_key) = {
+        let p = &mut Section::new(p);
+        let (mut credentials, must_change) = ask_piv_pin(ctx, &report, p, opts)?;
+        let current_key = wizard::management_key(ctx, p)?;
+        let fido2_current = if device.has_pin() {
+            Some(wizard::fido2_pin(ctx, &device, p)?)
+        } else {
+            None
         };
-        (pin, true)
+        let new_fido2 = if opts.separate_pins {
+            if must_change {
+                tell(p, "yb requires you to change the PIV PIN.");
+                credentials.new_pin = Some(wizard::new_pin(p, family, PinKind::Piv)?);
+            }
+            // A FIDO2 PIN of its own (spec 0055).
+            match &fido2_current {
+                None => Some(ask_new_fido2_pin(p)?),
+                Some(_) => None,
+            }
+        } else {
+            // One PIN: a factory PIN, no FIDO2 PIN, or two different PINs
+            // need a new common one.
+            let differ = fido2_current
+                .as_ref()
+                .is_none_or(|fido2| **fido2 != credentials.pin);
+            if must_change || differ {
+                tell(
+                    p,
+                    "yb requires you to set the PIN and FIDO2 PIN to the same value.",
+                );
+                credentials.new_pin = Some(wizard::new_pin(p, family, PinKind::Common)?);
+            }
+            None
+        };
+        ask_puk(ctx, &report, p, opts, &mut credentials)?;
+        (credentials, fido2_current, new_fido2, current_key)
     };
 
+    // 3. The management key (spec 0059 S1, spec 0060).
+    let key_plan = choose_management_key(ctx, &mut Section::new(p), &rules, current_key)?;
+
     // 4. Size (the device's maximum, spec 0055 S7), plan, confirmation.
-    let object_count = ctx.family().profile().store.pq_max_chunks;
-    let mut plan = vec![format!("Plan for {family} {}:", ctx.serial())];
-    if credentials.new_pin.is_some() {
-        plan.push("  - change the PIV PIN".to_owned());
+    let object_count = family.profile().store.pq_max_chunks;
+    let mut items: Vec<String> = Vec::new();
+    items.extend(credentials_item(&credentials));
+    if fido2_current.is_none() && opts.separate_pins {
+        items.push("set the FIDO2 PIN".to_owned());
     }
-    if credentials.new_puk.is_some() {
-        plan.push("  - change the PUK".to_owned());
+    items.push(key_plan.plan_item());
+    items.extend(kept_factory_item(&credentials));
+    match EraseStep::from_store(&store) {
+        EraseStep::Blobs(names) => items.push(format!(
+            "erase the current store ({} blob{})",
+            names.len(),
+            if names.len() == 1 { "" } else { "s" }
+        )),
+        EraseStep::Empty | EraseStep::Unreadable => {
+            items.push("erase the current store".to_owned())
+        }
+        EraseStep::NoStore => {}
     }
-    if key.factory {
-        plan.push(format!(
-            "  - replace the factory management key ({}) with a random one, kept on the \
-             {family} and unlocked by your PIV PIN",
-            algo.name()
-        ));
-    } else {
-        plan.push(format!(
-            "  - keep your management key ({}){}",
-            algo.name(),
-            if key.kept {
-                format!(", kept on the {family}")
-            } else {
-                String::new()
-            }
-        ));
-    }
-    if new_pin {
-        plan.push("  - set the FIDO2 PIN".to_owned());
-    }
-    plan.push(format!(
-        "  - create a quantum-safe store of {object_count} objects, protected by the \
-         {family}'s FIDO2 application (two touches)"
+    items.push(format!(
+        "create the store ({object_count} slots, 2 touches)"
     ));
-    plan.push("  - backups are mandatory: a FIDO2 or PIV reset destroys the store".to_owned());
-    if key.factory || key.kept {
-        plan.push(
-            "  - note: with the management key kept on the device, anyone with the PIV PIN \
-             can delete blobs, though not read or forge them"
-                .to_owned(),
-        );
-    }
     p.say("");
-    p.say(&plan.join("\n"));
-    confirm(family, ctx.serial(), store, p)?;
+    tell(p, &plan_sentence(&items));
+    confirm(family, ctx.serial(), &store, p)?;
 
     // 5. Execution (spec 0055 S8): PIN, PUK, management key, FIDO2 PIN,
     // store.
-    let mut done = credentials.apply(ctx, p)?;
-    let key = if key.factory {
-        let new_key = generate_random_management_key(algo);
-        crate::cli::util::warn_close_sac(ctx);
-        enable_pin_protected_management_key(
-            &ctx.reader,
-            ctx.piv.as_ref(),
-            &KeySwitch {
-                old_key: &key.key,
-                old_key_in_printed: false,
-                new_key: &new_key,
-                algo,
-                clearing_legacy_flag: ctx.protection == ProtectionMode::LegacyOrPukBlocked,
-            },
-        )
-        .with_context(|| stopped(&done, family))?;
-        done.push("replacing the management key".to_owned());
-        if !ctx.quiet {
-            p.say(&format!(
-                "Management key replaced, kept on the {family}, unlocked by your PIV PIN."
-            ));
-        }
-        new_key
-    } else {
-        key.key
-    };
-    if new_pin {
-        device
-            .set_pin(&pin)
-            .with_context(|| stopped(&done, family))?;
-        ctx.set_fido2_pin(&pin);
-    }
-    wizard::count_touches(ctx, 2);
-    apply(ctx, &device, &pin, &key, algo, object_count)?;
     if !ctx.quiet {
-        p.say(&format!(
-            "Done.  Keep your PIV PIN, PUK and FIDO2 PIN.  The management key is {}.",
-            if credentials.kept_factory {
-                "on the device (the factory PIN or PUK was kept: change them soon)"
-            } else {
-                "kept on the device: you never need to type it"
+        p.say("");
+    }
+    let mut done = credentials.apply(ctx, p)?;
+    apply_management_key(ctx, p, &key_plan).with_context(|| stopped(&done, family))?;
+    if key_plan.change.is_some() {
+        done.push("changing the management key".to_owned());
+    } else if !key_plan.current.kept {
+        done.push("keeping the management key on the device".to_owned());
+    }
+    let (key, algo) = key_plan.final_key(ctx)?;
+    let fido2_pin: Zeroizing<String> = match (&fido2_current, opts.separate_pins) {
+        (Some(current), true) => current.clone(),
+        (None, true) => new_fido2.expect("asked above"),
+        (current, false) => {
+            let pin = Zeroizing::new(credentials.final_pin().to_owned());
+            match current {
+                None => device.set_pin(&pin),
+                Some(old) if **old != *pin => device.change_pin(old, &pin),
+                Some(_) => Ok(()),
             }
-        ));
+            .with_context(|| stopped(&done, family))?;
+            pin
+        }
+    };
+    if let (None, true) = (&fido2_current, opts.separate_pins) {
+        device
+            .set_pin(&fido2_pin)
+            .with_context(|| stopped(&done, family))?;
+    }
+    ctx.set_fido2_pin(&fido2_pin);
+    if !ctx.quiet {
+        let mut changed = Vec::new();
+        if credentials.new_pin.is_some() {
+            changed.push("PIN");
+        }
+        if credentials.new_puk.is_some() {
+            changed.push("PUK");
+        }
+        if key_plan.change.is_some() {
+            changed.push("management key");
+        }
+        if let Some(line) = changed_line(&changed) {
+            p.say(&line);
+        }
+    }
+    let line = p.line_writer();
+    wizard::count_touches(ctx, 2, line);
+    apply(ctx, &device, &fido2_pin, &key, algo, object_count)?;
+    if !ctx.quiet {
+        p.say("");
+        closing(ctx, p, opts.separate_pins, &credentials.kept_factory);
     }
     Ok(())
 }
@@ -361,7 +390,7 @@ fn confirm(
             }
         }
         None => {
-            let answer = p.ask("Proceed?  [Y/n] ")?;
+            let answer = p.ask("Proceed? [Y/n] ")?;
             if matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
                 p.say("Cancelled: nothing was changed.");
                 return Err(cancelled());

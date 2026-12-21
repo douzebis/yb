@@ -69,7 +69,7 @@ fn legacy_store_warns_once_per_command() {
             stderr
                 .matches(
                     "Warning: this is a legacy store: less secure, it relies on public-key \
-                          cryptography that is not (yet) quantum-safe."
+                          cryptography that a future quantum computer could break."
                 )
                 .count(),
             1,

@@ -30,12 +30,12 @@ by whoever holds the YubiKey.
   (invariant 0023), so `yb store` writes there; guided `yb format` is
   where an eToken's credentials get changed.
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 The PIV PIN and PUK protect nothing there, so the rule above does not
 apply; instead, `yb format` and `yb management-key set` refuse the
 factory management key (D7), and FIDO2 has no factory PIN: a
-post-quantum store cannot be used without one.
+store cannot be used without one.
 
 ## Regression tests
 

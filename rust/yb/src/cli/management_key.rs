@@ -18,7 +18,7 @@ pub struct ManagementKeyArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ManagementKeyCommand {
-    /// Tell yb the security key's new management key (quantum-safe stores),
+    /// Tell yb the security key's new management key (not for legacy stores),
     /// from YB_MANAGEMENT_KEY or a prompt.
     Set,
 }
@@ -31,7 +31,7 @@ pub fn run(ctx: &Context, args: &ManagementKeyArgs) -> Result<()> {
 
 #[cfg(windows)]
 fn set(_: &Context) -> Result<()> {
-    bail!("quantum-safe stores are not supported on Windows yet")
+    bail!("this store is not supported on Windows yet (only legacy stores are)")
 }
 
 #[cfg(not(windows))]
@@ -45,14 +45,15 @@ fn set(ctx: &Context) -> Result<()> {
     let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
     let Some(descriptor) = store.descriptor() else {
         bail!(
-            "`yb management-key set` is for quantum-safe stores; legacy stores keep their key \
-             in PRINTED (`yb rotate-management-key`)"
+            "`yb management-key set` is not for legacy stores: they keep their key in PRINTED \
+             (`yb rotate-management-key`)"
         );
     };
     let key = match ctx.management_key.clone() {
         Some(key) => key,
         None if atty::is(atty::Stream::Stderr) => Zeroizing::new(
-            rpassword::prompt_password("New management key (hex): ")?
+            // Shown as typed (spec 0059 S2): too long to enter blind.
+            crate::cli::util::read_visible_line("New management key (hex): ")?
                 .trim()
                 .to_owned(),
         ),

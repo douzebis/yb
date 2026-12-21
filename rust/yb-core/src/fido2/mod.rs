@@ -251,6 +251,23 @@ impl Device {
         check(unsafe { ffi::fido_dev_set_pin(self.dev, pin.as_ptr().cast(), std::ptr::null()) })
     }
 
+    /// Change the FIDO2 PIN from `old` to `new` (CTAP changePIN).
+    pub fn change_pin(&self, old: &str, new: &str) -> Result<()> {
+        let old = c_pin(old)?;
+        let new = c_pin(new)?;
+        // SAFETY: `dev` is open; both PINs are C strings.
+        check(unsafe { ffi::fido_dev_set_pin(self.dev, new.as_ptr().cast(), old.as_ptr().cast()) })
+    }
+
+    /// Check the FIDO2 PIN, changing nothing (spec 0059 S1): an assertion
+    /// with the PIN, for a credential ID no device has, without a touch.
+    /// The PIN is checked first (getPinToken): a wrong one spends one
+    /// attempt, as any use of it; a right one restores the count.
+    pub fn verify_pin(&self, pin: &str) -> Result<()> {
+        let unknown: [u8; 32] = rand::random();
+        self.find_credential(&[&unknown], pin).map(|_| ())
+    }
+
     /// Create the store's credential (spec 0028, D4): ES256, not resident,
     /// `hmac-secret`, `credProtect` 3.  Needs the PIN and a touch.
     pub fn make_credential(&self, pin: &str) -> Result<Credential> {

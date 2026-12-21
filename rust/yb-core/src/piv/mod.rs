@@ -291,6 +291,13 @@ pub trait PivBackend: Send + Sync {
         crate::context::parse_ec_public_key_from_cert_der(&cert_der)
     }
 
+    /// Whether the management key is deactivated, hence unusable: an
+    /// eToken's key container after a refused key write (metadata `8A`
+    /// not `05`, spec 0060 S6).  Read without authenticating.
+    fn management_key_deactivated(&self, _reader: &str) -> bool {
+        false
+    }
+
     /// The PIN's, PUK's and management key's tries and default status,
     /// without spending a try (spec 0054 S13.4).  The default asks a
     /// YubiKey with GET METADATA (firmware 5.3+); without it, nothing is

@@ -29,7 +29,7 @@ the user never pointed at (the self-test's probe once did, spec 0032).
 - The self-test's NVM probe opens PC/SC itself (on `ctx.reader`); it is
   exercised only on real hardware.
 
-## Post-quantum stores (spec 0028)
+## Stores (spec 0028), not legacy ones
 
 The FIDO2 side too: the FIDO2 device whose serial (Yubico's vendor
 command) is the selected YubiKey's; else the only one, when one YubiKey

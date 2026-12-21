@@ -812,6 +812,10 @@ impl PivBackend for VirtualPiv {
         do_authenticate_management_key(&mut s, old_key_hex)?;
         let new_bytes = hex::decode(new_key_hex).map_err(|e| anyhow!("new key hex: {e}"))?;
         algo.check_key_len(&new_bytes)?;
+        // AES management keys from firmware 5.4 (spec 0060 S5), as the card.
+        if algo != MgmtAlgo::Tdes && !firmware_at_least(&s.version, (5, 4)) {
+            return Err(CardError::status(CardOp::SetMgmtKey, 0x6A, 0x80).into());
+        }
 
         let fault = s.take_fault(|f| {
             matches!(
@@ -918,13 +922,7 @@ impl PivBackend for VirtualPiv {
     }
 }
 
-/// Whether a firmware version string ("5.7.1") is at least `min`.
-fn firmware_at_least(version: &str, min: (u32, u32)) -> bool {
-    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-    let major = parts.next().unwrap_or(0);
-    let minor = parts.next().unwrap_or(0);
-    (major, minor) >= min
-}
+use super::family::firmware_at_least;
 
 // ---------------------------------------------------------------------------
 // Internal helpers

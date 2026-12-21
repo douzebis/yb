@@ -148,7 +148,9 @@ pub fn fido2_state(ctx: &Context) -> Fido2State {
 
 #[cfg(windows)]
 pub fn fido2_state(_: &Context) -> Fido2State {
-    Fido2State::Unreachable("quantum-safe stores are not supported on Windows yet".to_owned())
+    Fido2State::Unreachable(
+        "this store is not supported on Windows yet (only legacy stores are)".to_owned(),
+    )
 }
 
 /// One line of the YubiKey section.
@@ -175,6 +177,9 @@ pub struct CardReport {
     /// The management key's algorithm, where GET METADATA isn't there to
     /// tell it (an eToken).
     pub management_algo: Option<MgmtAlgo>,
+    /// The management key is deactivated (an eToken's key container after
+    /// a refused key write, spec 0060 S6).
+    pub management_key_deactivated: bool,
     /// `None` on firmware without GET METADATA (< 5.3).
     pub pin: Option<CredentialMetadata>,
     pub puk: Option<CredentialMetadata>,
@@ -217,6 +222,7 @@ impl CardReport {
                 firmware: ctx.firmware().to_owned(),
                 credentials: piv.credential_status(reader),
                 management_algo: piv.management_key_algorithm(reader).ok(),
+                management_key_deactivated: piv.management_key_deactivated(reader),
                 pin: None,
                 puk: None,
                 management_key: None,
@@ -239,6 +245,7 @@ impl CardReport {
             firmware: ctx.firmware().to_owned(),
             credentials: CredentialStatus::default(),
             management_algo: None,
+            management_key_deactivated: false,
             pin: metadata(&GET_METADATA_PIN).and_then(|d| parse_credential_metadata(&d).ok()),
             puk: metadata(&GET_METADATA_PUK).and_then(|d| parse_credential_metadata(&d).ok()),
             management_key: metadata(&GET_METADATA_MGMT).and_then(|d| parse_mgmt_metadata(&d).ok()),
@@ -274,10 +281,9 @@ impl CardReport {
     /// is shown on the Key/certificate line when the check did not run;
     /// `None` omits the line.
     pub fn items(&self, key_check_hint: Option<&str>) -> Vec<Item> {
-        let mut pin = credential_item("PIN", self.pin, self.credentials.pin);
-        if self.store == ReportStore::PostQuantum {
-            pin.text.push_str(" — not used by this store");
-        }
+        // One PIN for PIV and FIDO2 (spec 0059): the PIV PIN unlocks the
+        // management key kept on the device, which its own line says.
+        let pin = credential_item("PIN", self.pin, self.credentials.pin);
         let mut items = vec![
             pin,
             credential_item("PUK", self.puk, self.credentials.puk),
@@ -496,6 +502,13 @@ impl CardReport {
     /// for good), where it is kept; whether it is the factory key is
     /// unknown (spec 0054 S8).
     fn etoken_management_key_item(&self) -> Item {
+        if self.management_key_deactivated {
+            return item(
+                "Management key",
+                crate::piv::family::etoken::MANAGEMENT_KEY_DEACTIVATED.to_owned(),
+                Severity::Error,
+            );
+        }
         let mut parts = Vec::new();
         let mut severity = Severity::Ok;
         if let Some((left, max)) = self.credentials.mgmt.tries {
@@ -726,7 +739,7 @@ mod tests {
             text.contains("\nPIV application — holds the store's objects\n"),
             "{text}"
         );
-        assert!(text.contains("— not used by this store"), "{text}");
+        assert!(!text.contains("— not used by this store"), "{text}");
         assert!(
             text.contains("\nFIDO2 application — protects this store\n"),
             "{text}"
