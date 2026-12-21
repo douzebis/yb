@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "clap-complete-rawline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "yb"
-version = "0.9.0-dev"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "atty",
@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "yb-core"
-version = "0.9.0-dev"
+version = "0.8.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "yubiblob"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "p256 0.13.2",

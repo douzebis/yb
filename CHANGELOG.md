@@ -12,6 +12,26 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-21
+
+yb and yb-core 0.8.1; libyubiblob (`yubiblob`) 0.7.1 (ABI version 3,
+unchanged); clap-complete-rawline 0.1.1 (`split_words`, which yb's
+completers use to read the rest of the command line).
+
+### Fixed
+
+- **libyubiblob prints nothing:** a store write no longer draws
+  "Writing objects: [====] 1/1" on the caller's terminal (KeePassYB
+  printed it at each save).  yb-core only reports the progress
+  (`store::set_write_progress`); the `yb` command draws the bar, unless
+  `--quiet`.
+- **`yb` with several keys:** after choosing one in the picker, the
+  command failed with `SCARD_E_SHARING_VIOLATION`: the YubiKey's LED
+  flashing kept the key.  The flashing now stops on selection.
+- **Completion:** TAB while typing a flag no longer queries the keys
+  (0.2 s → 5 ms); blob names are now completed after `-s`/`--serial`
+  (with bash's raw-line completion, they never were).
+
 ## [0.8.0] — 2026-12-21
 
 yb and yb-core 0.8.0; libyubiblob (`yubiblob`) 0.7.0.
