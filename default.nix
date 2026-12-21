@@ -16,12 +16,25 @@ let
   # BASH 5.2.21 — pinned to match the GitHub Actions runner used by clap CI,
   # so that bash shell-integration tests behave identically locally.
   # nixpkgs @ 15ee47600479 is the last commit before the 5.2p21 -> 5.2p26 bump.
+  # Only its bash recipe (5.nix, with its patch list) is used, built with the
+  # pinned nixpkgs: importing that whole nixpkgs would evaluate its old lib,
+  # which recent Nix warns about ("or" as an identifier).  bash 5.2's
+  # old-style C needs C17: GCC 15 defaults to C23.
   # ---------------------------------------------------------------------------
-  pkgs-bash521 = import (fetchTarball {
+  nixpkgs-bash521 = fetchTarball {
     url = "https://github.com/NixOS/nixpkgs/archive/15ee47600479b11a9674252a48c14db8fe0961be.tar.gz";
     sha256 = "0bd54880nvmhc6mc492b544kl45ganc2acqfd91dmi5yyvrkg5qb";
-  }) { };
-  bash521 = pkgs-bash521.bashInteractive;
+  };
+  bash521 =
+    (pkgs.callPackage "${nixpkgs-bash521}/pkgs/shells/bash/5.nix" {
+      interactive = true;
+      withDocs = true;
+    }).overrideAttrs
+      (old: {
+        env = (old.env or { }) // {
+          NIX_CFLAGS_COMPILE = "-std=gnu17";
+        };
+      });
 
   # ---------------------------------------------------------------------------
   # CRANE (Rust build framework)
