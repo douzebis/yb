@@ -15,7 +15,9 @@ use anyhow::{bail, Context as _, Result};
 use yb_core::auxiliaries::is_factory_management_key;
 use yb_core::errors::YbError;
 use yb_core::fido2::{pairing, Device};
-use yb_core::orchestrator::post_quantum::create_post_quantum_store;
+use yb_core::orchestrator::post_quantum::{
+    create_post_quantum_store, prepare_post_quantum_descriptor,
+};
 use yb_core::report::{CardReport, StorePresence};
 use yb_core::{Context, MgmtAlgo, Zeroizing};
 
@@ -281,38 +283,63 @@ pub(crate) fn run_guided(
     tell(p, &plan_sentence(&items));
     confirm(family, ctx.serial(), &store, p)?;
 
-    // 5. Execution (spec 0055 S8): PIN, PUK, management key, FIDO2 PIN,
-    // store.
+    // 5. Execution (spec 0055 S8, spec 0059 S1): the FIDO2 half first, the
+    // two touches with the FIDO2 PIN as it is (set first only where there
+    // is none, which the credential may need), so that a missed touch
+    // changes nothing on the PIV side; then the PIN, the PUK, the
+    // management key and the FIDO2 PIN; then the store.
     if !ctx.quiet {
         p.say("");
     }
-    let mut done = credentials.apply(ctx, p)?;
+    let (key, algo) = key_plan.final_key(ctx)?;
+    let final_pin = Zeroizing::new(credentials.final_pin().to_owned());
+    let mut done: Vec<String> = Vec::new();
+    let touch_pin: Zeroizing<String> = match (&fido2_current, opts.separate_pins) {
+        (Some(current), _) => current.clone(),
+        (None, separate) => {
+            let pin = if separate {
+                new_fido2.clone().expect("asked above")
+            } else {
+                final_pin.clone()
+            };
+            device
+                .set_pin(&pin)
+                .with_context(|| nothing_changed(family))?;
+            done.push("setting the FIDO2 PIN".to_owned());
+            pin
+        }
+    };
+    ctx.set_fido2_pin(&touch_pin);
+    let line = p.line_writer();
+    wizard::count_touches(ctx, 2, line);
+    let descriptor = prepare_post_quantum_descriptor(
+        &device,
+        &touch_pin,
+        &key,
+        algo,
+        object_count,
+        &*ctx.on_touch,
+    )
+    .context("formatting the store")
+    .with_context(|| stopped(&done, family))?;
+
+    done.extend(credentials.apply(ctx, p)?);
     apply_management_key(ctx, p, &key_plan).with_context(|| stopped(&done, family))?;
     if key_plan.change.is_some() {
         done.push("changing the management key".to_owned());
     } else if !key_plan.current.kept {
         done.push("keeping the management key on the device".to_owned());
     }
-    let (key, algo) = key_plan.final_key(ctx)?;
     let fido2_pin: Zeroizing<String> = match (&fido2_current, opts.separate_pins) {
         (Some(current), true) => current.clone(),
-        (None, true) => new_fido2.expect("asked above"),
-        (current, false) => {
-            let pin = Zeroizing::new(credentials.final_pin().to_owned());
-            match current {
-                None => device.set_pin(&pin),
-                Some(old) if **old != *pin => device.change_pin(old, &pin),
-                Some(_) => Ok(()),
-            }
-            .with_context(|| stopped(&done, family))?;
-            pin
+        (Some(old), false) if **old != *final_pin => {
+            device
+                .change_pin(old, &final_pin)
+                .with_context(|| stopped(&done, family))?;
+            final_pin.clone()
         }
+        _ => touch_pin.clone(),
     };
-    if let (None, true) = (&fido2_current, opts.separate_pins) {
-        device
-            .set_pin(&fido2_pin)
-            .with_context(|| stopped(&done, family))?;
-    }
     ctx.set_fido2_pin(&fido2_pin);
     if !ctx.quiet {
         let mut changed = Vec::new();
@@ -329,9 +356,9 @@ pub(crate) fn run_guided(
             p.say(&line);
         }
     }
-    let line = p.line_writer();
-    wizard::count_touches(ctx, 2, line);
-    apply(ctx, &device, &fido2_pin, &key, algo, object_count)?;
+    yb_core::store::Store::format_post_quantum(&ctx.reader, ctx.piv.as_ref(), descriptor, &key)
+        .context("formatting the store")
+        .with_context(|| stopped(&done, family))?;
     if !ctx.quiet {
         p.say("");
         closing(ctx, p, opts.separate_pins, &credentials.kept_factory);

@@ -269,9 +269,9 @@ Ready to: set the PIN, change the management key (AES-128, automatic),
 and create the store (19 slots, 2 touches).
 Proceed? [Y/n] ⏎
 
-PIN and management key changed.
 Touch the tip of the eToken (1 of 2)…
 Touch the tip of the eToken (2 of 2)…
+PIN and management key changed.
 
 {DONE_ETOKEN}"
     )
@@ -310,9 +310,9 @@ Ready to: set the PIN and the PUK, change the management key
 (AES-256, automatic), and create the store (32 slots, 2 touches).
 Proceed? [Y/n] ⏎
 
-PIN, PUK and management key changed.
 Touch your YubiKey (1 of 2)…
 Touch your YubiKey (2 of 2)…
+PIN, PUK and management key changed.
 
 {DONE_YUBIKEY}"
     )
@@ -1023,4 +1023,35 @@ fn touch_prompts_are_the_same_in_every_command() {
         "Touch your YubiKey…"
     );
     drop(fido2);
+}
+
+/// Spec 0059 S1: the FIDO2 half (the two touches) comes before any PIV
+/// change, so a touch that never comes (here refused) leaves the PIV
+/// side as it was: factory PIN, PUK and management key, nothing in
+/// PRINTED, no store; the FIDO2 PIN as it was too.
+#[test]
+fn a_missed_touch_changes_nothing_on_the_piv_side() {
+    let fido2 = Fido2::start(None);
+    fido2.set_pin(FIDO2_PIN);
+    fido2.server.set_touch(false);
+    let piv = etoken(VirtualETokenState::default());
+    let mut ctx = context(piv.clone());
+    let mut script = Script::new(&ETOKEN_ANSWERS);
+    let outcome = guided(&mut ctx, &mut script, &GuidedOptions::default());
+    let err = format!(
+        "{:#}",
+        outcome.expect_err("a refused touch fails the format")
+    );
+    assert!(err.contains("nothing was changed"), "{err}");
+
+    let state = piv.virtual_etoken_state().unwrap();
+    assert_eq!(state.pin, "123456", "the PIN unchanged");
+    assert_eq!(state.puk, "12345678");
+    assert_eq!(
+        state.management_key, ETOKEN_FACTORY_KEY,
+        "the key unchanged"
+    );
+    assert!(!state.objects.contains_key("5fc109"), "nothing in PRINTED");
+    assert!(Store::from_device(VIRTUAL_ETOKEN_READER, piv.as_ref()).is_err());
+    fido2.device().verify_pin(FIDO2_PIN).unwrap();
 }

@@ -178,9 +178,9 @@ without a FIDO2 PIN shows "⚠ not set" and no "FIDO2 PIN:" line):
     (AES-256, automatic), and create the store (32 slots, 2 touches).
     Proceed? [Y/n] ⏎
 
-    PIN, PUK and management key changed.
     Touch your YubiKey (1 of 2)…
     Touch your YubiKey (2 of 2)…
+    PIN, PUK and management key changed.
 
     Done: a yb store on YubiKey 99999999.
     Your PIN protects it.  If the PIN is lost or blocked, or the YubiKey is reset,
@@ -212,9 +212,9 @@ A factory eToken whose FIDO2 PIN is set (without one: "⚠ not set" and no
     and create the store (19 slots, 2 touches).
     Proceed? [Y/n] ⏎
 
-    PIN and management key changed.
     Touch the tip of the eToken (1 of 2)…
     Touch the tip of the eToken (2 of 2)…
+    PIN and management key changed.
 
     Done: a yb store on eToken Fusion VIRT0001.
     Your PIN protects it.  If the PIN is lost or blocked, or the eToken is reset,

@@ -615,6 +615,32 @@ pub fn create_post_quantum_store(
 ) -> Result<Store> {
     piv.authenticate_management_key(reader, management_key)
         .context("the management key is not the card's")?;
+    let descriptor = prepare_post_quantum_descriptor(
+        fido2,
+        pin,
+        management_key,
+        mgmt_algo,
+        object_count,
+        on_touch,
+    )?;
+    Store::format_post_quantum(reader, piv, descriptor, management_key)
+}
+
+/// The FIDO2 half of a new store (spec 0028, D13; spec 0059 S1): the
+/// credential (one touch), then `management_key` wrapped by its K2 (one
+/// touch), as a descriptor ready for `Store::format_post_quantum`.  It
+/// touches nothing on the PIV side, so the guided format runs it before
+/// changing the PIN or the management key: a missed touch then leaves the
+/// device as it was.  `management_key` is the key the store will use (hex),
+/// which need not be the card's yet.
+pub fn prepare_post_quantum_descriptor(
+    fido2: &fido2::Device,
+    pin: &str,
+    management_key: &str,
+    mgmt_algo: MgmtAlgo,
+    object_count: u8,
+    on_touch: &dyn Fn(),
+) -> Result<Descriptor> {
     let key_bytes = Zeroizing::new(hex::decode(management_key).context("management key hex")?);
     if key_bytes.len() != mgmt_algo.key_len() {
         bail!("the management key does not fit its algorithm");
@@ -634,5 +660,5 @@ pub fn create_post_quantum_store(
     let (nonce, wrapped) = wrap_management_key(k2[0].as_ref(), &descriptor.wrap_ad(), &key_bytes)?;
     descriptor.mgmt_nonce = nonce;
     descriptor.mgmt_wrapped = wrapped;
-    Store::format_post_quantum(reader, piv, descriptor, management_key)
+    Ok(descriptor)
 }
