@@ -84,14 +84,18 @@ take the YubiKey's lock, and could disturb KeePassYB's saves.
   `PATH`.
 
 `yb format` explains what it will do and asks before changing anything.
-It sets up yb's store in the YubiKey's PIV application, a key in slot 0x82,
-and has the YubiKey keep its management key, unlocked by your PIN.  It
-offers to change a factory-default PIN and PUK.  It does not touch other
-PIV slots (e.g. an SSH key in 9a), nor FIDO2, OTP or OATH.
+It sets up yb's store in the YubiKey's PIV application, protected by its
+FIDO2 application: safe against future quantum computers, because it uses
+only symmetric cryptography (see yb's README).  Saving then needs the
+FIDO2 PIN and a touch.  It changes a factory-default PIV PIN and PUK,
+replaces a factory management key with a random one kept on the YubiKey,
+unlocked by your PIV PIN, and sets the FIDO2 PIN if there is none.  It
+does not touch other PIV slots (e.g. an SSH key in 9a), nor other FIDO2
+credentials, OTP or OATH.
 
-`yb format --post-quantum` makes a store protected by the YubiKey's FIDO2
-application instead (see yb's README): saving then needs the FIDO2 PIN
-and a touch.
+A legacy store, made by an earlier yb (or by yb on Windows, for now),
+still works, but is less secure: it relies on public-key cryptography
+that is not (yet) quantum-safe.
 
 ## 3. Create a database on the YubiKey
 
@@ -105,7 +109,7 @@ KeePassXC without interfering):
 **Database → New Database…**, then go through the wizard as usual (name,
 encryption settings, master password).  When it saves, KeePassYB asks
 where: choose **On the YubiKey…**, accept or change the proposed name
-(`.kdbx` is added), and enter the YubiKey's PIN.  The database now lives
+(`.kdbx` is added), and enter the YubiKey's FIDO2 PIN.  The database now lives
 on the YubiKey; `yb ls -l` lists it.
 
 To put an existing database on the YubiKey instead, open it, then
@@ -148,7 +152,7 @@ it replaces a database of the same name without asking).
 To check: add an entry, quit KeePassYB, start it again and reopen
 `Test.kdbx` from the YubiKey: the entry is there.
 
-On a post-quantum store, KeePassYB can also keep the master password on
+On a store of the current mechanism (not a legacy one), KeePassYB can also keep the master password on
 the YubiKey ("Remember the master password on this YubiKey" in the
 unlock dialog), so that the database opens with the FIDO2 PIN and a touch
 instead (a trade-off: the master password then no longer adds a separate

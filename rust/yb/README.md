@@ -12,10 +12,12 @@ SPDX-License-Identifier: MIT
 [![license](https://img.shields.io/crates/l/yb.svg)](https://github.com/douzebis/yb/blob/main/LICENSES/MIT.txt)
 
 yb keeps small files (API tokens, SSH or GPG keys, a password database)
-on a YubiKey 5, in its PIV data objects: about 50 KB in all.  Each blob
-is encrypted with a key that never leaves the YubiKey, or derived by it,
-and signed or sealed by it, so that tampering is detected before use.  No copy needs to stay on the
-computer: the secret travels with the YubiKey.
+on a YubiKey 5 (or a Thales eToken Fusion), in its PIV data objects:
+about 50 KB in all.  The store is safe against future quantum computers,
+because it uses only symmetric cryptography: each blob is encrypted with a
+key the YubiKey computes, with its FIDO2 PIN and a touch, and sealed by
+it, so that tampering is detected before use.  No copy needs to stay on
+the computer: the secret travels with the YubiKey.
 
 ## Example
 
@@ -25,7 +27,8 @@ $ echo "s3cr3t" | yb store -n api-token
 Stored 'api-token' (7 bytes, encrypted)
 $ yb store notes.txt
 Stored 'notes.txt' (7 bytes, encrypted)
-$ yb ls -l                       # no PIN needed: signatures checked with the certificate
+$ yb ls -l                       # no PIN, no touch: checksums checked
+quantum-safe store
 -  1  Oct 18 19:20       7  api-token
 -  1  Oct 18 19:20       7  notes.txt
 $ yb fetch -p api-token
@@ -34,17 +37,17 @@ $ yb rm notes.txt
 Removed 'notes.txt'
 ```
 
-The PIN is asked only when needed (writing, decrypting), at a prompt, or
-from `YB_PIN` or `--pin-stdin` for scripts.
+The FIDO2 PIN is asked only when needed (writing, decrypting), at a
+prompt, or from `YB_PIN` or `--pin-stdin` for scripts; each blob written
+or read needs a touch.
 
 ## Features
 
-- **Two kinds of store:**
-  - **legacy** (`yb format`): P-256 ECDH and AES-256-GCM, ECDSA
-    signatures, the PIV PIN;
-  - **post-quantum** (`yb format --post-quantum`): keys derived by the
-    YubiKey's FIDO2 application (`hmac-secret`), the FIDO2 PIN and one
-    touch per blob.
+- **Quantum-safe:** the store uses only symmetric cryptography, so it
+  stays safe against future quantum computers.
+- **Legacy stores** of earlier versions are still read and written, with
+  a warning: they are less secure, as they rely on public-key
+  cryptography that is not (yet) quantum-safe.
 - **Safe writes:** a YubiKey pulled out mid-write keeps the previous
   version; several programs using one YubiKey at once get the outcome of
   running one at a time.
@@ -78,8 +81,9 @@ libraries:
 | macOS (Homebrew) | built in | `libfido2` |
 
 On Linux, PC/SC's daemon (`pcscd`) must be running.  Also packaged in
-nixpkgs (`yb`); on Windows, a preview for legacy stores, on the
-[release page](https://github.com/douzebis/yb/releases).
+nixpkgs (`yb`); on Windows, a preview, on the
+[release page](https://github.com/douzebis/yb/releases): it makes and
+reads legacy stores only, until quantum-safe stores come to Windows.
 
 ## Which crate?
 

@@ -38,8 +38,8 @@ pub enum Fido2Error {
     #[error("3 wrong FIDO2 PINs in a row: unplug and replug the security key")]
     PinAuthBlocked,
     #[error(
-        "the FIDO2 PIN is blocked: only a FIDO2 reset clears it, which destroys \
-         post-quantum stores"
+        "the FIDO2 PIN is blocked: only a FIDO2 reset clears it, which destroys the \
+         store"
     )]
     PinBlocked,
     #[error("no FIDO2 PIN is set on this security key")]
@@ -48,7 +48,7 @@ pub enum Fido2Error {
     NoCredential,
     #[error(
         "only {0} FIDO2 PIN attempts left; a blocked FIDO2 PIN cannot be unblocked, and \
-         would destroy post-quantum stores.  Make sure of your PIN, then retry with \
+         would destroy the store.  Make sure of your PIN, then retry with \
          --allow-low-pin-attempts"
     )]
     FewAttempts(u32),

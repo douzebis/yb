@@ -19,6 +19,8 @@ opensk = { version = "0.1", features = ["std"] }
 [dev-dependencies]
 yb-core  = { path = "../yb-core", features = ["test-utils", "test-fixture"] }
 yubiblob = { path = "../yubiblob", features = ["test-fixture"] }
+# The guided `yb format`, run in-process with scripted answers (spec 0058).
+yb       = { path = "../yb" }
 anyhow   = "1"
 rand     = "0.8"
 tempfile = "3"

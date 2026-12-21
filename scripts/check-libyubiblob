@@ -6,17 +6,16 @@
 
 # libyubiblob from C (spec 0039): install the library with cargo-c into a
 # temporary prefix, compile yubiblob/tests/c/smoke.c through its pkg-config
-# file, and run it on a YubiKey simulated in a file, set up by the real
-# `yb format` (both built with the test-fixture feature, which honors
-# YB_FIXTURE; never in a shipped build).
+# file, and run it on a YubiKey simulated in a file, holding a legacy store
+# made with yb-core (`yb format` no longer makes legacy stores, spec 0058),
+# with the library built with the test-fixture feature, which honors
+# YB_FIXTURE (never in a shipped build).
 #
 # Run from the repository root, in the dev shell (cargo-c, a C compiler).
 set -euo pipefail
 cd "$(dirname "$0")/../rust"
 
 target=target/capi-test
-cargo build -q -p yb --release --features test-fixture --target-dir "$target"
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp yb-core/tests/fixtures/with_key.yaml "$work/card.yaml"
@@ -24,7 +23,8 @@ chmod u+w "$work/card.yaml"
 export YB_FIXTURE=$work/card.yaml
 # The set-up the library assumes: a store, the management key kept on the
 # YubiKey behind the PIN (with_key.yaml: PIN 654321).
-YB_PIN=654321 "$target/release/yb" --quiet --allow-defaults format --generate --protect
+cargo run -q -p yb-core --release --features virtual-piv --example legacy_store_fixture \
+    --target-dir "$target" -- "$work/card.yaml" 654321
 
 # Installed as a distribution would (versioned library, header, pkg-config
 # file), into a temporary prefix; compiled through the pkg-config file.

@@ -172,6 +172,89 @@ pub fn unwrap_management_key(descriptor: &Descriptor, k2: &[u8]) -> Result<Zeroi
     Ok(Zeroizing::new(hex::encode(key.as_slice())))
 }
 
+/// A library session's management key and the FIDO2 output that unwraps
+/// it (spec 0056 S5), kept so that later writes of unencrypted blobs need no
+/// assertion.  Tied to one store (its credential and management-key salt);
+/// zeroized when cleared or dropped; its bytes locked against swapping
+/// where the platform allows.  Every use still authenticates the key to the
+/// card (invariant 0015).
+#[derive(Default)]
+pub struct ManagementKeyCache {
+    inner: std::cell::RefCell<Option<Box<Cached>>>,
+}
+
+/// The FIDO2 output that unwraps the management key, and the key.
+type CachedSecrets = (Zeroizing<[u8; 32]>, Zeroizing<String>);
+
+/// The cached secrets, in one boxed buffer so that its address is stable
+/// for `mlock`.
+struct Cached {
+    credential_id: Vec<u8>,
+    mgmt_salt: [u8; SALT_LEN],
+    k2_mgmt: Zeroizing<[u8; 32]>,
+    key: Zeroizing<String>,
+}
+
+impl Cached {
+    fn lock(&self) {
+        #[cfg(unix)]
+        // SAFETY: the pointer and length cover this boxed value, alive
+        // until `unlock` in `Drop`; mlock failing only leaves it unlocked.
+        unsafe {
+            libc::mlock((self as *const Self).cast(), std::mem::size_of::<Self>());
+            libc::mlock(self.key.as_ptr().cast(), self.key.capacity());
+        }
+    }
+}
+
+impl Drop for Cached {
+    fn drop(&mut self) {
+        // The Zeroizing fields zeroize themselves; then unlock.
+        #[cfg(unix)]
+        // SAFETY: as in `lock`.
+        unsafe {
+            libc::munlock((self as *const Self).cast(), std::mem::size_of::<Self>());
+            libc::munlock(self.key.as_ptr().cast(), self.key.capacity());
+        }
+    }
+}
+
+impl ManagementKeyCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a key is cached.
+    pub fn is_filled(&self) -> bool {
+        self.inner.borrow().is_some()
+    }
+
+    /// Drop the cached key, zeroized.
+    pub fn clear(&self) {
+        self.inner.borrow_mut().take();
+    }
+
+    fn get(&self, descriptor: &Descriptor) -> Option<CachedSecrets> {
+        let cached = self.inner.borrow();
+        let c = cached.as_ref()?;
+        (c.credential_id == descriptor.credential_id && c.mgmt_salt == descriptor.mgmt_salt)
+            .then(|| (c.k2_mgmt.clone(), c.key.clone()))
+    }
+
+    fn put(&self, descriptor: &Descriptor, k2_mgmt: &[u8], key: &Zeroizing<String>) {
+        let mut k2 = Zeroizing::new([0u8; 32]);
+        k2.copy_from_slice(&k2_mgmt[..32]);
+        let cached = Box::new(Cached {
+            credential_id: descriptor.credential_id.clone(),
+            mgmt_salt: descriptor.mgmt_salt,
+            k2_mgmt: k2,
+            key: key.clone(),
+        });
+        cached.lock();
+        *self.inner.borrow_mut() = Some(cached);
+    }
+}
+
 /// The protection of a post-quantum store, for one command: the open FIDO2
 /// device, the FIDO2 PIN, and what to do before each touch.
 pub struct PostQuantumProtection<'a> {
@@ -185,6 +268,11 @@ pub struct PostQuantumProtection<'a> {
     /// Called when an assertion is over: the YubiKey was touched, or the
     /// touch was refused or timed out (spec 0051 S5).
     pub on_touched: &'a dyn Fn(),
+    /// A library session's cache (spec 0056 S5): filled by every
+    /// assertion; with it, unencrypted blobs are written and read with the
+    /// management-key salt, and need no assertion.  `None`: one assertion
+    /// per blob, as `yb` does.
+    pub cache: Option<&'a ManagementKeyCache>,
 }
 
 impl PostQuantumProtection<'_> {
@@ -202,7 +290,31 @@ impl PostQuantumProtection<'_> {
         let k2_mgmt = outputs.pop().expect("two outputs");
         let k2 = outputs.pop().expect("two outputs");
         let management_key = self.checked_management_key(k2_mgmt.as_ref())?;
+        if let Some(cache) = self.cache {
+            cache.put(self.descriptor, k2_mgmt.as_ref(), &management_key);
+        }
         Ok((k2, management_key))
+    }
+
+    /// The cached management key and its FIDO2 output, still accepted by
+    /// the card (invariant 0015); a key the card refuses is dropped, and the
+    /// error says why.
+    fn cached(&self) -> Result<Option<CachedSecrets>> {
+        let Some(cache) = self.cache else {
+            return Ok(None);
+        };
+        let Some((k2_mgmt, key)) = cache.get(self.descriptor) else {
+            return Ok(None);
+        };
+        if self
+            .piv
+            .authenticate_management_key(self.reader, &key)
+            .is_err()
+        {
+            cache.clear();
+            return Err(IntegrityError::ManagementKeyMismatch.into());
+        }
+        Ok(Some((k2_mgmt, key)))
     }
 
     /// The management key unwrapped with `k2_mgmt`, after the card accepts
@@ -218,6 +330,9 @@ impl PostQuantumProtection<'_> {
     /// The management key alone (`yb rm`, `yb fsck`): one assertion, one
     /// touch, checked against the card.
     pub fn management_key(&self) -> Result<Zeroizing<String>> {
+        if let Some((_, key)) = self.cached()? {
+            return Ok(key);
+        }
         (self.on_touch)();
         let outputs = self.fido2.hmac_secret(
             &self.descriptor.credential_id,
@@ -225,7 +340,12 @@ impl PostQuantumProtection<'_> {
             self.pin,
         );
         (self.on_touched)();
-        self.checked_management_key(outputs?[0].as_ref())
+        let outputs = outputs?;
+        let key = self.checked_management_key(outputs[0].as_ref())?;
+        if let Some(cache) = self.cache {
+            cache.put(self.descriptor, outputs[0].as_ref(), &key);
+        }
+        Ok(key)
     }
 }
 
@@ -247,8 +367,19 @@ impl Protection for PostQuantumProtection<'_> {
         plain_size: u32,
         mtime: u32,
     ) -> Result<Protected> {
-        let salt: [u8; SALT_LEN] = rand::random();
-        let (k2, management_key) = self.assert(&salt)?;
+        // With the session's cache, an unencrypted blob takes the
+        // management-key salt: its seal key and the key wrapping the
+        // management key derive from the same output, with separate HKDF
+        // labels, so no assertion is needed (spec 0056 S5).
+        let cached = if encrypt { None } else { self.cached()? };
+        let (salt, k2, management_key) = match cached {
+            Some((k2_mgmt, key)) => (self.descriptor.mgmt_salt, k2_mgmt, key),
+            None => {
+                let salt: [u8; SALT_LEN] = rand::random();
+                let (k2, key) = self.assert(&salt)?;
+                (salt, k2, key)
+            }
+        };
         let key_byte = if encrypt { FLAG_ENCRYPTED } else { 0 };
         let stored_size = if encrypt {
             payload.len() + PQ_ENCRYPTION_OVERHEAD
@@ -317,8 +448,18 @@ impl Protection for PostQuantumProtection<'_> {
         if checksum(&meta_b, stored).ct_eq(&t.checksum).unwrap_u8() != 1 {
             return Err(IntegrityError::Corrupted(name.clone()).into());
         }
-        // 2. The management key, then the seal (PIN, touch).
-        let (k2, _management_key) = self.assert(&t.salt)?;
+        // 2. The management key, then the seal (PIN, touch); a blob sealed
+        // with the management-key salt, with the session's cache: no
+        // assertion (spec 0056 S5).
+        let cached = if !encrypted && t.salt == self.descriptor.mgmt_salt {
+            self.cached()?
+        } else {
+            None
+        };
+        let k2 = match cached {
+            Some((k2_mgmt, _key)) => k2_mgmt,
+            None => self.assert(&t.salt)?.0,
+        };
         if !encrypted {
             let expected = seal(k2.as_ref(), &t.checksum);
             let ok = t.seal.is_some_and(|s| expected.ct_eq(&s).unwrap_u8() == 1);

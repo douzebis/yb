@@ -58,6 +58,7 @@ fn post_quantum_store_on_an_etoken() {
         pin: PIN,
         on_touch: &|| {},
         on_touched: &|| {},
+        cache: None,
     };
     let secret: Vec<u8> = (0..25_000u32).map(|i| (i * 13 % 256) as u8).collect();
     let mut store = Store::from_device(READER, &piv).unwrap();

@@ -36,9 +36,12 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 ## Features
 
 - **Two kinds of store:**
-  - **legacy:** P-256 ECDH and AES-256-GCM, with ECDSA signatures;
-  - **post-quantum:** symmetric keys derived by the YubiKey's FIDO2
-    application (`hmac-secret`), one touch per blob.
+  - **the current one:** safe against future quantum computers, because
+    it uses only symmetric cryptography; the FIDO2 PIN and one touch per
+    blob;
+  - **legacy:** less secure, it relies on public-key cryptography that
+    is not (yet) quantum-safe; still read and written, and made by
+    `yb format` on Windows only, for now.
 - **Blobs** of any content, compressed when it helps (brotli or xz),
   listed with their sizes and modification times.
 - **PINs only when needed:** listing needs none; writing and decrypting
@@ -50,9 +53,8 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 
 ## Example
 
-The YubiKey must first be set up with `yb format --post-quantum` (from
-the [`yb`](https://crates.io/crates/yb) command), with its FIDO2 PIN
-set.
+The YubiKey must first be set up with `yb format` (from the
+[`yb`](https://crates.io/crates/yb) command).
 
 ```rust,no_run
 use yb_core::{orchestrator, store::Store, Compression, Context, ContextOptions, OutputOptions};
@@ -60,7 +62,7 @@ use yb_core::{orchestrator, store::Store, Compression, Context, ContextOptions, 
 fn main() -> anyhow::Result<()> {
     let mut ctx = Context::new(
         ContextOptions::default(),
-        Box::new(|| Ok(None)),     // no PIV PIN: not used by a post-quantum store
+        Box::new(|| Ok(None)),     // no PIV PIN: not used by this kind of store
         Box::new(|_, _| Ok(None)), // the only YubiKey connected
         OutputOptions::default(),
     )?;
@@ -68,7 +70,7 @@ fn main() -> anyhow::Result<()> {
     ctx.on_touch = Box::new(|| eprintln!("Touch your YubiKey…"));
 
     let mut store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
-    let descriptor = store.descriptor().cloned().expect("a post-quantum store");
+    let descriptor = store.descriptor().cloned().expect("a store of the current kind");
     let session = ctx.post_quantum_session()?; // asks for the FIDO2 PIN, once
     let protection = session.protection(&ctx, &descriptor);
 
@@ -97,7 +99,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-Legacy stores (`yb format`, no touch), removal, snapshots and the other
+Legacy stores (no touch, the PIV PIN), removal, snapshots and the other
 operations: see [the documentation](https://docs.rs/yb-core).
 
 ## Building
@@ -113,7 +115,7 @@ yb-core links two system libraries, found with `pkg-config`:
 | NixOS | `pcsclite` | `libfido2` |
 
 At run time, PC/SC's daemon (`pcscd`) must be running on Linux.  On
-Windows, only legacy stores are supported, without libfido2.
+Windows, only legacy stores are supported for now, without libfido2.
 
 ## Which crate?
 

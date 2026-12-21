@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Formatting a post-quantum store (spec 0028, "Commands"): with flags
-//! (`yb format --post-quantum`) or guided.
+//! Formatting a store of the current mechanism (spec 0028, "Commands";
+//! the only one `yb format` makes outside Windows, spec 0058): with flags
+//! or guided.
 //!
 //! The store uses the security key's own management key, never the factory one
 //! (D7): yb wraps it with FIDO2 and does not change it.  Then: the FIDO2
@@ -39,7 +40,7 @@ fn check_management_key(ctx: &Context, key: &str) -> Result<MgmtAlgo> {
     if is_factory_management_key(key) {
         return Err(YbError::new("the management key is the factory default")
             .why(format!(
-                "a post-quantum store uses the {}'s own management key",
+                "the store uses the {}'s own management key",
                 ctx.family()
             ))
             .fix(
@@ -89,10 +90,10 @@ fn apply(
         object_count,
         &*ctx.on_touch,
     )
-    .context("formatting the post-quantum store")?;
+    .context("formatting the store")?;
     if !ctx.quiet {
         eprintln!(
-            "Formatted a post-quantum store of {object_count} objects on {} {}.  Keep \
+            "Formatted a quantum-safe store of {object_count} objects on {} {}.  Keep \
              backups: a FIDO2 or PIV reset destroys it.",
             ctx.family(),
             ctx.serial()
@@ -101,12 +102,19 @@ fn apply(
     Ok(())
 }
 
-/// `yb format --post-quantum`: the management key from YB_MANAGEMENT_KEY
-/// (the PIV PIN is never used), the FIDO2 PIN given non-interactively or
-/// prompted; a FIDO2 PIN must already be set.
+/// The flag-driven `yb format`: the management key from
+/// YB_MANAGEMENT_KEY (the PIV PIN is never used), the FIDO2 PIN given
+/// non-interactively or prompted; a FIDO2 PIN must already be set.  The
+/// legacy format's flags are refused before anything is read (spec 0058
+/// S2).
 pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
-    if args.key_slot.is_some() || args.generate || args.subject.is_some() || args.protect {
-        bail!("--key-slot, --generate, --subject and --protect are for legacy stores, not with --post-quantum");
+    if args.has_legacy_flags() {
+        return Err(YbError::new(
+            "--key-slot, --generate, --subject and --protect applied to legacy stores, which \
+             yb no longer creates",
+        )
+        .fix("drop them: `yb format` makes a quantum-safe store")
+        .into());
     }
     let max = ctx.family().profile().store.pq_max_chunks;
     let object_count = args.object_count.unwrap_or(max);
@@ -122,7 +130,7 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
     if args.plan {
         println!(
-            "Plan: a post-quantum store of {object_count} objects on {} {}: create a FIDO2 \
+            "Plan: a quantum-safe store of {object_count} objects on {} {}: create a FIDO2 \
              credential (touch), wrap the management key ({}) with it (touch), erase and \
              write the objects, the descriptor last.",
             ctx.family(),
@@ -152,8 +160,8 @@ pub fn run_flags(ctx: &Context, args: &FormatArgs) -> Result<()> {
     )
 }
 
-/// The guided format, once the user chose a post-quantum store and gave
-/// the PIV credentials (spec 0055): the management key (a factory key is
+/// The guided format, once the user gave the PIV credentials (spec
+/// 0055): the management key (a factory key is
 /// replaced by a random one kept on the device, amending D7), the FIDO2
 /// PIN, one plan, one confirmation, then the changes.
 pub(crate) fn run_guided(
@@ -238,7 +246,7 @@ pub(crate) fn run_guided(
         plan.push("  - set the FIDO2 PIN".to_owned());
     }
     plan.push(format!(
-        "  - create a post-quantum store of {object_count} objects, protected by the \
+        "  - create a quantum-safe store of {object_count} objects, protected by the \
          {family}'s FIDO2 application (two touches)"
     ));
     plan.push("  - backups are mandatory: a FIDO2 or PIV reset destroys the store".to_owned());

@@ -96,6 +96,24 @@ static ETOKEN_FUSION: FamilyProfile = FamilyProfile {
 };
 
 impl DeviceFamily {
+    /// The family's identifier in qualified serials and locations
+    /// (`yubikey/32283437`, spec 0056 S1).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::YubiKey => "yubikey",
+            Self::ETokenFusion => "etoken",
+        }
+    }
+
+    /// The family named `id` (see [`DeviceFamily::id`]).
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "yubikey" => Some(Self::YubiKey),
+            "etoken" => Some(Self::ETokenFusion),
+            _ => None,
+        }
+    }
+
     /// The family's fixed data.
     pub fn profile(self) -> &'static FamilyProfile {
         match self {

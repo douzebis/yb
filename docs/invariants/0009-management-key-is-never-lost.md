@@ -6,11 +6,12 @@ SPDX-License-Identifier: MIT
 
 # 0009 — The Management Key Is Never Lost
 
-**Sources:** spec 0022, spec 0027, spec 0054 S4, S6, S7
+**Sources:** spec 0022, spec 0027, spec 0054 S4, S6, S7, spec 0058
 
 ## Invariant
 
-No failure while replacing the management key (`yb format --protect`,
+No failure while replacing the management key (the guided `yb format`
+replacing a factory key, `yb format --protect` on Windows (spec 0058),
 `yb rotate-management-key`) leaves the card with a key that is stored
 nowhere: the key the card accepts is always in PRINTED or held by the
 caller, and an interrupted switch is completed or undone by the next

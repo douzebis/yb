@@ -50,9 +50,10 @@ unexpected, even when the step passes.
 
 ### Format
 
-7. `yb format`, guided: it goes straight to a legacy store (no
-   "post-quantum" question); follow it to the end.
-8. `yb format` with flags, as in the README's Quick Start.
+7. `yb format`, guided: it warns that Windows gets a legacy store for now
+   (spec 0058), and goes straight to it; follow it to the end.
+8. `yb format --generate --protect` (flags: the legacy format's, still
+   offered on Windows), with its legacy-store warning.
 9. `yb fsck` reports a healthy store.
 
 ### Blobs
@@ -75,8 +76,8 @@ unexpected, even when the step passes.
 16. Pull the YubiKey out during a `yb store` of a large file; plug it
     back: `yb fsck` reports the store intact, and the blob has its old
     content or the new one (invariant 0001).
-17. A post-quantum store, made on Linux: every command says
-    "post-quantum stores are not supported on Windows", and changes
+17. A store of the current mechanism, made on Linux: every command says
+    "quantum-safe stores are not supported on Windows yet", and changes
     nothing.
 
 ### Across systems

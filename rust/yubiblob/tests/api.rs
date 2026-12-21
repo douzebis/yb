@@ -180,6 +180,8 @@ fn list_devices() {
         unsafe { CStr::from_ptr(d.serial_text) }.to_str().unwrap(),
         "88888888"
     );
+    assert_eq!(d.family, YUBIBLOB_FAMILY_YUBIKEY);
+    assert!(d.label.is_null(), "a YubiKey has no label");
     assert!(d.has_store);
     assert_eq!(
         unsafe { CStr::from_ptr(d.firmware) }.to_str().unwrap(),
@@ -196,7 +198,11 @@ fn open_by_serial_text() {
     let path = standard_card(&dir);
     let _lock = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("YB_FIXTURE", &path);
-    for serial in [c"88888888".as_ptr(), ptr::null()] {
+    for serial in [
+        c"88888888".as_ptr(),
+        c"yubikey/88888888".as_ptr(),
+        ptr::null(),
+    ] {
         let mut s = ptr::null_mut();
         assert_eq!(
             unsafe { yubiblob_open_serial(serial, 0, &mut s) },
@@ -209,6 +215,11 @@ fn open_by_serial_text() {
     let mut s = ptr::null_mut();
     assert_eq!(
         unsafe { yubiblob_open_serial(c"433RFL61".as_ptr(), 0, &mut s) },
+        YUBIBLOB_ERR_NO_DEVICE
+    );
+    // The qualified form (spec 0056 S1): the family must match too.
+    assert_eq!(
+        unsafe { yubiblob_open_serial(c"etoken/88888888".as_ptr(), 0, &mut s) },
         YUBIBLOB_ERR_NO_DEVICE
     );
 }

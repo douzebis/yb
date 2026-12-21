@@ -34,11 +34,18 @@ pub fn run(_args: &ListReadersArgs) -> Result<()> {
                         .as_deref()
                         .map(|l| format!(", {l}"))
                         .unwrap_or_default();
+                    // A serial another device shows too: the qualified
+                    // form, which --serial takes (spec 0056 S1).
+                    let shared = devices.iter().filter(|o| o.serial == d.serial).count() > 1;
+                    let serial = if shared {
+                        format!("{} (also shown by another device)", d.qualified_serial())
+                    } else {
+                        d.serial.clone()
+                    };
                     println!(
-                        "{r}\n    {} {}, serial {}{label}",
+                        "{r}\n    {} {}, serial {serial}{label}",
                         d.family,
                         super::picker::version_label(d),
-                        d.serial
                     );
                 }
                 None => println!("{r}"),

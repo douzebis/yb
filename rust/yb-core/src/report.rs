@@ -148,7 +148,7 @@ pub fn fido2_state(ctx: &Context) -> Fido2State {
 
 #[cfg(windows)]
 pub fn fido2_state(_: &Context) -> Fido2State {
-    Fido2State::Unreachable("post-quantum stores are not supported on Windows".to_owned())
+    Fido2State::Unreachable("quantum-safe stores are not supported on Windows yet".to_owned())
 }
 
 /// One line of the YubiKey section.

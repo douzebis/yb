@@ -11,9 +11,10 @@ SPDX-License-Identifier: MIT
 
 **yb** is a command-line tool for securely storing, retrieving, and managing
 binary blobs directly within a [YubiKey](https://www.yubico.com/products/)
-or a [Thales eToken Fusion](#thales-etoken-fusion) using its PIV
+or a [Thales eToken Fusion](#thales-etoken-fusion), in its PIV
 application. Blobs are stored under human-friendly names, optionally
-encrypted with hardware-backed hybrid cryptography.
+encrypted, in a store that is safe against future quantum computers
+because it uses only symmetric cryptography.
 
 > **Installing with `cargo install`?**  It builds yb from source.  On Linux,
 > install `pkg-config` and the development files of PC/SC (pcsclite) and
@@ -27,12 +28,15 @@ encrypted with hardware-backed hybrid cryptography.
 ## Features
 
 - **Store** binary blobs under human-friendly names (files or stdin)
-- **Encrypt** data using hybrid ECDH + HKDF-SHA256 + AES-256-GCM, with the
-  private key never leaving the security key
-- **Sign** every stored blob, its name and metadata included, with a P-256
-  ECDSA signature for tamper detection
-- **Integrity checking** in `fetch`, `list` and `fsck`, no PIN required —
-  `fetch` refuses a CORRUPTED blob; `list` and `fsck` flag it
+- **Quantum-safe:** the store uses only symmetric cryptography, with keys
+  computed by the security key (its FIDO2 application, with the FIDO2 PIN
+  and a touch), so it stays safe against future quantum computers
+- **Tamper detection:** every blob, its name and metadata included, is
+  sealed; `fetch` checks the seal before returning anything
+- **Integrity checking** in `list` and `fsck`, no PIN or touch required —
+  they flag a CORRUPTED blob
+- **Legacy stores** of earlier versions are still read and written, with a
+  warning (see [Legacy stores](#legacy-stores))
 - **List**, **fetch**, and **remove** blobs by exact name or glob pattern
 - **Multiple security keys** supported via `--serial`
 - **Management key kept on the security key**, unlocked by the PIN: writes need
@@ -73,8 +77,8 @@ nix-shell
 ### cargo install (Debian, Arch, Fedora, NixOS, macOS, …)
 
 `cargo install` builds yb from source.  It needs `pkg-config` and the
-development files of PC/SC and libfido2 (for post-quantum stores); install
-them first:
+development files of PC/SC and libfido2 (for the security key's FIDO2
+application); install them first:
 
 ```shell
 # Debian / Ubuntu
@@ -150,8 +154,11 @@ cargo build --release
 
 Each release from 0.7.0 on carries `yb-X.Y.Z-windows-x86_64.zip`
 (x86-64), built and tested by CI against a simulated YubiKey, not yet on a
-real one: please report problems.  **Legacy stores only:** post-quantum
-stores are not supported on Windows yet.
+real one: please report problems.  **Legacy stores only, for now:** the
+store of the current mechanism is not supported on Windows yet (spec
+0041), so `yb format` makes legacy stores there, with a warning: they are
+less secure, as they rely on public-key cryptography that is not (yet)
+quantum-safe.  This lasts until quantum-safe stores come to Windows.
 
 1. Download the zip and `SHA256SUMS` from the
    [release page](https://github.com/douzebis/yb/releases).
@@ -202,17 +209,17 @@ completions are activated for the current session automatically.
 ## Quick Start
 
 ```shell
-# One-time setup, guided: changes a factory PIN/PUK, generates a P-256 key,
-# and keeps the management key on the security key, unlocked by the PIN
+# One-time setup, guided: changes a factory PIV PIN/PUK, replaces a
+# factory management key, sets the FIDO2 PIN if there is none
 yb format
 
-# Stash a secret
+# Stash a secret (the FIDO2 PIN, a touch)
 echo "s3cr3t" | yb store -n api-token
 
-# Retrieve it
+# Retrieve it (the FIDO2 PIN, a touch)
 yb fetch -p api-token
 
-# See what's there — signatures verified automatically, no PIN needed
+# See what's there — checksums checked automatically, no PIN or touch
 yb ls -l
 
 # Something feels off? Check the store
@@ -225,16 +232,17 @@ For full option details: `yb <command> --help` or `man yb`.
 
 ## PIN Handling
 
-yb resolves the PIN in this order:
+A store asks for the FIDO2 PIN (a legacy store: the PIV PIN); the guided
+`yb format` asks for the PIV PIN and PUK too.  yb resolves the PIN in
+this order:
 
 1. `--pin-stdin` — reads one line from stdin (for scripting and pipelines)
 2. `YB_PIN` environment variable
 3. Interactive TTY prompt — deferred until a PIN is actually needed
 
-Commands that never need a PIN (`list`, `fsck` without `--check-key`) never
-prompt.
-Both perform signature verification using only the public key from the
-store's X.509 certificate.
+Commands that never need a PIN (`list`, `fsck` without `--seals` or
+`--check-key`) never prompt: they check each blob's checksum (a legacy
+store: its signature, with the public key of the store's certificate).
 
 > **Security note:** `YB_PIN` and `--pin-stdin` are convenient for
 > scripting but carry OS-level exposure risks.  `YB_PIN` is visible to
@@ -247,42 +255,52 @@ store's X.509 certificate.
 
 ## Cryptographic Model
 
-yb uses a **hybrid encryption scheme**:
+### The current mechanism
 
-1. A fresh ephemeral P-256 key pair is generated for each `store` operation.
-2. ECDH between the ephemeral key and the YubiKey's resident P-256 key
-   produces a shared secret — the YubiKey performs this operation on-card
-   via GENERAL AUTHENTICATE; the private key never leaves the device.
-3. The shared secret is fed into **HKDF-SHA256** to derive an AES-256 key.
-4. The blob is encrypted with **AES-256-GCM** (authenticated encryption).
-5. The ephemeral public key, nonce, and ciphertext are stored in the YubiKey
-   PIV objects.
+The store is **safe against future quantum computers, because it uses
+only symmetric cryptography**.  Every key comes from the security key's
+FIDO2 application, computed on the device with the FIDO2 PIN and a touch;
+yb uses it to encrypt a blob (AES-256-GCM) or to seal an unencrypted one,
+so that a blob altered on the security key is refused before it is
+decrypted or returned.  `yb ls` and `yb fsck` check a checksum of each
+blob without any PIN or touch; `yb fsck --seals` checks the seals.
 
-Decryption (`fetch`) reverses steps 2–4, again using the YubiKey for ECDH.
+Writes also need the PIV management key.  The store keeps a copy of it in
+its descriptor, encrypted with a key the FIDO2 application computes; a
+write decrypts it (that write's touch) and checks it against the card
+first.  When the guided `yb format` replaces a factory management key, or
+finds the key already kept by yb, it also keeps the key in the PRINTED
+PIV object, unlocked by the PIV PIN (see
+[Default Credential Detection](#security-default-credential-detection)):
+that copy lets the PIV application be managed after a FIDO2 reset.
 
-Legacy blobs produced by the Python predecessor (AES-256-CBC, without
-authentication) are still readable; `yb fetch` warns about them, and
-`yb ls` and `yb fsck` mark them LEGACY.  Storing them again encrypts them
-with AES-256-GCM.
+A FIDO2 reset destroys the store's keys, and so its blobs: keep backups.
 
-### Signatures and what they protect against
+### Legacy stores
 
-Every blob is signed with the same YubiKey key (P-256 ECDSA, which needs
-the PIN).  The signature covers the blob's name, its metadata (key slot,
-compression, sizes, modification time) and its stored bytes.  `yb fetch`
-checks it, using only the public certificate, before writing or
-decrypting anything, and refuses a blob whose signature does not match;
-`yb ls` and `yb fsck` mark such a blob CORRUPTED.
+Stores made by earlier versions of yb, and for now by `yb format` on
+Windows, use the legacy mechanism: **less secure, it relies on public-key
+cryptography that is not (yet) quantum-safe**.  yb still reads and writes
+them, and says so once per command:
 
-This protects blobs against anyone who can write PIV objects but cannot
-use the PIN: corruption, a leaked or default management key, a tool
-writing objects directly.  It does not protect against someone who has the
-PIN, who can sign anything.  In particular, **yb offers no rollback
-protection**: a whole store restored to an older, genuinely signed state
-cannot be told apart from the current one by the YubiKey alone.
+```text
+Warning: this is a legacy store: less secure, it relies on public-key cryptography that is not (yet) quantum-safe.  Consider moving its blobs to a new store (yb format).
+```
 
-Blobs written before yb 0.3 carry no signature: they are still fetched,
-with a warning, and marked UNSIGNED.  Storing such a blob again signs it.
+(`--quiet` silences it.)  To move: fetch the blobs, run `yb format`
+(which erases the store), and store them again.
+
+A legacy store uses the PIV PIN, needs no touch, and keeps its blobs
+signed: `yb ls` and `yb fsck` check the signatures without any PIN.  Blobs
+written before yb 0.3 carry no signature (marked UNSIGNED); blobs of the
+Python predecessor use an unauthenticated encryption (marked LEGACY).
+Storing such a blob again fixes both.  A signature protects against
+anyone who can write PIV objects without the PIN; not against someone
+with the PIN.
+
+In neither mechanism does **yb offer rollback protection**: a whole store
+restored to an older, genuine state cannot be told apart from the current
+one by the security key alone.
 
 ---
 
@@ -295,10 +313,12 @@ using a linked-chunk format.  Default store configuration on a YubiKey (see
 
 | Parameter | Default | Notes |
 |---|---|---|
-| Object count | 32 | Tunable at format time (`--object-count`) |
+| Object count | 32 (one holds the store's descriptor) | Tunable at format time (`--object-count`) |
 | Max object size | 3,063 bytes | Each PIV object is written at the size its content requires |
 | Gross capacity | up to ~61 KB | Shared with other PIV data; YubiKey 5 NVM pool is 51,200 bytes |
-| ECDH key slot | `0x82` | Tunable at format time (`--key-slot`) |
+
+A legacy store also uses a key slot, `0x82` on a YubiKey (`--key-slot`
+on Windows).
 
 ---
 
@@ -308,8 +328,8 @@ yb also works with the Thales SafeNet eToken Fusion NFC PIV (USB-A and
 USB-C), on its stock configuration: the store lives in the token's 20
 vendor objects `0x5F_FF20`–`0x5F_FF33` (up to 32,763 bytes each), yb's key
 in slot 9D, without a certificate (so it stays out of the certificate
-lists of browsers and VPN clients), and post-quantum stores pair the PIV
-side with the token's FIDO2 side by USB serial.  The token's printed serial
+lists of browsers and VPN clients) for a legacy store; a store pairs the
+PIV side with the token's FIDO2 side by USB serial.  The token's printed serial
 is the one `--serial` takes (e.g. `yb --serial 433RFL61 list`).
 
 Differences from a YubiKey:
@@ -354,8 +374,9 @@ the available serials and exits.
 ## Security: Default Credential Detection
 
 yb checks for factory-default credentials (PIN `123456`, PUK `12345678`,
-management key `010203...`).  It refuses to store secrets behind a factory
-PIN or PUK, and warns elsewhere; `yb fsck` reports them.  On a new
+management key `010203...`).  It refuses to store secrets in a legacy
+store behind a factory PIV PIN or PUK, and warns elsewhere; `yb fsck`
+reports them.  On a new
 security key, the guided `yb format` changes them.  To change them on a
 YubiKey without touching the store:
 
@@ -366,27 +387,30 @@ ykman piv access change-puk
 
 For the management key, the convenient approach is to **keep it on the
 security key**: it is replaced with a random value stored on the security
-key itself, which only your PIN unlocks.  You then never need to keep or type the
-management key: yb reads it when a write needs it (no `YB_MANAGEMENT_KEY`).
-This is a convenience, not extra security.  ykman calls this "PIN-protected"
-mode.  As with ykman, the key is read into the computer's memory for the
-write that needs it: PIV authenticates the management key on the host side,
-so it cannot stay on the security key.  yb holds it in memory that is
+key itself (the PRINTED PIV object), which only your PIV PIN unlocks.  You
+then never need to keep or type the management key.  This is a
+convenience, not extra security.  ykman calls this "PIN-protected" mode.
+
+The guided `yb format` sets it up when it replaces the factory key, and
+keeps it when yb already keeps the key; with your own key, it keeps yours
+as it is.  This copy in PRINTED is read with the PIV PIN, never with the
+FIDO2 application.  A store's writes use the store's own copy, in its
+descriptor, which the FIDO2 application decrypts (see
+[Cryptographic Model](#cryptographic-model)); the copy in PRINTED is what
+lets you manage the PIV application after a FIDO2 reset (an eToken's PIV
+application can't even be reset without its management key).  A legacy
+store's writes read the copy in PRINTED, with the PIV PIN.
+
+As with ykman, the key is read into the computer's memory for the write
+that needs it: PIV authenticates the management key on the host side, so
+it cannot stay on the security key.  yb holds it in memory that is
 overwritten when the write is done.
 
-The guided `yb format` always sets it up.  From a script, at format time
-(`--protect` keeps a key that is already stored on the security key):
-
-```shell
-yb format --generate --protect
-```
-
-Or, on a security key already formatted, without touching the store (this
-also replaces a key that is already kept on the security key):
-
-```shell
-yb rotate-management-key
-```
+To change the management key of a store, use ykman (or SafeNet
+Authentication Client on an eToken), then tell yb with
+`yb management-key set`.  On a legacy store, `yb rotate-management-key`
+replaces the key with a random one kept on the security key, without
+touching the store.
 
 To bypass the default-credential check (testing only): `--allow-defaults` or
 `YB_SKIP_DEFAULT_CHECK=1`.
@@ -418,7 +442,7 @@ minor version may change the interface.
 
 On Windows, each release carries `libyubiblob-A.B.C-windows-x86_64.zip`
 (DLL, import and static libraries, header), a preview like `yb.exe`, for
-legacy stores only.
+legacy stores only, for now.
 
 ---
 
@@ -436,8 +460,9 @@ objects can interoperate with a yblob store without using `yb` itself.
 The yblob binary format is registered in the
 [`file` magic database](https://github.com/file/file): legacy stores since
 June 2025 ([bug #666](https://bugs.astron.com/view.php?id=666)),
-post-quantum stores since October 2026
-([bug #813](https://bugs.astron.com/view.php?id=813)).  On any system with
+stores of the current mechanism since October 2026
+([bug #813](https://bugs.astron.com/view.php?id=813)), which `file` calls
+"post-quantum".  On any system with
 an up-to-date `file` installation, raw PIV object dumps are identified
 automatically:
 
@@ -449,8 +474,8 @@ chunk00.bin:    yblob post-quantum object store image data, chunk, in use
 ```
 
 Every PIV object written by yb starts with a magic number (little-endian
-u32 at offset 0): `0xF2ED5F0B` in a legacy store, `0xF2EDF0B2` in a
-post-quantum store.
+u32 at offset 0): `0xF2ED5F0B` in a legacy store, `0xF2EDF0B2` in a store
+of the current mechanism.
 
 ---
 

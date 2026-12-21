@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0015 — The Management Key Is Checked Before Every Write and Fetch
 
-**Sources:** spec 0028 (D7, D11)
+**Sources:** spec 0028 (D7, D11), spec 0056 (S5)
 
 ## Invariant
 
@@ -15,6 +15,12 @@ Every `yb store`, `yb fetch` and `yb rm` of a post-quantum store, and
 FIDO2 key (in the same touch as the blob's key) and authenticates to
 the card with it before anything else.  If the card rejects it, the
 command stops with exit status 4, returns nothing and writes nothing.
+
+In a libyubiblob session opened with `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY`
+(spec 0056 S5), the key is unwrapped once, at the session's first
+assertion, and kept; it is still authenticated to the card before every
+write and fetch, and a key the card refuses is dropped and the operation
+stops.  The `yb` command keeps unwrapping per command.
 
 ## Why
 
@@ -43,3 +49,5 @@ back.
 
 - `rust/yb-fido2-emulator/tests/post_quantum_protection_tests.rs`: `piv_reset_is_detected`
 - `rust/yb-piv-harness/src/bin/yb_cli_tests.rs`: `pq_piv_reset_exits_4`, `pq_management_key_set`
+- `rust/yb-fido2-emulator/tests/post_quantum_protection_tests.rs`: `cached_key_is_checked_against_the_card`
+- `rust/yb-fido2-emulator/tests/yubiblob_tests.rs`: `cached_management_key_saves_touches`

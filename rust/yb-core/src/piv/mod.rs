@@ -82,6 +82,23 @@ impl DeviceInfo {
         }
     }
 
+    /// The device's qualified serial, `<family>/<serial>` (spec 0056 S1):
+    /// unambiguous even when a YubiKey and an eToken show the same serial.
+    pub fn qualified_serial(&self) -> String {
+        format!("{}/{}", self.family.id(), self.serial)
+    }
+
+    /// Whether `wanted` names this device: a qualified serial
+    /// (`etoken/433RFL61`), or a bare serial.
+    pub fn matches_serial(&self, wanted: &str) -> bool {
+        match wanted.split_once('/') {
+            Some((family, serial)) => {
+                DeviceFamily::from_id(family) == Some(self.family) && serial == self.serial
+            }
+            None => wanted == self.serial,
+        }
+    }
+
     /// The family and version, as listed ("YubiKey 5.7.1", "eToken Fusion
     /// v4.00").
     pub fn model(&self) -> String {

@@ -38,6 +38,7 @@ test named there exists.
 | [0022](0022-a-reset-leaves-no-private-key.md) | A Reset Leaves No Private Key |
 | [0023](0023-no-try-is-spent-to-learn-a-default.md) | No Try Is Spent to Learn a Default |
 | [0024](0024-the-management-key-is-not-tried-with-few-attempts-left.md) | The Management Key Is Not Tried With Few Attempts Left |
+| [0025](0025-yb-never-creates-a-legacy-store-outside-windows.md) | yb Never Creates a Legacy Store Outside Windows |
 
 ## Not guaranteed
 
@@ -47,11 +48,12 @@ Stated here so that no document claims them:
   signed state cannot be detected by the YubiKey alone (spec 0033).
 - **Forward secrecy:** blobs stay decryptable by the store's slot key;
   rotating it is spec 0035 (pending).
-- **Post-quantum stores against a recording of the USB traffic:** CTAP
+- **Stores of the current mechanism against a recording of the USB
+  traffic:** CTAP
   protects the FIDO2 PIN and the `hmac-secret` values on the USB link
   with ECDH P-256, which a future quantum computer could break from a
   recording (spec 0028, "Threat model").
-- **Rollback in post-quantum stores:** a blob replaced by an older
+- **Rollback in stores of the current mechanism:** a blob replaced by an older
   genuine version of itself, or a whole store restored to an older
   state, is not detected (spec 0028 non-goal); writing either needs the
   management key, or a PIV reset, which invariant 0015 detects.

@@ -97,6 +97,7 @@ impl Card {
                 pin: std::str::from_utf8(FIDO2_PIN).unwrap(),
                 on_touch: &|| {},
                 on_touched: &|| {},
+                cache: None,
             };
             let stored = store_blob_with(
                 &mut store,
@@ -490,4 +491,57 @@ fn legacy_kind() {
     let (data, verdict) = s.fetch_unencrypted("doc").unwrap();
     assert_eq!(data, b"legacy");
     assert_ne!(verdict, YUBIBLOB_SIGNATURE_CORRUPTED);
+}
+
+/// Spec 0056 S5: with `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY`, the first
+/// assertion keeps the management key; then unencrypted blobs are written
+/// and read without a touch, encrypted ones still take one; forgetting the
+/// key brings the touch back; a session without the cache reads the blobs
+/// written that way (one touch).
+#[test]
+fn cached_management_key_saves_touches() {
+    let _lock = lock();
+    let card = Card::new();
+    let s = card.open(YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY);
+    let touches = || card.server.touches();
+
+    let t = touches();
+    assert_eq!(
+        s.store("vault.keyx", b"key file", YUBIBLOB_STORE_ENCRYPT, FIDO2_PIN),
+        YUBIBLOB_OK,
+        "{}",
+        last_error()
+    );
+    assert_eq!(touches() - t, 1, "the first write: one touch");
+
+    let t = touches();
+    for version in [&b"vault v1"[..], b"vault v2", b"vault v3"] {
+        assert_eq!(
+            s.store("vault.kdbx", version, 0, FIDO2_PIN),
+            YUBIBLOB_OK,
+            "{}",
+            last_error()
+        );
+    }
+    assert_eq!(s.fetch("vault.kdbx", FIDO2_PIN).unwrap(), b"vault v3");
+    assert_eq!(touches() - t, 0, "unencrypted writes and reads: no touch");
+
+    let t = touches();
+    assert_eq!(s.fetch("vault.keyx", FIDO2_PIN).unwrap(), b"key file");
+    assert_eq!(touches() - t, 1, "an encrypted read: one touch");
+
+    assert_eq!(unsafe { yubiblob_forget_management_key(s.0) }, YUBIBLOB_OK);
+    let t = touches();
+    assert_eq!(
+        s.store("vault.kdbx", b"vault v4", 0, FIDO2_PIN),
+        YUBIBLOB_OK
+    );
+    assert_eq!(touches() - t, 1, "forgotten: one touch again");
+
+    // Without a cached key, the blob is read as any other, its seal
+    // checked with one touch (as a client without the cache reads it).
+    assert_eq!(unsafe { yubiblob_forget_management_key(s.0) }, YUBIBLOB_OK);
+    let t = touches();
+    assert_eq!(s.fetch("vault.kdbx", FIDO2_PIN).unwrap(), b"vault v4");
+    assert_eq!(touches() - t, 1);
 }

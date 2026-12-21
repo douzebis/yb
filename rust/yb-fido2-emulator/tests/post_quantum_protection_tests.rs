@@ -80,6 +80,7 @@ impl Setup {
             pin: PIN,
             on_touch: &no_message,
             on_touched: &|| {},
+            cache: None,
         }
     }
 
@@ -316,4 +317,63 @@ fn refusals_write_nothing() {
         Fido2Error::PinInvalid
     );
     assert_eq!(s.piv.write_count(), writes);
+}
+
+/// Spec 0056 S5, invariant 0015: a cached management key is still checked
+/// against the card; when the card's key changed (a PIV reset, a key
+/// changed elsewhere), the write is refused and the cache dropped.
+#[test]
+fn cached_key_is_checked_against_the_card() {
+    use yb_core::orchestrator::post_quantum::ManagementKeyCache;
+    let s = Setup::new();
+    let cache = ManagementKeyCache::new();
+    let cached = PostQuantumProtection {
+        cache: Some(&cache),
+        ..s.protection()
+    };
+    let mut store = Store::from_device(&s.reader, &s.piv).unwrap();
+    assert!(store_blob_with(
+        &mut store,
+        &s.piv,
+        &cached,
+        "first",
+        b"data",
+        false,
+        Compression::None,
+        None
+    )
+    .unwrap());
+    assert!(cache.is_filled());
+    let touches = emulator::touches();
+    let mut store = Store::from_device(&s.reader, &s.piv).unwrap();
+    assert!(store_blob_with(
+        &mut store,
+        &s.piv,
+        &cached,
+        "second",
+        b"data",
+        false,
+        Compression::None,
+        None
+    )
+    .unwrap());
+    assert_eq!(emulator::touches(), touches, "cached: no touch");
+
+    s.piv
+        .set_management_key(&s.reader, MGMT, FACTORY_MGMT, MgmtAlgo::Tdes)
+        .unwrap();
+    let mut store = Store::from_device(&s.reader, &s.piv).unwrap();
+    let err = store_blob_with(
+        &mut store,
+        &s.piv,
+        &cached,
+        "third",
+        b"data",
+        false,
+        Compression::None,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(integrity(err), IntegrityError::ManagementKeyMismatch);
+    assert!(!cache.is_filled(), "dropped");
 }

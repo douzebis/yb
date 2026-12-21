@@ -13,7 +13,7 @@ use yb_core::Zeroizing;
 use yb_core::{
     auxiliaries::read_printed_keys,
     piv::{PinRef, PivBackend},
-    store::Store,
+    store::{constants::DEFAULT_SUBJECT, Store},
     test_utils::{OpType, Operation, OperationGenerator, ToyFilesystem},
     Context,
 };
@@ -251,7 +251,7 @@ const PUK: &str = "87654321";
 const FACTORY_PIN: &str = "123456";
 const FACTORY_PUK: &str = "12345678";
 
-const OBJECT_COUNT: &str = "20";
+const OBJECT_COUNT: u8 = 20;
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
@@ -335,25 +335,20 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         "Management key kept on the {family}, unlocked by the PIN."
     ));
 
-    // Format through `yb`, so that it is tested too.
+    let mgmt_key = read_printed_keys(reader, piv, PIN)?
+        .current
+        .ok_or_else(|| anyhow!("the management key is not kept on the {family}"))?;
+
+    // A legacy store, made with yb-core: `yb format` makes stores of the
+    // current mechanism only, which need a touch per write (spec 0058 S7).
     say(&format!("Formatting {family} (serial={serial})..."));
     let format_start = Instant::now();
-    executor.run_checked(&[
-        "--quiet",
-        "format",
-        "--generate",
-        "--object-count",
-        OBJECT_COUNT,
-    ])?;
+    format_legacy_store(ctx, &mgmt_key)?;
     say(&format!(
         "Format complete ({:.1}s).",
         format_start.elapsed().as_secs_f64()
     ));
     say("");
-
-    let mgmt_key = read_printed_keys(reader, piv, PIN)?
-        .current
-        .ok_or_else(|| anyhow!("the management key is not kept on the {family}"))?;
 
     let measure = |when: &str| -> Result<Option<usize>> {
         // A token that reports its free memory (an eToken) is asked.
@@ -596,6 +591,22 @@ fn print_warning(family: yb_core::piv::DeviceFamily, serial: &str, version: &str
     eprintln!("(e.g. SSH or signing keys in slots 9a, 9c), not only yb's store.");
     eprintln!("OTP, FIDO2 and OATH are not affected.");
     eprintln!();
+}
+
+/// A legacy store of [`OBJECT_COUNT`] objects, with a new key in the
+/// family's default slot (and its certificate on a YubiKey), as the legacy
+/// `yb format --generate` makes it.
+fn format_legacy_store(ctx: &Context, mgmt_key: &str) -> Result<()> {
+    let (reader, piv) = (ctx.reader.as_str(), ctx.piv.as_ref());
+    let profile = ctx.family().profile();
+    let slot = profile.default_key_slot;
+    if profile.writes_certificate {
+        piv.generate_certificate(reader, slot, DEFAULT_SUBJECT, mgmt_key, Some(PIN))?;
+    } else {
+        piv.generate_key(reader, slot, Some(mgmt_key))?;
+    }
+    Store::format(reader, piv, OBJECT_COUNT, slot, mgmt_key)?;
+    Ok(())
 }
 
 /// The PUK of an eToken, for its reset: `YB_PUK`, or the factory PUK once

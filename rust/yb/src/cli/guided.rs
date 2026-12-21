@@ -5,6 +5,10 @@
 //! Guided `yb format` (spec 0023 §4–§6): inspect the security key, ask the few
 //! questions that matter, show the plan, confirm, run it, and summarize.
 //!
+//! It makes a store of the current mechanism ([`crate::cli::format_pq`]);
+//! on Windows, a legacy store (spec 0058), with the flow defined here,
+//! [`run_legacy`], which every system compiles and tests.
+//!
 //! Nothing is written before the final confirmation.  Prompts go through
 //! a [`Prompter`], so that tests can drive the flow without a terminal.
 
@@ -184,8 +188,46 @@ fn ask_credentials(
     })
 }
 
-/// Run the guided format.
+/// What the guided format says it makes, outside Windows (spec 0058 S2).
+#[cfg(not(windows))]
+fn store_intro(family: DeviceFamily) -> String {
+    format!(
+        "yb will create a store that is safe against future quantum computers, because it \
+         uses only symmetric cryptography.  The {family}'s FIDO2 application protects it: \
+         the FIDO2 PIN and a touch for each blob."
+    )
+}
+
+/// Run the guided format: a store of the current mechanism; on Windows, a
+/// legacy store, after a warning (spec 0058).
 pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        let family = ctx.family();
+        let (store, _, credentials) = begin(
+            ctx,
+            p,
+            Some(&store_intro(family)),
+            "unlocks the management key kept on the device",
+        )?;
+        crate::cli::format_pq::run_guided(ctx, p, &store, credentials)
+    }
+    #[cfg(windows)]
+    {
+        p.say(crate::cli::format::LEGACY_FORMAT_WARNING);
+        run_legacy(ctx, p)
+    }
+}
+
+/// The start of every guided format: the device report, the store's
+/// summary, `intro`, blocking errors, then the PIV credentials (spec 0055
+/// S2–S4).  Returns the store found, the report and the credentials.
+fn begin(
+    ctx: &Context,
+    p: &mut dyn Prompter,
+    intro: Option<&str>,
+    pin_purpose: &str,
+) -> Result<(StorePresence, CardReport, Credentials)> {
     let family = ctx.family();
     let slot = ctx.family().profile().default_key_slot;
     let store = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
@@ -194,28 +236,24 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
     // The device, and blocking errors.
     p.say(&report.render(None, false));
     p.say(&store_summary(&store));
-    p.say("");
-
-    // The kind of store (spec 0028, D1): post-quantum first, recommended.
-    #[cfg(not(windows))]
-    let post_quantum = ask_post_quantum(p, family)?;
-    #[cfg(windows)]
-    let post_quantum = false;
+    if let Some(intro) = intro {
+        p.say("");
+        p.say(intro);
+    }
     stop_if_blocked(ctx, &report).with_context(|| nothing_changed(family))?;
 
     // The PIV credentials (spec 0055 S2–S4).
     p.say("");
-    let pin_purpose = if post_quantum {
-        "unlocks the management key kept on the device"
-    } else {
-        "unlocks the store's key"
-    };
-    let mut credentials = ask_credentials(ctx, &report, p, pin_purpose)?;
+    let credentials = ask_credentials(ctx, &report, p, pin_purpose)?;
+    Ok((store, report, credentials))
+}
 
-    #[cfg(not(windows))]
-    if post_quantum {
-        return crate::cli::format_pq::run_guided(ctx, p, &store, credentials);
-    }
+/// The guided legacy format: what `yb format` runs on Windows (spec 0058
+/// S3), without its warning.
+pub fn run_legacy(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
+    let family = ctx.family();
+    let slot = ctx.family().profile().default_key_slot;
+    let (store, report, mut credentials) = begin(ctx, p, None, "unlocks the store's key")?;
 
     // The store's key.
     let slot_key = ask_slot_key(ctx, &report, &store, p)?;
@@ -289,26 +327,6 @@ pub fn run(ctx: &mut Context, p: &mut dyn Prompter) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
-
-/// Ask for the kind of store; `true` for post-quantum (spec 0028).
-#[cfg(not(windows))]
-fn ask_post_quantum(p: &mut dyn Prompter, family: DeviceFamily) -> Result<bool> {
-    p.say(&format!(
-        "What kind of store?\n  1) post-quantum (recommended): protected by the {family}'s FIDO2\n     \
-         application; asks for the FIDO2 PIN and a touch for each blob\n  2) legacy: \
-         protected by the PIV application; asks for the PIV PIN",
-    ));
-    loop {
-        match p.ask("Kind of store (1–2) [1]: ")?.trim() {
-            "" | "1" => return Ok(true),
-            "2" => return Ok(false),
-            other if wizard::looks_like_a_pin(other) => {
-                p.say("This asks for 1 or 2, not a PIN: the PINs come next.")
-            }
-            _ => p.say("Please answer 1 or 2."),
-        }
-    }
-}
 
 fn store_summary(store: &StorePresence) -> String {
     match store {

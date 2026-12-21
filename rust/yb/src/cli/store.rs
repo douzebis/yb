@@ -45,6 +45,7 @@ pub struct StoreArgs {
 
 pub fn run(ctx: &Context, args: &StoreArgs) -> Result<()> {
     let mut store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
+    crate::cli::util::warn_legacy_store(ctx, &store);
     store.sanitize();
     let post_quantum = store.kind.is_post_quantum();
     // The PIV credentials protect legacy stores only (spec 0024, 0028).
@@ -202,7 +203,7 @@ fn store_post_quantum(
     _: bool,
     _: Compression,
 ) -> Result<()> {
-    bail!("post-quantum stores are not supported on Windows")
+    bail!("quantum-safe stores are not supported on Windows yet")
 }
 
 fn report_stored(ctx: &Context, name: &str, len: usize, encrypted: bool) {

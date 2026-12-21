@@ -643,7 +643,7 @@ impl Store {
         let object_count = descriptor.object_count;
         if object_count > layout.pq_max_chunks {
             bail!(
-                "a post-quantum store on this device has at most {} chunks, not {object_count}",
+                "a store on this device has at most {} chunks, not {object_count}",
                 layout.pq_max_chunks
             );
         }

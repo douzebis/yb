@@ -427,11 +427,6 @@ fn is_wrong_management_key(e: &anyhow::Error) -> bool {
     })
 }
 
-/// A numbered menu's answer that looks like a PIN: say what is asked.
-pub(crate) fn looks_like_a_pin(answer: &str) -> bool {
-    answer.len() >= 4 && answer.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// Touch prompts that name the device and count (spec 0055 S9), set on
 /// `ctx` for an operation expected to need `total` touches.
 pub(crate) fn count_touches(ctx: &mut Context, total: u32) {

@@ -14,6 +14,12 @@ yb holds the management key only in `Zeroizing` buffers, overwritten
 when dropped: from `YB_MANAGEMENT_KEY`, from PRINTED, when
 generated, and when decoded for authentication.
 
+A library session's cached management key (spec 0056 S5) is held in
+zeroizing memory too, together with the FIDO2 output that unwraps it;
+both are zeroized when the cache is cleared (`yubiblob_forget_management_key`,
+a card that refuses the key) or the session closes, and locked against
+swapping where the platform allows (`mlock` on Unix).
+
 ## Why
 
 PIV authenticates the management key on the host, so the key must be in
@@ -39,3 +45,4 @@ its own copies when an assertion is freed.
 ## Regression tests
 
 - `rust/yb/tests/cli_tests.rs`: `management_key_is_held_in_zeroizing_memory`
+- `rust/yb-fido2-emulator/tests/post_quantum_protection_tests.rs`: `cached_key_is_checked_against_the_card`

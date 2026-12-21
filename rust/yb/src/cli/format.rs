@@ -2,13 +2,20 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! `yb format`, in two phases (spec 0022): checks that write nothing, then
-//! the changes in an order where no failure leaves blobs behind a replaced
-//! key or a management key that exists nowhere.
+//! `yb format`.
 //!
-//! Without format flags, from a terminal, `yb format` is guided (spec
-//! 0023, see [`crate::cli::guided`]); both modes share the plan and Phase B
-//! defined here.
+//! It makes a store of the current mechanism (spec 0058): with flags, in
+//! [`crate::cli::format_pq`]; guided, in [`crate::cli::guided`].  On
+//! Windows, where that mechanism is not supported yet (spec 0041), it
+//! makes a legacy store, the only possible one there.
+//!
+//! The legacy format, defined here, runs in two phases (spec 0022): checks
+//! that write nothing, then the changes in an order where no failure
+//! leaves blobs behind a replaced key or a management key that exists
+//! nowhere.  Without format flags, from a terminal, it is guided (spec
+//! 0023); both modes share the plan and Phase B defined here.  It is
+//! compiled on every system: Windows ships it, and the tests of every
+//! system exercise it.
 
 use anyhow::{bail, Context as _, Result};
 use clap::Args;
@@ -32,26 +39,30 @@ use crate::cli::util::quote_name;
 #[derive(Args, Debug, Default)]
 pub struct FormatArgs {
     /// Number of PIV objects to allocate, up to the device's maximum (32 on
-    /// a YubiKey; 20 on an eToken Fusion, 19 for a post-quantum store)
-    /// [default: the maximum].
+    /// a YubiKey, 19 on an eToken Fusion) [default: the maximum].
     #[arg(short = 'c', long = "object-count")]
     pub object_count: Option<u8>,
 
-    /// PIV slot for the ECDH encryption key (decimal or 0x-prefixed hex)
-    /// [default: 0x82 on a YubiKey, 0x9d on an eToken Fusion].
+    /// PIV slot for the ECDH encryption key of a legacy store (decimal or
+    /// 0x-prefixed hex) [default: 0x82 on a YubiKey, 0x9d on an eToken
+    /// Fusion].
+    #[cfg_attr(not(windows), arg(hide = true))]
     #[arg(short = 'k', long = "key-slot")]
     pub key_slot: Option<String>,
 
-    /// Generate a new EC key pair in the chosen slot.
+    /// Generate a new EC key pair in the chosen slot (legacy store).
+    #[cfg_attr(not(windows), arg(hide = true))]
     #[arg(short = 'g', long = "generate")]
     pub generate: bool,
 
     /// X.509 subject for the self-signed certificate (only with --generate,
     /// on a YubiKey) [default: /CN=YBLOB ECCP256].
+    #[cfg_attr(not(windows), arg(hide = true))]
     #[arg(short = 'n', long = "subject")]
     pub subject: Option<String>,
 
-    /// Keep the management key on the security key, unlocked by the PIN.
+    /// Keep the management key on the security key, unlocked by the PIN
+    /// (legacy store).
     ///
     /// If it is not kept there, replace it with a random key stored in the
     /// PRINTED object, which only the PIN unlocks, so that future write
@@ -59,19 +70,18 @@ pub struct FormatArgs {
     /// The current management key is taken from YB_MANAGEMENT_KEY, else from
     /// PRINTED if the security key is already protected, else the factory
     /// default.
+    #[cfg_attr(not(windows), arg(hide = true))]
     #[arg(long = "protect")]
     pub protect: bool,
 
-    /// Format without the guided flow, even from a terminal: keep the key
-    /// in the slot, the most objects the device allows, no protection
-    /// (unless other flags say otherwise).
+    /// Format without the guided flow, even from a terminal, with the
+    /// defaults (unless other flags say otherwise).
     #[arg(long = "yes")]
     pub yes: bool,
 
-    /// Create a post-quantum store (spec 0028): protected by the security
-    /// key's FIDO2 application, with its own management key (from
-    /// YB_MANAGEMENT_KEY) and the FIDO2 PIN (already set).
-    #[arg(long = "post-quantum")]
+    /// Deprecated, no effect: `yb format` always makes a quantum-safe store
+    /// (spec 0058).
+    #[arg(long = "post-quantum", hide = true)]
     pub post_quantum: bool,
 
     /// Run the checks and show what the format would do, then stop.
@@ -83,7 +93,8 @@ pub struct FormatArgs {
 
 impl FormatArgs {
     /// No format flag was given: from a terminal, the format is guided
-    /// (spec 0023 §3).
+    /// (spec 0023 §3).  `--post-quantum`, without effect, is not one
+    /// (spec 0058 S2).
     pub fn has_no_format_flags(&self) -> bool {
         !(self.generate
             || self.protect
@@ -91,24 +102,52 @@ impl FormatArgs {
             || self.key_slot.is_some()
             || self.subject.is_some()
             || self.yes
-            || self.plan
-            || self.post_quantum)
+            || self.plan)
+    }
+
+    /// A flag of the legacy format only was given.
+    pub fn has_legacy_flags(&self) -> bool {
+        self.key_slot.is_some() || self.generate || self.subject.is_some() || self.protect
     }
 }
 
-/// Flag-driven `yb format` (and `--plan`).
+/// The deprecation warning of `--post-quantum` (spec 0058 S2, S3).
+#[cfg(not(windows))]
+pub const POST_QUANTUM_DEPRECATED: &str = "Warning: --post-quantum is deprecated and has no \
+     effect: yb format always makes a quantum-safe store";
+/// The deprecation warning of `--post-quantum` (spec 0058 S2, S3).
+#[cfg(windows)]
+pub const POST_QUANTUM_DEPRECATED: &str = "Warning: --post-quantum is deprecated and has no effect";
+
+/// What `yb format` says on Windows before making a legacy store (spec
+/// 0058 S3).
+pub const LEGACY_FORMAT_WARNING: &str = "Warning: on Windows, yb creates legacy stores: less \
+     secure, they rely on public-key cryptography that is not (yet) quantum-safe.  Quantum-safe \
+     stores come to Windows later (spec 0041).";
+
+/// Flag-driven `yb format` (and `--plan`): a store of the current
+/// mechanism; on Windows, a legacy store (spec 0058).
 pub fn run(ctx: &Context, args: &FormatArgs) -> Result<()> {
     if args.post_quantum {
-        #[cfg(not(windows))]
-        return crate::cli::format_pq::run_flags(ctx, args);
-        #[cfg(windows)]
-        bail!("post-quantum stores are not supported on Windows");
+        eprintln!("{POST_QUANTUM_DEPRECATED}");
     }
-    run_with_output(ctx, args, &mut std::io::stdout().lock())
+    #[cfg(not(windows))]
+    return crate::cli::format_pq::run_flags(ctx, args);
+    #[cfg(windows)]
+    {
+        eprintln!("{LEGACY_FORMAT_WARNING}");
+        run_legacy(ctx, args)
+    }
 }
 
-/// [`run`], writing the `--plan` output to `out`.
-pub fn run_with_output(ctx: &Context, args: &FormatArgs, out: &mut dyn Write) -> Result<()> {
+/// The flag-driven legacy format (and `--plan`), without the Windows
+/// warning: what `yb format` runs on Windows.
+pub fn run_legacy(ctx: &Context, args: &FormatArgs) -> Result<()> {
+    run_legacy_with_output(ctx, args, &mut std::io::stdout().lock())
+}
+
+/// [`run_legacy`], writing the `--plan` output to `out`.
+pub fn run_legacy_with_output(ctx: &Context, args: &FormatArgs, out: &mut dyn Write) -> Result<()> {
     let settings = Settings::from_args(args, ctx.family().profile())?;
     let report = args.plan.then(|| CardReport::build(ctx, settings.slot));
     if let Some(ref report) = report {

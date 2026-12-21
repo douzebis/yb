@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 
 # 0056 — KeePassYB: eTokens, and a Key File Kept on the Security Key
 
-**Status:** draft
+**Status:** implemented
 **App:** KeePassYB (douzebis/keepassyb), libyubiblob, yb
-**Implemented in:** <!-- YYYY-MM-DD, fill after implementation -->
+**Implemented in:** 2026-12-20
 
 ## Problem
 
@@ -185,10 +185,20 @@ A legacy store offers only the master password; the choice isn't shown.
     device (spec 0049);
   - KeePassYB quits.
   Unlocking again takes the PIN and one touch, as opening does.
-- **So saves take no touch** while the vault is unlocked: the vault is
-  unencrypted for yb (S3), so writing it needs only the management key.
-  A vault stored encrypted (master-password vaults in a post-quantum
-  store) still needs one touch per save for its blob key.
+- **So saves take no touch** while the vault is unlocked.  An
+  unencrypted blob of a post-quantum store still carries a **seal** (an
+  HMAC under a key derived from a FIDO2 output, spec 0028), so writing it
+  normally needs an assertion.  With the cache, an unencrypted blob is
+  written with the **management-key salt** as its salt: its seal key and
+  the key wrapping the management key then derive from the same cached
+  output, with separate HKDF labels (`yb-pq-v1 blob seal`, `yb-pq-v1
+  management key`), so they stay independent, and no assertion is
+  needed.  Reading such a blob with the cache checks its seal without a
+  touch; any other client reads it as usual (one assertion).  No format
+  change: a blob's salt was always free.
+- A blob stored **encrypted** keeps a fresh salt and one touch per write
+  and per read (spec 0028 unchanged); so does every blob written without
+  the cache.
 - The cache lives in libyubiblob's session (S7), so the key never
   crosses into KeePassYB's code.
 
@@ -221,9 +231,10 @@ A legacy store offers only the master password; the choice isn't shown.
   `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY`; with it, the session keeps the
   unwrapped key as S5 says, and `yubiblob_forget_management_key(session)`
   drops it (KeePassYB calls it when locking).
-- **Reading a blob and unwrapping the management key in one assertion:**
-  `yubiblob_fetch` with a flag `YUBIBLOB_FETCH_UNWRAP_MANAGEMENT_KEY`,
-  using the assertion's second `hmac-secret` output.
+- **Reading a blob also unwraps the management key:** every assertion of a
+  post-quantum store already carries the management-key salt as its
+  second `hmac-secret` salt; with the cache flag, its output is kept.  No
+  separate flag is needed.
 - These change `Device`'s layout and add calls: libyubiblob 0.7.0, ABI
   version 3 (spec 0039 G7).
 - yb: `--serial` with the qualified form (S1).  The cached key is a
@@ -255,6 +266,34 @@ A legacy store offers only the master password; the choice isn't shown.
 - By hand: create, open, save repeatedly (no touch), lock, unlock, on the
   test eToken and the test YubiKey.
 
+## Implementation notes (2026-12-20)
+
+Built in yb (qualified serials), libyubiblob 0.7.0 (family, label,
+qualified open, the session cache) and KeePassYB (S1–S6, S8 with its
+stand-in backend: `testdevicestorage` 36, `testdeviceautosave` 18).  The
+"by hand" checks on real tokens are still to do.  Choices made where the
+spec was silent:
+
+- A location always names family and serial; the device picker replaces
+  the old "type a serial" prompt.
+- The unlock choice (S3) is asked in the new database wizard, on its
+  credentials page, when a security key with a post-quantum store is
+  connected: choosing the key makes the key file (with its recovery copy)
+  at Done, no master password asked, and the first save goes straight to
+  that key.  Save As still asks it for an existing vault saved to a
+  post-quantum security key.
+- The FIDO2 PIN goes in the unlock dialog's password field, relabelled
+  "FIDO2 PIN of …".
+- A new key file is first written as `<vault>.keyx.new`; opening finishes
+  an interrupted swap.
+- The `.passwd` notice is shown once per vault and session.
+- Showing the key as hexadecimal counts as a recovery copy.
+- Locking a vault drops the cached key of its session, so of every vault
+  open on that device.
+- The CLI's touch message stays generic (its callback has no device).
+- KeePassYB has no "remove vault" action; `removeVault` (which removes the
+  key file too) exists for the API and its tests.
+
 ## Invariants
 
 - **0015 (the management key is checked before every write and fetch),
@@ -266,10 +305,11 @@ A legacy store offers only the master password; the choice isn't shown.
 - **0013 (the management key is held in zeroizing memory), extended:**
   the session's cached key is zeroized when dropped (lock, close,
   removal, quit), and locked in memory where the platform allows.
-- **New: a vault on a device never exists without its key file.**  The
-  key file is written before the vault it unlocks, and replaced only once
-  the vault re-encrypted with the new one is written.  Regression tests:
-  S8's interrupted-write tests.
+- **New, KeePassYB's: a vault on a device never exists without its key
+  file.**  The key file is written before the vault it unlocks, and
+  replaced only once the vault re-encrypted with the new one is written.
+  Documented in KeePassYB's `KEEPASSYB.md` (its regression tests are in
+  KeePassYB's repository, which yb's invariant checker can't see).
 
 ## Open questions
 

@@ -116,9 +116,24 @@ impl Fixture {
         (stdout, stderr)
     }
 
-    /// Format the store (-g generates key + cert in slot 0x82).
+    /// A legacy store, made with yb-core (`yb format` no longer makes
+    /// them, spec 0058): a new key and certificate in slot 0x82, the
+    /// device's most objects.
     fn format(&self) {
-        self.ok(&[], &["format", "-g"]);
+        self.format_legacy_with(MGMT);
+    }
+
+    /// [`Self::format`], with the card's management key `key`.
+    fn format_legacy_with(&self, key: &str) {
+        use yb_core::piv::{PivBackend, VirtualPiv};
+        use yb_core::store::Store;
+        let piv = VirtualPiv::from_fixture(&self.path()).unwrap();
+        let reader = piv.reader_name();
+        piv.generate_certificate(&reader, 0x82, "CN=YBLOB ECCP256", key, Some(PIN))
+            .unwrap();
+        let count = piv.family(&reader).profile().store.legacy_max;
+        Store::format(&reader, &piv, count, 0x82, key).unwrap();
+        piv.save_fixture(&self.path()).unwrap();
     }
 
     /// Store a file (unencrypted) and return its path.
@@ -144,8 +159,12 @@ fn tmp_file(dir: &Path, name: &str, content: &[u8]) -> PathBuf {
 fn format_creates_store() {
     let f = Fixture::new();
     f.format();
-    // A subsequent list should succeed (store is valid).
-    f.ok(&[], &["list"]);
+    // A subsequent list should succeed (store is valid), and warn once
+    // about the legacy store (spec 0058 S4), not with --quiet.
+    let (_, err) = f.ok(&[], &["list"]);
+    assert_eq!(err.matches("this is a legacy store").count(), 1, "{err}");
+    let (_, err) = f.ok(&[], &["-q", "list"]);
+    assert!(!err.contains("legacy store"), "{err}");
 }
 
 // ---------------------------------------------------------------------------
@@ -668,11 +687,12 @@ fn list_readers_with_fixture() {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Post-quantum stores (spec 0028)
+// Stores of the current mechanism (spec 0028; "post-quantum" in the
+// code, "quantum-safe" to users, spec 0058)
 // ---------------------------------------------------------------------------
 
 /// The emulated YubiKey's serial (the fixture's) and the user's own
-/// management key (the factory one is refused for post-quantum stores).
+/// management key (the factory one is refused for these stores).
 const PQ_SERIAL: u32 = 88_888_888;
 const OWN_MGMT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718";
 
@@ -797,7 +817,7 @@ fn pq_store_fetch_one_touch_per_blob() {
     let (out, _) = f.expect(0, &[], &["ls"]);
     assert_eq!(out, "public.txt\nsecret.txt\n");
     let (out, _) = f.expect(0, &[], &["ls", "-l"]);
-    assert!(out.starts_with("post-quantum store\n"), "{out}");
+    assert!(out.starts_with("quantum-safe store\n"), "{out}");
 }
 
 fn pq_remove() {
@@ -827,7 +847,7 @@ fn pq_fsck() {
         "\nFIDO2 application — protects this store\n",
         "  PIN              set, 8/8 tries left\n",
         "-byte ID, not checked\n",
-        "Store: post-quantum, 16 objects",
+        "Store: quantum-safe, 16 objects",
         "  Management key   a copy, wrapped by FIDO2 (3DES), not checked\n",
         "CHECKSUM OK",
         "Not checked: credential, management key, seals — check with `yb fsck --seals` (needs the \
@@ -1077,14 +1097,24 @@ fn pq_format_flags() {
     drop(f.set_fido2_pin());
     let path = f.file("old.txt", b"old");
     let own = [("YB_MANAGEMENT_KEY", OWN_MGMT)];
-    f.expect(0, &own, &["format", "-g"]);
+    f.fx.format_legacy_with(OWN_MGMT);
     f.expect(0, &own, &["store", "-u", &path]);
     let before = f.server.touches();
-    let (_, err) = f.expect(0, &own, &["format", "--post-quantum", "--yes", "-c", "8"]);
+    // Spec 0058: the current mechanism without --post-quantum, which is
+    // only warned about.
+    let (_, err) = f.expect(0, &own, &["format", "--yes", "-c", "8"]);
     assert!(err.contains("will be destroyed: old.txt"), "{err}");
+    assert!(!err.contains("--post-quantum"), "{err}");
     assert_eq!(f.server.touches() - before, 2, "format: two touches");
     let (out, _) = f.expect(0, &[], &["fsck"]);
-    assert!(out.contains("Store: post-quantum, 8 objects"), "{out}");
+    assert!(out.contains("Store: quantum-safe, 8 objects"), "{out}");
+    let (_, err) = f.expect(0, &own, &["format", "--post-quantum", "--yes", "-c", "4"]);
+    assert!(
+        err.contains("--post-quantum is deprecated and has no effect"),
+        "{err}"
+    );
+    let (out, _) = f.expect(0, &[], &["fsck"]);
+    assert!(out.contains("Store: quantum-safe, 4 objects"), "{out}");
     let doc = f.file("doc.txt", b"after format");
     f.expect(0, &[], &["store", &doc]);
     let (out, _) = f.expect(0, &[], &["fetch", "-p", "doc.txt"]);
@@ -1095,16 +1125,20 @@ fn pq_format_refusals() {
     let f = PqFixture::bare();
     // The factory management key is refused.
     let factory = [("YB_MANAGEMENT_KEY", MGMT)];
-    let (_, err) = f.expect(1, &factory, &["format", "--post-quantum", "--yes"]);
+    let (_, err) = f.expect(1, &factory, &["format", "--yes"]);
     assert!(err.contains("factory default"), "{err}");
     // No FIDO2 PIN: set one first.
     let own = [("YB_MANAGEMENT_KEY", OWN_MGMT)];
-    let (_, err) = f.expect(1, &own, &["format", "--post-quantum", "--yes"]);
+    let (_, err) = f.expect(1, &own, &["format", "--yes"]);
     assert!(err.contains("no FIDO2 PIN is set"), "{err}");
-    // Legacy options are refused with --post-quantum.
+    // The legacy format's options are refused (spec 0058 S2).
     drop(f.set_fido2_pin());
-    let (_, err) = f.expect(1, &own, &["format", "--post-quantum", "-g"]);
-    assert!(err.contains("legacy stores"), "{err}");
+    for flag in ["-g", "--protect", "-k 0x82", "-n CN=x"] {
+        let mut args = vec!["format"];
+        args.extend(flag.split(' '));
+        let (_, err) = f.expect(1, &own, &args);
+        assert!(err.contains("which yb no longer creates"), "{flag}: {err}");
+    }
     // Nothing was written: still no store.
     use yb_core::piv::{PivBackend, VirtualPiv};
     let piv = VirtualPiv::from_fixture(&f.fx.path()).unwrap();
@@ -1176,8 +1210,8 @@ impl yb::cli::guided::Prompter for Script {
     }
 }
 
-/// The guided format, post-quantum, in-process: set a FIDO2 PIN, type the
-/// management key, default object count, confirm.
+/// The guided format, in-process: no question on the kind of store (spec
+/// 0058), set a FIDO2 PIN, type the management key, confirm.
 fn pq_guided_format() {
     use std::sync::Arc;
     use yb_core::piv::{PivBackend, VirtualPiv};
@@ -1186,10 +1220,10 @@ fn pq_guided_format() {
     std::env::set_var("YB_SKIP_DEFAULT_CHECK", "1");
     let mut ctx = yb_core::Context::with_backend(piv.clone(), None, false).unwrap();
     let mut script = Script {
-        // Spec 0055: kind, the PIV PIN (the device reports it isn't the
-        // factory one), the own management key, the FIDO2 PIN twice, keep
-        // it although it equals the PIV PIN, proceed.
-        answers: ["1", PIN, OWN_MGMT, PIN, PIN, "y", ""]
+        // Spec 0055: the PIV PIN (the device reports it isn't the factory
+        // one), the own management key, the FIDO2 PIN twice, keep it
+        // although it equals the PIV PIN, proceed.
+        answers: [PIN, OWN_MGMT, PIN, PIN, "y", ""]
             .iter()
             .map(|a| a.to_string())
             .collect(),
@@ -1200,12 +1234,16 @@ fn pq_guided_format() {
         .unwrap_or_else(|e| panic!("{e:#}\n{}", script.transcript.join("\n")));
     assert!(script.answers.is_empty(), "unused answers");
     let text = script.transcript.join("\n");
-    assert!(text.contains("post-quantum (recommended)"), "{text}");
+    assert!(
+        text.contains("safe against future quantum computers, because it uses only symmetric"),
+        "{text}"
+    );
+    assert!(!text.contains("Kind of store"), "{text}");
     assert!(text.contains("no unblocking code"), "{text}");
     assert_eq!(f.server.touches() - before, 2, "format: two touches");
     piv.save_fixture(&f.fx.path()).unwrap();
     let (out, _) = f.expect(0, &[], &["fsck"]);
-    assert!(out.contains("Store: post-quantum, 32 objects"), "{out}");
+    assert!(out.contains("Store: quantum-safe, 32 objects"), "{out}");
 }
 
 fn main() {

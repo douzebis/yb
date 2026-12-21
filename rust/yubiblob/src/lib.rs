@@ -6,9 +6,16 @@
 //! 0039).
 //!
 //! The C interface over `yb-core`: list, fetch, store and remove named
-//! blobs on a security key set up with `yb format` (management key kept
-//! on the device, unlocked by the PIN), with yb's guarantees
+//! blobs on a security key set up with `yb format`, with yb's guarantees
 //! (`docs/invariants/`).
+//!
+//! Stores come in two kinds (`yubiblob_store_info`): the current one, safe
+//! against future quantum computers because it uses only symmetric
+//! cryptography (`YUBIBLOB_KIND_POST_QUANTUM`, a name kept for the ABI),
+//! and the legacy one, less secure: it relies on public-key cryptography
+//! that is not (yet) quantum-safe (`YUBIBLOB_KIND_LEGACY`).  `yb format`
+//! makes the current kind (on Windows, for now, the legacy kind; spec
+//! 0058).  The library reads and writes both, and prints nothing.
 //!
 //! Conventions, for every function:
 //! - it returns a `yubiblob_status_t`; results come through out
@@ -45,8 +52,9 @@ use zeroize::Zeroize;
 /// between minor versions (spec 0039 G7); 1 since `yubiblob_remove` took
 /// `flags` (0.4.0, spec 0049), so that a program built for the old call
 /// refuses the new library rather than call it wrongly; 2 since `Device`
-/// gained `serial_text` (0.6.0, spec 0054 S10), which changes its size.
-pub const YUBIBLOB_ABI_VERSION: u32 = 2;
+/// gained `serial_text` (0.6.0, spec 0054 S10), which changes its size; 3
+/// since `Device` gained `family` and `label` (0.7.0, spec 0056 S7).
+pub const YUBIBLOB_ABI_VERSION: u32 = 3;
 
 /// What a function returned.
 pub type Status = i32;
@@ -78,7 +86,7 @@ pub const YUBIBLOB_ERR_DEFAULT_CREDENTIALS: Status = 11;
 pub const YUBIBLOB_ERR_INVALID_ARGUMENT: Status = 12;
 /// Anything else; see `yubiblob_last_error()`.
 pub const YUBIBLOB_ERR_INTERNAL: Status = 13;
-/// A post-quantum store: a blob's seal does not verify, or the management
+/// A store of the current kind: a blob's seal does not verify, or the management
 /// key does not match (the PIV application may have been reset); nothing
 /// was returned or written (spec 0028).
 pub const YUBIBLOB_ERR_TAMPERED: Status = 14;
@@ -113,14 +121,15 @@ pub const YUBIBLOB_SIGNATURE_UNSIGNED: SignatureVerdict = 1;
 /// version newer than this library knows.
 pub const YUBIBLOB_SIGNATURE_UNVERIFIABLE: SignatureVerdict = 2;
 pub const YUBIBLOB_SIGNATURE_CORRUPTED: SignatureVerdict = 3;
-/// A blob of a post-quantum store whose checksum matches (spec 0028, D5):
+/// A blob of a store of the current kind whose checksum matches (spec 0028, D5):
 /// not corrupted; its authenticity is checked when it is fetched.
 pub const YUBIBLOB_SIGNATURE_CHECKSUM_OK: SignatureVerdict = 4;
 
 /// `yubiblob_open` flag: allow writes with the factory PIN or PUK.
 pub const YUBIBLOB_OPEN_ALLOW_DEFAULT_CREDENTIALS: u32 = 0x1;
 /// `yubiblob_open` flag: try the FIDO2 PIN even with 3 attempts or fewer
-/// left (post-quantum stores; a blocked FIDO2 PIN cannot be unblocked).
+/// left (stores of the current kind; a blocked FIDO2 PIN cannot be
+/// unblocked).
 pub const YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS: u32 = 0x2;
 /// `yubiblob_open` flag: keep a snapshot of the store (spec 0049).  The
 /// store is read once, at open; questions (`yubiblob_list`,
@@ -131,11 +140,27 @@ pub const YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS: u32 = 0x2;
 /// `yubiblob_refresh` reads it again; a store or a removal reads it again
 /// anyway, under the card lock, and leaves the snapshot up to date.
 pub const YUBIBLOB_OPEN_SNAPSHOT: u32 = 0x4;
+/// Keep the management key of a store of the current kind, unwrapped at the
+/// session's first assertion, for the session (spec 0056 S5): writes and
+/// reads of unencrypted blobs then need no touch.  It is still checked
+/// against the card before each use; `yubiblob_forget_management_key`
+/// drops it, as closing the session does.
+pub const YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY: u32 = 0x8;
 
-/// `StoreInfo.kind`: a legacy store, protected by PIV (the PIV PIN).
+/// `Device.family`: a YubiKey.
+pub const YUBIBLOB_FAMILY_YUBIKEY: u32 = 0;
+/// `Device.family`: a Thales eToken Fusion (spec 0054).
+pub const YUBIBLOB_FAMILY_ETOKEN_FUSION: u32 = 1;
+
+/// `StoreInfo.kind`: a legacy store, protected by the PIV application (the
+/// PIV PIN): less secure, it relies on public-key cryptography that is not
+/// (yet) quantum-safe.  `yb format` no longer makes it, except on Windows
+/// for now (spec 0058).
 pub const YUBIBLOB_KIND_LEGACY: u32 = 0;
-/// `StoreInfo.kind`: a post-quantum store, protected by FIDO2 (the FIDO2
-/// PIN and a touch per blob; spec 0028).
+/// `StoreInfo.kind`: a store of the current kind, safe against future
+/// quantum computers because it uses only symmetric cryptography; protected
+/// by the FIDO2 application (the FIDO2 PIN and a touch per blob; spec
+/// 0028).  The name is kept for the ABI.
 pub const YUBIBLOB_KIND_POST_QUANTUM: u32 = 1;
 /// `yubiblob_store` flag: encrypt to the store's key (recommended).
 pub const YUBIBLOB_STORE_ENCRYPT: u32 = 0x1;
@@ -162,6 +187,11 @@ pub struct Device {
     /// ("32283437"), an eToken's printed serial ("433RFL61").  Freed with
     /// the list.
     pub serial_text: *mut c_char,
+    /// `YUBIBLOB_FAMILY_YUBIKEY` or `YUBIBLOB_FAMILY_ETOKEN_FUSION`.
+    pub family: u32,
+    /// The device's label (an eToken's product name and part number), or
+    /// NULL.  Freed with the list.
+    pub label: *mut c_char,
     /// Firmware or applet version, e.g. "5.7.1", "v4.00".
     pub firmware: *mut c_char,
     /// Set up for yb (`yb format`).
@@ -200,9 +230,24 @@ pub struct Session {
     /// With `YUBIBLOB_OPEN_SNAPSHOT`: the store as the session last read
     /// it under the card lock, or as its own writes left it (spec 0049).
     snapshot: Option<RefCell<Store>>,
+    /// With `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY`: the management key kept
+    /// for the session (spec 0056 S5).
+    #[cfg(not(windows))]
+    cache: Option<yb_core::orchestrator::post_quantum::ManagementKeyCache>,
 }
 
 impl Session {
+    /// The session's management key cache, if it keeps one.
+    #[cfg(not(windows))]
+    fn cache(&self) -> Option<&yb_core::orchestrator::post_quantum::ManagementKeyCache> {
+        self.cache.as_ref()
+    }
+
+    #[cfg(windows)]
+    fn cache(&self) -> Option<&()> {
+        None
+    }
+
     /// The store a question is answered from: the snapshot, or a read.
     fn store(&self) -> Outcome<Store> {
         match &self.snapshot {
@@ -652,19 +697,41 @@ mod post_quantum {
     fn descriptor(store: &Store) -> Outcome<&yb_core::store::Descriptor> {
         store
             .descriptor()
-            .ok_or_else(|| fail(YUBIBLOB_ERR_INTERNAL, "not a post-quantum store"))
+            .ok_or_else(|| fail(YUBIBLOB_ERR_INTERNAL, "not a quantum-safe store"))
     }
 
-    pub(super) fn fetch(ctx: &Context, store: &Store, name: &str) -> Outcome<Vec<u8>> {
+    type Cache = yb_core::orchestrator::post_quantum::ManagementKeyCache;
+
+    /// The protection, with the session's cache when it keeps one.
+    fn protection<'a>(
+        session: &'a PostQuantumSession,
+        ctx: &'a Context,
+        cache: Option<&'a Cache>,
+        descriptor: &'a yb_core::store::Descriptor,
+    ) -> yb_core::orchestrator::post_quantum::PostQuantumProtection<'a> {
+        match cache {
+            Some(cache) => session.protection_with_cache(ctx, descriptor, cache),
+            None => session.protection(ctx, descriptor),
+        }
+    }
+
+    pub(super) fn fetch(
+        ctx: &Context,
+        cache: Option<&Cache>,
+        store: &Store,
+        name: &str,
+    ) -> Outcome<Vec<u8>> {
         let session = session(ctx)?;
-        let protection = session.protection(ctx, descriptor(store)?);
+        let protection = protection(&session, ctx, cache, descriptor(store)?);
         fetch_blob_with(store, &protection, name)
             .map_err(|e| failure(&session, e))?
             .ok_or_else(|| fail(YUBIBLOB_ERR_NOT_FOUND, format!("no blob named {name}")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn store(
         ctx: &Context,
+        cache: Option<&Cache>,
         store: &mut Store,
         name: &str,
         content: &[u8],
@@ -674,7 +741,7 @@ mod post_quantum {
     ) -> Outcome<bool> {
         let session = session(ctx)?;
         let descriptor = descriptor(store)?.clone();
-        let protection = session.protection(ctx, &descriptor);
+        let protection = protection(&session, ctx, cache, &descriptor);
         store_blob_with_checked(
             store,
             ctx.piv.as_ref(),
@@ -690,10 +757,13 @@ mod post_quantum {
     }
 
     /// The management key, checked against the card (D7, D11).
-    pub(super) fn management_key(ctx: &Context, store: &Store) -> Outcome<Zeroizing<String>> {
+    pub(super) fn management_key(
+        ctx: &Context,
+        cache: Option<&Cache>,
+        store: &Store,
+    ) -> Outcome<Zeroizing<String>> {
         let session = session(ctx)?;
-        session
-            .protection(ctx, descriptor(store)?)
+        protection(&session, ctx, cache, descriptor(store)?)
             .management_key()
             .map_err(|e| failure(&session, e))
     }
@@ -706,16 +776,18 @@ mod post_quantum {
     fn unsupported<T>() -> Outcome<T> {
         Err(fail(
             YUBIBLOB_ERR_INTERNAL,
-            "post-quantum stores are not supported on Windows",
+            "quantum-safe stores are not supported on Windows yet",
         ))
     }
 
-    pub(super) fn fetch(_: &Context, _: &Store, _: &str) -> Outcome<Vec<u8>> {
+    pub(super) fn fetch(_: &Context, _: Option<&()>, _: &Store, _: &str) -> Outcome<Vec<u8>> {
         unsupported()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn store(
         _: &Context,
+        _: Option<&()>,
         _: &mut Store,
         _: &str,
         _: &[u8],
@@ -726,7 +798,11 @@ mod post_quantum {
         unsupported()
     }
 
-    pub(super) fn management_key(_: &Context, _: &Store) -> Outcome<Zeroizing<String>> {
+    pub(super) fn management_key(
+        _: &Context,
+        _: Option<&()>,
+        _: &Store,
+    ) -> Outcome<Zeroizing<String>> {
         unsupported()
     }
 }
@@ -789,6 +865,11 @@ pub unsafe extern "C" fn yubiblob_list_devices(
             .map(|d| Device {
                 serial: d.yubikey_serial().unwrap_or(0),
                 serial_text: owned_text(&d.serial),
+                family: match d.family {
+                    yb_core::piv::DeviceFamily::YubiKey => YUBIBLOB_FAMILY_YUBIKEY,
+                    yb_core::piv::DeviceFamily::ETokenFusion => YUBIBLOB_FAMILY_ETOKEN_FUSION,
+                },
+                label: d.label.as_deref().map_or(std::ptr::null_mut(), owned_text),
                 firmware: owned_text(&d.version),
                 has_store: matches!(
                     StorePresence::probe(&d.reader, piv.as_ref()),
@@ -812,6 +893,9 @@ pub unsafe extern "C" fn yubiblob_devices_free(devices: *mut Device, count: usiz
     let _ = catch_unwind(AssertUnwindSafe(|| {
         for d in take_array(devices, count) {
             free_text(d.serial_text);
+            if !d.label.is_null() {
+                free_text(d.label);
+            }
             free_text(d.firmware);
         }
     }));
@@ -873,7 +957,8 @@ unsafe fn open_session(
         if flags
             & !(YUBIBLOB_OPEN_ALLOW_DEFAULT_CREDENTIALS
                 | YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS
-                | YUBIBLOB_OPEN_SNAPSHOT)
+                | YUBIBLOB_OPEN_SNAPSHOT
+                | YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY)
             != 0
         {
             return Err(fail(YUBIBLOB_ERR_INVALID_ARGUMENT, "unknown flags"));
@@ -934,9 +1019,30 @@ unsafe fn open_session(
         *session = Box::into_raw(Box::new(Session {
             ctx,
             snapshot: snapshot.map(RefCell::new),
+            #[cfg(not(windows))]
+            cache: (flags & YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY != 0)
+                .then(yb_core::orchestrator::post_quantum::ManagementKeyCache::new),
         }));
         Ok(())
     }
+}
+
+/// Drop the session's cached management key (spec 0056 S5), zeroized:
+/// the next write needs a touch again.  KeePassYB calls it when a vault is
+/// locked.  Nothing to do for a session without a cache.
+///
+/// # Safety
+/// `session` came from `yubiblob_open`.
+#[no_mangle]
+pub unsafe extern "C" fn yubiblob_forget_management_key(session: *mut Session) -> Status {
+    run(|| {
+        let _s = session_ref(session)?;
+        #[cfg(not(windows))]
+        if let Some(cache) = _s.cache.as_ref() {
+            cache.clear();
+        }
+        Ok(())
+    })
 }
 
 /// Close a session (NULL: nothing).
@@ -954,7 +1060,7 @@ pub unsafe extern "C" fn yubiblob_close(session: *mut Session) {
 /// before the security key waits for a touch.
 pub type TouchCallback = Option<unsafe extern "C" fn(user: *mut c_void)>;
 
-/// Be told when the security key waits for a touch (post-quantum stores: one
+/// Be told when the security key waits for a touch (stores of the current kind: one
 /// touch per blob fetched or stored, and one per removal), e.g. to show
 /// "Touch your security key".  NULL removes the callback.  The callback runs on
 /// the calling thread, during the call that needs the touch.
@@ -1165,7 +1271,7 @@ pub unsafe extern "C" fn yubiblob_fetch(
             ));
         }
         let content = if post_quantum {
-            post_quantum::fetch(ctx, &store, name)?
+            post_quantum::fetch(ctx, s.cache(), &store, name)?
         } else {
             fetch_blob(
                 &store,
@@ -1188,7 +1294,7 @@ pub unsafe extern "C" fn yubiblob_fetch(
 /// An unencrypted blob's content, without any PIN or touch (spec 0044):
 /// for a security key whose PIN is blocked, or whose FIDO2 application was reset.
 /// - Legacy stores: the signature is checked, as by `yubiblob_fetch`.
-/// - Post-quantum stores: only the checksum is checked, not the seal nor
+/// - Stores of the current kind: only the checksum is checked, not the seal nor
 ///   the management key.  Corruption is detected, forgery is not: use it
 ///   only for content with its own integrity check (e.g. a KDBX 4
 ///   database), or with the user's consent.
@@ -1290,6 +1396,7 @@ pub unsafe extern "C" fn yubiblob_store(
             let stored = if post_quantum {
                 post_quantum::store(
                     ctx,
+                    s.cache(),
                     &mut store,
                     name,
                     content,
@@ -1422,7 +1529,7 @@ pub unsafe extern "C" fn yubiblob_remove(
                 return Err(not_found());
             }
             let management_key = if post_quantum {
-                post_quantum::management_key(ctx, &store)?
+                post_quantum::management_key(ctx, s.cache(), &store)?
             } else {
                 ctx.management_key_for_write()
                     .map_err(|e| from_error(e, YUBIBLOB_ERR_INTERNAL))?

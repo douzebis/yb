@@ -23,6 +23,7 @@ pub struct RemoveArgs {
 
 pub fn run(ctx: &Context, args: &RemoveArgs) -> Result<()> {
     let mut store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
+    crate::cli::util::warn_legacy_store(ctx, &store);
     store.sanitize();
     let post_quantum = store.kind.is_post_quantum();
     // The PIV credentials protect legacy stores only (spec 0024, 0028).
@@ -69,5 +70,5 @@ fn post_quantum_management_key(ctx: &Context, store: &Store) -> Result<yb_core::
 
 #[cfg(windows)]
 fn post_quantum_management_key(_: &Context, _: &Store) -> Result<yb_core::Zeroizing<String>> {
-    anyhow::bail!("post-quantum stores are not supported on Windows")
+    anyhow::bail!("quantum-safe stores are not supported on Windows yet")
 }

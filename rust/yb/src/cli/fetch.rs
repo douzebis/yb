@@ -34,7 +34,7 @@ pub struct FetchArgs {
     pub output_dir: Option<PathBuf>,
 
     /// Read unencrypted blobs without any PIN or touch (spec 0044).  On a
-    /// post-quantum store only their checksum is checked, not their seal
+    /// quantum-safe store only their checksum is checked, not their seal
     /// nor the security key's management key: corruption is detected,
     /// forgery is not.  For a locked security key (blocked or reset FIDO2
     /// PIN).
@@ -49,6 +49,7 @@ pub struct FetchArgs {
 
 pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
     let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
+    crate::cli::util::warn_legacy_store(ctx, &store);
     // The PIV credentials protect legacy stores only (spec 0024, 0028).
     if !store.kind.is_post_quantum() {
         ctx.enforce_default_policy(SecretOp::Fetch)?;
@@ -208,7 +209,7 @@ fn fetch_post_quantum(
 
 #[cfg(windows)]
 fn fetch_post_quantum(_: &Context, _: &FetchArgs, _: &Store, _: &[String]) -> Result<()> {
-    bail!("post-quantum stores are not supported on Windows")
+    bail!("quantum-safe stores are not supported on Windows yet")
 }
 
 /// `--no-check` refuses encrypted blobs, before anything is fetched.

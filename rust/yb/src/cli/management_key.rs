@@ -18,7 +18,7 @@ pub struct ManagementKeyArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ManagementKeyCommand {
-    /// Tell yb the security key's new management key (post-quantum stores),
+    /// Tell yb the security key's new management key (quantum-safe stores),
     /// from YB_MANAGEMENT_KEY or a prompt.
     Set,
 }
@@ -31,7 +31,7 @@ pub fn run(ctx: &Context, args: &ManagementKeyArgs) -> Result<()> {
 
 #[cfg(windows)]
 fn set(_: &Context) -> Result<()> {
-    bail!("post-quantum stores are not supported on Windows")
+    bail!("quantum-safe stores are not supported on Windows yet")
 }
 
 #[cfg(not(windows))]
@@ -45,7 +45,7 @@ fn set(ctx: &Context) -> Result<()> {
     let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
     let Some(descriptor) = store.descriptor() else {
         bail!(
-            "`yb management-key set` is for post-quantum stores; legacy stores keep their key \
+            "`yb management-key set` is for quantum-safe stores; legacy stores keep their key \
              in PRINTED (`yb rotate-management-key`)"
         );
     };
@@ -65,7 +65,7 @@ fn set(ctx: &Context) -> Result<()> {
     if yb_core::auxiliaries::is_factory_management_key(&key) {
         return Err(YbError::new("the management key is the factory default")
             .why(format!(
-                "a post-quantum store uses the {}'s own management key",
+                "the store uses the {}'s own management key",
                 ctx.family()
             ))
             .fix("change it first, e.g. `ykman piv access change-management-key`")

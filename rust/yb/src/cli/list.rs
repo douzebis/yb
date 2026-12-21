@@ -48,6 +48,7 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
     };
 
     let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
+    crate::cli::util::warn_legacy_store(ctx, &store);
 
     // Fetch verifying key from the store's key slot certificate — no PIN needed.
     let verifying_key = ctx
@@ -73,7 +74,7 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
         verdict_map.insert(head.blob_name.as_str(), v);
     }
     if post_quantum && args.long {
-        println!("post-quantum store");
+        println!("quantum-safe store");
     }
 
     let mut blobs = orchestrator::list_blobs(&store);

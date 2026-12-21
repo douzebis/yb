@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use tempfile::TempDir;
 use yb::cli::fetch::{run as fetch_run, FetchArgs};
-use yb::cli::format::{run as format_run, FormatArgs};
+use yb::cli::format::{run_legacy as format_run, FormatArgs};
 use yb::cli::store::{run as store_run, StoreArgs};
 use yb_core::piv::hardware::HardwarePiv;
 use yb_core::piv::virtual_etoken::{VirtualETokenState, VIRTUAL_ETOKEN_READER as READER};
@@ -304,18 +304,13 @@ impl yb::cli::guided::Prompter for Script {
     }
 }
 
-/// The guided format with `answers` (a legacy store: "2" first where the
-/// kind is asked); the script must be used up.
+/// The guided legacy format (what `yb format` runs on Windows, spec 0058
+/// S3) with `answers`; the script must be used up.
 fn guided(piv: &Arc<HardwarePiv>, answers: &[&str]) -> (anyhow::Result<()>, Script) {
     let mut ctx = Context::with_backend(piv.clone(), None, false).unwrap();
     ctx.quiet = true;
-    let answers: Vec<&str> = cfg!(not(windows))
-        .then_some("2")
-        .into_iter()
-        .chain(answers.iter().copied())
-        .collect();
-    let mut script = Script::new(&answers);
-    let outcome = yb::cli::guided::run(&mut ctx, &mut script);
+    let mut script = Script::new(answers);
+    let outcome = yb::cli::guided::run_legacy(&mut ctx, &mut script);
     assert!(
         script.answers.is_empty(),
         "unused answers {:?}\n{}",
@@ -454,10 +449,8 @@ fn guided_format_on_the_real_test_etoken() {
         },
     )
     .unwrap();
-    let mut script = Script::new(&[
-        "2", "", "24681357", "24681357", "", "a1b2c3d4", "a1b2c3d4", "",
-    ]);
-    let outcome = yb::cli::guided::run(&mut ctx, &mut script);
+    let mut script = Script::new(&["", "24681357", "24681357", "", "a1b2c3d4", "a1b2c3d4", ""]);
+    let outcome = yb::cli::guided::run_legacy(&mut ctx, &mut script);
     println!("{}", script.text());
     outcome.unwrap();
     assert!(script.answers.is_empty(), "unused answers");

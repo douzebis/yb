@@ -1233,7 +1233,7 @@ mod fsck_tests {
 
 mod format_tests {
     use super::*;
-    use yb::cli::format::{run as format_run, FormatArgs};
+    use yb::cli::format::{run_legacy as format_run, FormatArgs};
     use yb_core::store::constants::{DEFAULT_OBJECT_COUNT, DEFAULT_SUBJECT};
 
     #[test]
@@ -1398,7 +1398,7 @@ mod cards {
 mod mgmt_key_tests {
     use super::cards::*;
     use super::*;
-    use yb::cli::format::{run as format_run, FormatArgs};
+    use yb::cli::format::{run_legacy as format_run, FormatArgs};
     use yb_core::auxiliaries::{AdminData, ProtectionMode, OBJ_ADMIN_DATA, OBJ_PRINTED};
     use yb_core::store::constants::{DEFAULT_OBJECT_COUNT, DEFAULT_SUBJECT};
     use yb_core::{KeySource, MgmtAlgo, PivBackend};
@@ -1603,7 +1603,7 @@ mod mgmt_key_tests {
 mod format_safety_tests {
     use super::cards::*;
     use super::*;
-    use yb::cli::format::{run as format_run, FormatArgs};
+    use yb::cli::format::{run_legacy as format_run, FormatArgs};
     use yb::cli::util::{check_blob_signature, SigVerdict};
     use yb_core::auxiliaries::{read_printed_keys, AdminData, PrintedKeys, OBJ_PRINTED};
     use yb_core::store::constants::DEFAULT_SUBJECT;
@@ -1900,7 +1900,7 @@ mod format_safety_tests {
 mod default_policy_tests {
     use super::*;
     use yb::cli::fetch::{run as fetch_run, FetchArgs};
-    use yb::cli::format::{run as format_run, FormatArgs};
+    use yb::cli::format::{run_legacy as format_run, FormatArgs};
     use yb::cli::fsck::{run as fsck_run, FsckArgs};
     use yb::cli::list::{run as list_run, ListArgs};
     use yb::cli::remove::{run as remove_run, RemoveArgs};
@@ -2321,9 +2321,9 @@ mod guided_tests {
     use super::cards::*;
     use super::*;
     use std::collections::VecDeque;
-    use yb::cli::format::{run_with_output as format_with_output, FormatArgs};
+    use yb::cli::format::{run_legacy_with_output as format_with_output, FormatArgs};
     use yb::cli::fsck::{check as fsck_check, FsckArgs};
-    use yb::cli::guided::{run as guided_run, Cancelled, Prompter};
+    use yb::cli::guided::{run_legacy as guided_run, Cancelled, Prompter};
     use yb_core::auxiliaries::{
         detect_default_credentials, read_printed_keys, AdminData, ProtectionMode,
     };
@@ -2372,16 +2372,10 @@ mod guided_tests {
         }
     }
 
-    /// Run the guided flow, choosing a legacy store first (these tests
-    /// predate post-quantum stores, spec 0028; Windows asks no such
-    /// question, spec 0043); the script must be used up exactly.
+    /// Run the guided legacy flow (what `yb format` runs on Windows, spec
+    /// 0058 S3); the script must be used up exactly.
     fn guided(ctx: &mut Context, answers: &[&str]) -> (anyhow::Result<()>, Script) {
-        let answers: Vec<&str> = cfg!(not(windows))
-            .then_some("2")
-            .into_iter()
-            .chain(answers.iter().copied())
-            .collect();
-        let mut script = Script::new(&answers);
+        let mut script = Script::new(answers);
         let outcome = guided_run(ctx, &mut script);
         assert!(
             script.answers.is_empty(),
@@ -2573,7 +2567,7 @@ mod guided_tests {
         // isn't offered.
         let piv = Arc::new(with_key_piv());
         let mut ctx = context(&piv, None);
-        let mut script = Script::new(&["2", "000000"]);
+        let mut script = Script::new(&["000000"]);
         let outcome = guided_run(&mut ctx, &mut script);
         assert!(outcome.is_err(), "the script ends at the second prompt");
         let text = script.text();

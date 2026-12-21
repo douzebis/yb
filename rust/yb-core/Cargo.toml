@@ -19,6 +19,12 @@ categories  = ["cryptography", "hardware-support"]
 name = "yb_core"
 path = "src/lib.rs"
 
+# A test tool (spec 0058 S7): a simulated YubiKey with a legacy store, for
+# scripts/check-libyubiblob.
+[[example]]
+name              = "legacy_store_fixture"
+required-features = ["virtual-piv"]
+
 [features]
 default          = []
 # Dates for the modification times of blobs.
@@ -87,6 +93,10 @@ chrono = { version = "0.4", optional = true }
 
 [build-dependencies]
 pkg-config = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+# Locking a session's cached management key in memory (spec 0056 S5).
+libc = "0.2"
 
 [dev-dependencies]
 yb-core = { path = ".", features = ["test-utils"] }  # enable test-utils for integration tests

@@ -6,16 +6,17 @@ SPDX-License-Identifier: MIT
 
 # libyubiblob
 
-**Named blobs on a YubiKey, encrypted and signed by it, from C and C++.**
+**Named blobs on a YubiKey, encrypted and sealed by it, from C and C++.**
 
 [![crates.io](https://img.shields.io/crates/v/yubiblob.svg)](https://crates.io/crates/yubiblob)
 [![license](https://img.shields.io/crates/l/yubiblob.svg)](https://github.com/douzebis/yb/blob/main/LICENSES/MIT.txt)
 
 libyubiblob keeps small files (secrets, keys, a password database) in a
 YubiKey 5's PIV data objects: about 50 KB in all, under names you
-choose.  Each blob can be encrypted with a key that never leaves the
-YubiKey, or derived by it, and is signed or sealed by it, so that
-tampering is detected before use.  It is the C interface of
+choose.  The store is safe against future quantum computers, because it
+uses only symmetric cryptography: each blob can be encrypted with a key
+the YubiKey computes, and is sealed by it, so that tampering is detected
+before use.  It is the C interface of
 [yb](https://github.com/douzebis/yb): programs list, fetch, store and
 remove blobs in their own process, with typed status codes and the PIN
 passed in memory.
@@ -35,12 +36,14 @@ YubiKeys ([the invariants](https://github.com/douzebis/yb/tree/main/docs/invaria
 ## Features
 
 - **Two kinds of store,** told apart by `yubiblob_store_info()`:
-  - **legacy** (`yb format`): P-256 ECDH and AES-256-GCM, ECDSA
-    signatures, the PIV PIN;
-  - **post-quantum** (`yb format --post-quantum`): keys derived by the
-    YubiKey's FIDO2 application (`hmac-secret`), the FIDO2 PIN and one
-    touch per blob, announced by `yubiblob_set_touch_callback()` and
-    `yubiblob_set_touched_callback()`.
+  - **the current one** (`YUBIBLOB_KIND_POST_QUANTUM`, made by
+    `yb format`): quantum-safe because it uses only symmetric
+    cryptography; the FIDO2 PIN and one touch per blob, announced by
+    `yubiblob_set_touch_callback()` and `yubiblob_set_touched_callback()`;
+  - **legacy** (`YUBIBLOB_KIND_LEGACY`): less secure, it relies on
+    public-key cryptography that is not (yet) quantum-safe; the PIV PIN.
+    Still read and written; `yb format` makes it on Windows only, for
+    now.
 - **PINs only when needed:** listing needs none; writing and decrypting
   need the PIN.  `yubiblob_fetch_unencrypted()` reads an unencrypted blob
   without any PIN or touch, for a YubiKey whose PIN is blocked.
@@ -64,7 +67,7 @@ The YubiKey must first be set up with `yb format` (from the
 static void touch(void* user) { (void)user; fprintf(stderr, "Touch your YubiKey…\n"); }
 
 int main(void) {
-    const char* pin = getenv("YB_PIN"); /* the PIV PIN, or the FIDO2 PIN (post-quantum) */
+    const char* pin = getenv("YB_PIN"); /* the FIDO2 PIN (a legacy store: the PIV PIN) */
     size_t pin_len = pin ? strlen(pin) : 0;
 
     yubiblob_session_t* s = NULL;
@@ -72,9 +75,9 @@ int main(void) {
         fprintf(stderr, "%s\n", yubiblob_last_error());
         return 1;
     }
-    yubiblob_set_touch_callback(s, touch, NULL); /* post-quantum stores: one touch per blob */
+    yubiblob_set_touch_callback(s, touch, NULL); /* one touch per blob */
 
-    /* Store a blob, encrypted and signed. */
+    /* Store a blob, encrypted and sealed. */
     const char hello[] = "Hello, YubiKey!";
     yubiblob_status_t st = yubiblob_store(s, "greeting", (const uint8_t*)hello, strlen(hello),
                                           YUBIBLOB_STORE_ENCRYPT, (const uint8_t*)pin, pin_len);
@@ -133,7 +136,7 @@ This installs `libyubiblob` (shared and static), `yubiblob.h` and
 | macOS (Homebrew) | built in | `libfido2` |
 
 On Linux, PC/SC's daemon (`pcscd`) must be running.  On Windows, a
-prebuilt preview for legacy stores
+prebuilt preview for legacy stores only, for now
 (`libyubiblob-A.B.C-windows-x86_64.zip`: the DLL, its import library, a
 static library and the header) is on the
 [release page](https://github.com/douzebis/yb/releases).

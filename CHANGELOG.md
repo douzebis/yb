@@ -22,11 +22,50 @@ All notable changes to yb are recorded here.  The format follows
   challenge flow, a guard on the management key's 16 tries
   (`--allow-low-management-key-attempts`), a reset that leaves no private
   key, and a memory check before each store.
-- **libyubiblob 0.6.0** (ABI version 2): `Device.serial_text`, and
-  `yubiblob_open_serial` for a serial given as text.
+- **libyubiblob 0.7.0** (ABI version 3, spec 0056): `Device.family` and
+  `Device.label`; `yubiblob_open_serial` takes `<family>/<serial>`; a
+  session opened with `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY` keeps the
+  post-quantum store's management key (zeroized, locked in memory, still
+  checked against the card before each use), so unencrypted blobs are
+  written and read without a touch; `yubiblob_forget_management_key`.
+- **Qualified serials:** `--serial yubikey/<serial>` or
+  `etoken/<serial>` picks the device when a YubiKey and an eToken show the
+  same serial; `yb list-readers` shows that form when they do.
+- **Guided `yb format`** (spec 0055): asks only what the device can't
+  report, Enter for the factory value, replaces the factory management
+  key with a random one kept on the device, at most two wrong answers per
+  credential.
 
 ### Changed
 
+- **One kind of store** (spec 0058): `yb format`, guided or not, makes
+  only stores that are safe against future quantum computers, because
+  they use only symmetric cryptography (the security key's FIDO2
+  application: the FIDO2 PIN and a touch per blob).  The guided format no
+  longer asks which kind; without flags, a non-interactive `yb format`
+  no longer makes a legacy store.  `--post-quantum` is still accepted,
+  hidden, with a deprecation warning, and has no effect; `--key-slot`,
+  `--generate`, `--subject` and `--protect`, which applied to legacy
+  stores, are hidden and refused.
+- **Legacy stores** are still read and written, with a warning once per
+  command (not with `--quiet`): they are less secure, as they rely on
+  public-key cryptography that is not (yet) quantum-safe.
+- **Windows, for now:** the current mechanism isn't supported there yet
+  (spec 0041), so `yb format` still makes legacy stores, with a warning,
+  and every legacy flag.
+- **Words:** messages, help, man pages and READMEs no longer say
+  "post-quantum": the store is "quantum-safe", the other kind "legacy"
+  (`yb fsck`: `Store: quantum-safe, …`; `yb ls -l`: `quantum-safe
+  store`).  libyubiblob's names, ABI and store format are unchanged;
+  its header's comments use the new words.
+- **Documentation:** the management key of a store is described as yb
+  handles it: a copy in the store's descriptor, decrypted with the FIDO2
+  application for each write; and, when the guided format replaced the
+  factory key, a copy in PRINTED, unlocked by the PIV PIN.
+- **`yb self-test`** makes its legacy store with yb-core instead of
+  `yb format`.
+- **Roadmap:** a post-quantum public-key mechanism (ML-KEM in PIV) is
+  deferred (`TODO.md`).
 - **Serials are text:** `--serial` takes an eToken's printed serial as
   well as a YubiKey's number; two devices showing the same serial are
   never picked at random.

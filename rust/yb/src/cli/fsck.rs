@@ -35,7 +35,7 @@ pub struct FsckArgs {
     #[arg(long = "check-key")]
     pub check_key: bool,
 
-    /// Post-quantum stores: also check, with the FIDO2 PIN, the store's
+    /// Quantum-safe stores: also check, with the FIDO2 PIN, the store's
     /// credential and the management key (one touch), then every blob's
     /// seal (one touch per blob).  Without it, fsck asks for nothing.
     #[arg(long = "seals")]
@@ -59,6 +59,9 @@ pub fn run(ctx: &Context, args: &FsckArgs) -> Result<()> {
 /// status 1).  Writes nothing to the card.
 pub fn check(ctx: &Context, args: &FsckArgs, out: &mut dyn Write) -> Result<bool> {
     let presence = StorePresence::probe(&ctx.reader, ctx.piv.as_ref());
+    if let StorePresence::Present(ref store) = presence {
+        crate::cli::util::warn_legacy_store(ctx, store);
+    }
     let slot = match presence {
         StorePresence::Present(ref store) => store.store_key_slot,
         _ => ctx.family().profile().default_key_slot,
@@ -340,7 +343,7 @@ fn check_post_quantum_store(
         .count();
     writeln!(
         out,
-        "Store: post-quantum, {} objects, age {}",
+        "Store: quantum-safe, {} objects, age {}",
         store.object_count, store.store_age
     )?;
     let not_checked = if args.seals { "" } else { ", not checked" };
@@ -512,7 +515,7 @@ fn check_post_quantum_store(
     _: &Store,
     out: &mut dyn Write,
 ) -> Result<bool> {
-    writeln!(out, "Store: post-quantum (not supported on Windows)")?;
+    writeln!(out, "Store: quantum-safe (not supported on Windows yet)")?;
     Ok(false)
 }
 

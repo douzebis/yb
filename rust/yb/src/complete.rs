@@ -22,9 +22,18 @@ pub fn complete_serials(incomplete: &OsStr) -> Vec<CompletionCandidate> {
         return vec![];
     };
     let prefix = incomplete.to_string_lossy();
+    // A serial two devices show is offered in its qualified form only
+    // (spec 0056 S1).
+    let shared = |d: &DeviceInfo| devices.iter().filter(|o| o.serial == d.serial).count() > 1;
     devices
-        .into_iter()
-        .map(|d| d.serial.to_string())
+        .iter()
+        .map(|d| {
+            if shared(d) {
+                d.qualified_serial()
+            } else {
+                d.serial.clone()
+            }
+        })
         .filter(|s| s.starts_with(prefix.as_ref()))
         .map(CompletionCandidate::new)
         .collect()
@@ -65,7 +74,7 @@ fn parse_selector<I: IntoIterator<Item = String>>(words: I) -> Selector {
 /// devices and no selector, return `None` rather than guess.
 fn select_device<'a>(sel: &Selector, devices: &'a [DeviceInfo]) -> Option<&'a DeviceInfo> {
     if let Some(ref serial) = sel.serial {
-        return devices.iter().find(|d| &d.serial == serial);
+        return devices.iter().find(|d| d.matches_serial(serial));
     }
     if let Some(ref reader) = sel.reader {
         return devices.iter().find(|d| &d.reader == reader);

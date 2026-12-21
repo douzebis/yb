@@ -155,6 +155,21 @@ impl PostQuantumSession {
             pin: &self.pin,
             on_touch: &*ctx.on_touch,
             on_touched: &*ctx.on_touched,
+            cache: None,
+        }
+    }
+
+    /// [`PostQuantumSession::protection`], with a library session's cache
+    /// of the management key (spec 0056 S5).
+    pub fn protection_with_cache<'a>(
+        &'a self,
+        ctx: &'a Context,
+        descriptor: &'a crate::store::Descriptor,
+        cache: &'a crate::orchestrator::post_quantum::ManagementKeyCache,
+    ) -> crate::orchestrator::post_quantum::PostQuantumProtection<'a> {
+        crate::orchestrator::post_quantum::PostQuantumProtection {
+            cache: Some(cache),
+            ..self.protection(ctx, descriptor)
         }
     }
 }
@@ -844,7 +859,14 @@ fn select_device(
     >,
 ) -> Result<(DeviceInfo, String, Option<Box<dyn crate::piv::FlashHandle>>)> {
     if let Some(s) = serial {
-        let matching: Vec<&DeviceInfo> = devices.iter().filter(|d| &d.serial == s).collect();
+        if let Some((family, _)) = s.split_once('/') {
+            if crate::piv::DeviceFamily::from_id(family).is_none() {
+                return Err(YbError::new(format!("unknown device family `{family}`"))
+                    .fix("use yubikey/<serial> or etoken/<serial>, or the serial alone")
+                    .into());
+            }
+        }
+        let matching: Vec<&DeviceInfo> = devices.iter().filter(|d| d.matches_serial(s)).collect();
         let dev = match matching.as_slice() {
             [] => {
                 // Not echoing the serial: it would end up in pasted reports.
@@ -859,12 +881,25 @@ fn select_device(
             // serial can be rewritten): never pick one (spec 0054 S10,
             // invariant 0007).
             several => {
-                let readers: Vec<&str> = several.iter().map(|d| d.reader.as_str()).collect();
+                let names: Vec<String> = several
+                    .iter()
+                    .map(|d| format!("{} ({})", d.qualified_serial(), d.reader))
+                    .collect();
+                let distinct = several
+                    .iter()
+                    .map(|d| d.family)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == several.len();
                 return Err(YbError::new(format!(
                     "several connected security keys show this serial: {}",
-                    readers.join(", ")
+                    names.join(", ")
                 ))
-                .fix("select the device with --reader")
+                .fix(if distinct {
+                    "name the family too, e.g. --serial etoken/<serial>, or use --reader"
+                } else {
+                    "select the device with --reader"
+                })
                 .into());
             }
         };
@@ -931,6 +966,34 @@ pub fn parse_ec_public_key_from_cert_der(cert_der: &[u8]) -> Result<PublicKey> {
 mod tests {
     use super::*;
     use crate::piv::VirtualPiv;
+
+    /// Spec 0056 S1: a YubiKey and an eToken showing the same serial; the
+    /// qualified serial picks one, the bare serial is refused, naming both.
+    #[test]
+    fn qualified_serial_selects_among_families() {
+        let piv: Arc<dyn PivBackend> = Arc::new(VirtualPiv::new());
+        let yubikey = DeviceInfo::yubikey(12345678, "5.7.1", "r0");
+        let etoken = DeviceInfo {
+            family: crate::piv::DeviceFamily::ETokenFusion,
+            serial: "12345678".to_owned(),
+            version: "v4.00".to_owned(),
+            reader: "r1".to_owned(),
+            usb_serial: None,
+            label: None,
+        };
+        let devices = [yubikey, etoken];
+        let picker = |_: &Arc<dyn PivBackend>, _: &[DeviceInfo]| -> Result<_> { Ok(None) };
+        let pick = |s: &str| select_device(&devices, Some(&s.to_owned()), None, &piv, &picker);
+        assert_eq!(pick("etoken/12345678").unwrap().1, "r1");
+        assert_eq!(pick("yubikey/12345678").unwrap().1, "r0");
+        let err = format!("{:#}", pick("12345678").err().unwrap());
+        assert!(err.contains("yubikey/12345678 (r0)"), "{err}");
+        assert!(err.contains("etoken/12345678 (r1)"), "{err}");
+        assert!(
+            format!("{:#}", pick("nfc/12345678").err().unwrap()).contains("unknown device family")
+        );
+        assert!(pick("etoken/99999999").is_err());
+    }
 
     /// `YB_SKIP_DEFAULT_CHECK` disables detection in both constructors
     /// (spec 0024 §3).  This is the only test in this binary that builds a

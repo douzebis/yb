@@ -3274,6 +3274,7 @@ dependencies = [
  "hkdf",
  "hmac 0.12.1",
  "indicatif",
+ "libc",
  "lzma-rust2",
  "p256 0.13.2",
  "pcsc",
@@ -3299,6 +3300,7 @@ dependencies = [
  "opensk",
  "rand",
  "tempfile",
+ "yb",
  "yb-core",
  "yubiblob",
 ]
@@ -3324,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "yubiblob"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "p256 0.13.2",

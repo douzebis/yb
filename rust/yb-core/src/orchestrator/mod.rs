@@ -462,7 +462,7 @@ pub fn fetch_unencrypted(
             return Ok(data.map(|d| (d, SigVerdict::ChecksumOk)));
         }
         #[cfg(windows)]
-        bail!("post-quantum stores are not supported on Windows");
+        bail!("quantum-safe stores are not supported on Windows yet");
     }
     let verifying_key = piv
         .read_public_key(reader, store.store_key_slot)

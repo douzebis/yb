@@ -20,7 +20,8 @@ pub fn command() -> clap::Command {
 #[command(name = "yb", about = "Secure blob storage on a security key", version)]
 pub struct Cli {
     /// Serial number of the security key (a YubiKey's number, an eToken's
-    /// printed serial).
+    /// printed serial), optionally with its family: yubikey/<serial>,
+    /// etoken/<serial>.
     #[arg(short = 's', long = "serial", add = ArgValueCompleter::new(complete_serials))]
     pub serial: Option<String>,
 
@@ -45,8 +46,8 @@ pub struct Cli {
     #[arg(long = "allow-defaults")]
     pub allow_defaults: bool,
 
-    /// Try the FIDO2 PIN even with 3 attempts or fewer left (post-quantum
-    /// stores): a blocked FIDO2 PIN cannot be unblocked.
+    /// Try the FIDO2 PIN even with 3 attempts or fewer left: a blocked FIDO2
+    /// PIN cannot be unblocked.
     #[arg(long = "allow-low-pin-attempts")]
     pub allow_low_pin_attempts: bool,
 
@@ -69,7 +70,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Provision PIV objects and optionally generate an ECDH key.
+    /// Create an empty store (quantum-safe; on Windows, legacy for now).
     Format(cli::format::FormatArgs),
     /// Store a blob on the security key.
     Store(cli::store::StoreArgs),
@@ -84,10 +85,10 @@ pub enum Commands {
     /// Filesystem check — dump store metadata.
     Fsck(cli::fsck::FsckArgs),
     /// Replace the management key with a random one, kept on the security key
-    /// and unlocked by the PIN (the store is kept).
+    /// and unlocked by the PIN (legacy stores; the store is kept).
     RotateManagementKey(cli::rotate_management_key::RotateManagementKeyArgs),
-    /// The management key of a post-quantum store (`set`: after changing
-    /// it with ykman).
+    /// The management key of a quantum-safe store (`set`: after changing it
+    /// with ykman).
     ManagementKey(cli::management_key::ManagementKeyArgs),
     /// List PC/SC readers.
     ListReaders(cli::list_readers::ListReadersArgs),

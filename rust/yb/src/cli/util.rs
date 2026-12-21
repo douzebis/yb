@@ -187,3 +187,36 @@ pub fn warn_close_sac(ctx: &yb_core::Context) {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Legacy stores (spec 0058)
+// ---------------------------------------------------------------------------
+
+/// What yb says about a legacy store, once per command (spec 0058 S4).
+#[cfg(not(windows))]
+pub const LEGACY_STORE_WARNING: &str = "Warning: this is a legacy store: less secure, it relies \
+     on public-key cryptography that is not (yet) quantum-safe.  Consider moving its blobs to a \
+     new store (yb format).";
+/// What yb says about a legacy store, once per command (spec 0058 S4):
+/// on Windows, the only kind of store yb makes for now.
+#[cfg(windows)]
+pub const LEGACY_STORE_WARNING: &str = "Warning: this is a legacy store: less secure, it relies \
+     on public-key cryptography that is not (yet) quantum-safe.";
+
+/// The legacy-store warning, the first time a command reads a legacy
+/// store and `quiet` is off; `None` otherwise (spec 0058 S4).
+pub fn legacy_store_warning(quiet: bool, kind: &yb_core::store::StoreKind) -> Option<&'static str> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if quiet || kind.is_post_quantum() || WARNED.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(LEGACY_STORE_WARNING)
+}
+
+/// Print the legacy-store warning on standard error, once per command.
+pub fn warn_legacy_store(ctx: &yb_core::Context, store: &yb_core::store::Store) {
+    if let Some(warning) = legacy_store_warning(ctx.quiet, &store.kind) {
+        eprintln!("{warning}");
+    }
+}
