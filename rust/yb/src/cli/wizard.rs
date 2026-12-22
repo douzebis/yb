@@ -22,6 +22,7 @@ use yb_core::{Context, MgmtAlgo, PinRef, Zeroizing};
 
 use crate::cli::guided::{nothing_changed, Prompter};
 use crate::cli::new_key::{parse_current, KeyRules};
+#[cfg(not(windows))]
 use crate::cli::text::touch_prompt;
 
 /// What the device says about a credential: factory (`Some(true)`), not
@@ -228,6 +229,7 @@ pub(crate) fn fido2_pin(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PinKind {
     /// One PIN for the PIV and FIDO2 applications (the default).
+    #[cfg(not(windows))]
     Common,
     /// The PIV PIN alone (`--separate-pins`, legacy stores).
     Piv,
@@ -238,6 +240,7 @@ pub(crate) enum PinKind {
 /// (its policy), never a factory value.
 pub(crate) fn new_pin(p: &mut dyn Prompter, family: DeviceFamily, kind: PinKind) -> Result<String> {
     let prompt = match kind {
+        #[cfg(not(windows))]
         PinKind::Common => "New PIN (6 to 8 characters): ",
         PinKind::Piv => "New PIV PIN (6 to 8 characters): ",
     };
@@ -487,6 +490,7 @@ fn is_wrong_management_key(e: &anyhow::Error) -> bool {
 /// Touch prompts that name the device and count (spec 0059 S3), set on
 /// `ctx` for an operation expected to need `total` touches, written with
 /// `line` (the prompter's, so that they come in order with its text).
+#[cfg(not(windows))]
 pub(crate) fn count_touches(ctx: &mut Context, total: u32, line: Box<dyn Fn(&str)>) {
     if ctx.quiet {
         return;

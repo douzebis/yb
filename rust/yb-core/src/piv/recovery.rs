@@ -98,6 +98,7 @@ pub(crate) struct UsbToken {
     /// How long it has been connected.
     pub connected: Duration,
     /// Opaque to the decisions: what the operations need to find it.
+    #[cfg(target_os = "linux")]
     pub handle: String,
 }
 
@@ -452,6 +453,7 @@ pub(crate) mod real {
                     Some(UsbToken {
                         serial,
                         connected: Duration::from_millis(ms),
+                        #[cfg(target_os = "linux")]
                         handle: d.to_string_lossy().into_owned(),
                     })
                 })
@@ -641,6 +643,7 @@ pub(crate) mod sim {
             vec![UsbToken {
                 serial: SERIAL.to_owned(),
                 connected: Duration::from_millis(ms),
+                #[cfg(target_os = "linux")]
                 handle: String::new(),
             }]
         }

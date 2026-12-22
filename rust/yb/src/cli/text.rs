@@ -143,15 +143,20 @@ pub fn touch_hint_once(family: DeviceFamily) -> Option<&'static str> {
 /// An error's text for a report line: the eToken's wording for a missed
 /// touch (spec 0063 S1), else the error as it is.
 pub fn error_text(family: DeviceFamily, e: &anyhow::Error) -> String {
-    use yb_core::fido2::Fido2Error;
-    let no_touch = e
-        .chain()
-        .any(|c| c.downcast_ref::<Fido2Error>() == Some(&Fido2Error::NoTouch));
-    if family == DeviceFamily::ETokenFusion && no_touch {
-        ETOKEN_NO_TOUCH.to_owned()
-    } else {
-        format!("{e:#}")
+    // No FIDO2 on Windows (legacy stores only, spec 0028 D9).
+    #[cfg(not(windows))]
+    {
+        use yb_core::fido2::Fido2Error;
+        let no_touch = e
+            .chain()
+            .any(|c| c.downcast_ref::<Fido2Error>() == Some(&Fido2Error::NoTouch));
+        if family == DeviceFamily::ETokenFusion && no_touch {
+            return ETOKEN_NO_TOUCH.to_owned();
+        }
     }
+    #[cfg(windows)]
+    let _ = family;
+    format!("{e:#}")
 }
 
 /// The touch prompt (spec 0059 S3), the same in every command: "Touch the

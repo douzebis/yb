@@ -17,24 +17,30 @@
 use anyhow::{Context as _, Result};
 use std::fmt;
 use std::io::{BufRead as _, Write as _};
+use yb_core::auxiliaries::{ProtectionMode, DEFAULT_PUK};
+// For the store's guided format, which isn't built on Windows (format_pq).
+#[cfg(not(windows))]
 use yb_core::auxiliaries::{
-    enable_pin_protected_management_key, keep_management_key_on_device, KeySwitch, ProtectionMode,
-    DEFAULT_PUK,
+    enable_pin_protected_management_key, keep_management_key_on_device, KeySwitch,
 };
 use yb_core::piv::DeviceFamily;
+#[cfg(not(windows))]
+use yb_core::Zeroizing;
 use yb_core::{
     errors::{render, CardError, RenderEnv, YbError},
     list_blobs,
     report::{CardReport, SlotCertificate, StorePresence},
     store::constants::DEFAULT_SUBJECT,
-    Context, MgmtAlgo, PinRef, SlotKeyCheck, Zeroizing,
+    Context, MgmtAlgo, PinRef, SlotKeyCheck,
 };
 
 use crate::cli::format::{
     apply, EraseStep, FormatPlan, KeyChoice, ManagementStep, Prepared, Settings, SlotStep,
 };
 use crate::cli::new_key::KeyRules;
-use crate::cli::text::{sac_detected, short_name, terminal_width, wrap, MAX_WIDTH};
+#[cfg(not(windows))]
+use crate::cli::text::sac_detected;
+use crate::cli::text::{short_name, terminal_width, wrap, MAX_WIDTH};
 use crate::cli::util::quote_name;
 use crate::cli::wizard::{self, KeyAnswer, NewKey, PinKind, Status};
 
@@ -397,6 +403,7 @@ pub(crate) struct KeyPlan {
 
 impl KeyPlan {
     /// The key and algorithm the store uses once the plan has run.
+    #[cfg(not(windows))]
     pub fn final_key(&self, ctx: &Context) -> Result<(Zeroizing<String>, MgmtAlgo)> {
         Ok(match &self.change {
             Some(new) => (new.key.clone(), new.algo),
@@ -408,6 +415,7 @@ impl KeyPlan {
     }
 
     /// The plan's words for it (spec 0059 S2).
+    #[cfg(not(windows))]
     pub fn plan_item(&self) -> String {
         match &self.change {
             Some(new) => format!(
@@ -445,6 +453,7 @@ pub(crate) fn choose_management_key(
 /// Carry out the management key's part of the plan: a new key, or the
 /// current one, kept on the device PIN-protected.  The SAC note comes
 /// first, only where SAC runs (spec 0059 S2).
+#[cfg(not(windows))]
 pub(crate) fn apply_management_key(
     ctx: &Context,
     p: &mut dyn Prompter,
@@ -479,6 +488,7 @@ pub(crate) fn apply_management_key(
 /// Before an eToken's management key changes, where SafeNet Authentication
 /// Client runs (spec 0054 S2b, spec 0059 S2): one of its tools still
 /// logged in with the old key would spend a try.
+#[cfg(not(windows))]
 fn say_sac_note(ctx: &Context, p: &mut dyn Prompter) {
     if ctx.family() == DeviceFamily::ETokenFusion && !ctx.quiet && sac_detected() {
         tell(
@@ -490,6 +500,7 @@ fn say_sac_note(ctx: &Context, p: &mut dyn Prompter) {
 }
 
 /// "Ready to: a, b, and c." (spec 0059 S2: the plan is one sentence).
+#[cfg(not(windows))]
 pub(crate) fn plan_sentence(items: &[String]) -> String {
     let list = match items {
         [] => String::new(),
@@ -501,6 +512,7 @@ pub(crate) fn plan_sentence(items: &[String]) -> String {
 }
 
 /// "set the PIN and the PUK".
+#[cfg(not(windows))]
 pub(crate) fn credentials_item(credentials: &Credentials) -> Option<String> {
     match (credentials.new_pin.is_some(), credentials.new_puk.is_some()) {
         (true, true) => Some("set the PIN and the PUK".to_owned()),
@@ -511,6 +523,7 @@ pub(crate) fn credentials_item(credentials: &Credentials) -> Option<String> {
 }
 
 /// "keep the factory PIN and PUK (--allow-factory-credentials)".
+#[cfg(not(windows))]
 pub(crate) fn kept_factory_item(credentials: &Credentials) -> Option<String> {
     (!credentials.kept_factory.is_empty()).then(|| {
         format!(
@@ -521,6 +534,7 @@ pub(crate) fn kept_factory_item(credentials: &Credentials) -> Option<String> {
 }
 
 /// "PIN, PUK and management key changed." after the changes, or `None`.
+#[cfg(not(windows))]
 pub(crate) fn changed_line(changed: &[&str]) -> Option<String> {
     let list = match changed {
         [] => return None,

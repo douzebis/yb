@@ -105,7 +105,8 @@ fn main() {
         if e.downcast_ref::<cli::guided::Cancelled>().is_some() {
             std::process::exit(1);
         }
-        // An interrupted touch request (spec 0063 S2).
+        // An interrupted touch request (spec 0063 S2); no FIDO2 on Windows.
+        #[cfg(not(windows))]
         if e.chain().any(|c| {
             c.downcast_ref::<yb_core::fido2::TouchInterrupted>()
                 .is_some()

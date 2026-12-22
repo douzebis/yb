@@ -56,6 +56,8 @@ pub fn exit_status(err: &anyhow::Error) -> i32 {
         return e.status as i32;
     }
     // A touch request ended by a signal: 128 + the signal (spec 0063 S2).
+    // No FIDO2 on Windows.
+    #[cfg(not(windows))]
     if let Some(t) = err
         .chain()
         .find_map(|e| e.downcast_ref::<yb_core::fido2::TouchInterrupted>())
