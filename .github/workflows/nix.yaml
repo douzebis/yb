@@ -93,10 +93,17 @@ jobs:
       - name: Install PC/SC and libfido2
         run: sudo apt-get install -y libpcsclite-dev libfido2-dev
 
-      - name: Test the published crates
+      - name: Build the published crates
+        run: >-
+          cargo build --locked --manifest-path rust/Cargo.toml
+          -p yb-core -p yb -p yubiblob -p clap-complete-rawline
+
+      # yb's tests need the FIDO2 emulator (OpenSK needs Rust 1.88);
+      # they run on current Rust in the other jobs.
+      - name: Test the published crates but yb
         run: >-
           cargo test --locked --manifest-path rust/Cargo.toml
-          -p yb-core -p yb -p yubiblob -p clap-complete-rawline
+          -p yb-core -p yubiblob -p clap-complete-rawline
 
   # yb and libyubiblob on Windows (spec 0043): plain cargo, against the
   # simulated YubiKey; PC/SC comes from Windows (WinSCard).  Without FIDO2
