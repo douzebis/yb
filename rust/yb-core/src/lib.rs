@@ -48,6 +48,9 @@ pub mod orchestrator;
 pub mod piv;
 pub mod policy;
 pub mod report;
+// The host-side files of a security key (spec 0062): Unix only.
+#[cfg(unix)]
+pub mod runtime;
 pub mod store;
 
 pub use context::{
@@ -58,7 +61,8 @@ pub use nvm::{scan_nvm, scan_store_memory, NvmUsage};
 pub use orchestrator::{
     chunks_needed, collect_blob_chain, fetch_blob, list_blobs, objects_needed, remove_blob,
     remove_blobs, remove_blobs_checked, store_blob, store_blob_checked, store_blob_with_checked,
-    unchanged_since, BeforeWrite, BlobChanged, BlobInfo, Compression, Encryption, StoreOptions,
+    store_blob_with_options, unchanged_since, BeforeWrite, BlobChanged, BlobInfo, Compression,
+    Encryption, StoreOptions, WriteOptions,
 };
 pub use piv::hardware::HardwarePiv;
 pub use piv::{fixture_path, open_backend, DeviceInfo, FlashHandle, MgmtAlgo, PinRef, PivBackend};

@@ -233,7 +233,56 @@ pub fn store_blob_with_checked(
     management_key: Option<&str>,
     before_write: Option<BeforeWrite<'_>>,
 ) -> Result<bool> {
+    store_blob_with_options(
+        store,
+        piv,
+        protection,
+        name,
+        payload,
+        encrypt,
+        compression,
+        management_key,
+        WriteOptions {
+            before_write,
+            ..WriteOptions::default()
+        },
+    )
+}
+
+/// What else a write does (spec 0062 S9): its check under the card lock,
+/// its blob's modification time, and other blobs it removes in the same
+/// write pass.
+#[derive(Default)]
+pub struct WriteOptions<'a> {
+    /// Checked on the store read under the card lock; an error stops the
+    /// write (spec 0049 S4).
+    pub before_write: Option<BeforeWrite<'a>>,
+    /// The blob's modification time (Unix seconds); `None`: now.
+    pub mtime: Option<u32>,
+    /// Blobs removed in the same write pass, after the new blob is
+    /// written (a rename, and a rename over another blob): interrupted,
+    /// the new blob is whole and these are whole or gone.
+    pub also_remove: &'a [&'a str],
+}
+
+/// [`store_blob_with_checked`], with [`WriteOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn store_blob_with_options(
+    store: &mut Store,
+    piv: &dyn PivBackend,
+    protection: &dyn Protection,
+    name: &str,
+    payload: &[u8],
+    encrypt: bool,
+    compression: Compression,
+    management_key: Option<&str>,
+    options: WriteOptions<'_>,
+) -> Result<bool> {
+    let before_write = options.before_write;
     validate_name(name)?;
+    if options.also_remove.contains(&name) {
+        bail!("blob '{name}': a write cannot remove the blob it writes");
+    }
 
     // blob_plain_size is a u24 field whose bit 23 is the C flag;
     // the size must not touch that bit or any higher bit.
@@ -271,7 +320,7 @@ pub fn store_blob_with_checked(
 
     // Protect before any write (spec 0028): signing or sealing may fail
     // (PIN, touch), and then nothing is written, not even the cleanup.
-    let mtime = Store::now_unix();
+    let mtime = options.mtime.unwrap_or_else(Store::now_unix);
     let plain_size = payload.len() as u32;
     let protected =
         protection.protect(name, &candidate, encrypt, is_compressed, plain_size, mtime)?;
@@ -388,8 +437,33 @@ pub fn store_blob_with_checked(
     for idx in old_chain {
         store.objects[idx as usize].reset();
     }
+    // Then the blobs this write removes: their heads first, so that each
+    // is whole or gone if this is interrupted (spec 0031).
+    let removed_heads: Vec<u8> = options
+        .also_remove
+        .iter()
+        .filter_map(|n| store.find_head(n).map(|h| h.index))
+        .filter(|&idx| idx != head_idx)
+        .collect();
+    for &head in &removed_heads {
+        for idx in store.chunk_chain(head) {
+            store.objects[idx as usize].reset();
+        }
+    }
+    if !removed_heads.is_empty() {
+        store.sync_ordered(piv, management_key, &removed_heads)?;
+    }
     store.sync(piv, management_key)?;
+    note_change(&store.reader);
     Ok(true)
+}
+
+/// After a write: the device's change counter (spec 0062 S4b).
+fn note_change(reader: &str) {
+    #[cfg(unix)]
+    crate::runtime::note_change(reader);
+    #[cfg(not(unix))]
+    let _ = reader;
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +628,7 @@ pub fn remove_blobs_checked<S: AsRef<str>>(
         }
     }
     store.sync_ordered(piv, management_key, &heads)?;
+    note_change(&store.reader);
     Ok(heads.len())
 }
 

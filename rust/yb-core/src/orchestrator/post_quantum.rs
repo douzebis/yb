@@ -172,6 +172,50 @@ pub fn unwrap_management_key(descriptor: &Descriptor, k2: &[u8]) -> Result<Zeroi
     Ok(Zeroizing::new(hex::encode(key.as_slice())))
 }
 
+/// A blob's trailer, parsed, its checksum checked (corruption, without the
+/// card).
+fn checked_trailer(meta: &BlobMeta, stored: &[u8], trailer: &[u8]) -> Result<Trailer> {
+    let encrypted = meta.key_byte & FLAG_ENCRYPTED != 0;
+    let Some(t) = parse_trailer(trailer, encrypted) else {
+        return Err(IntegrityError::Corrupted(meta.name.clone()).into());
+    };
+    let meta_b = meta_bytes(meta, &t.salt);
+    if checksum(&meta_b, stored).ct_eq(&t.checksum).unwrap_u8() != 1 {
+        return Err(IntegrityError::Corrupted(meta.name.clone()).into());
+    }
+    Ok(t)
+}
+
+/// A blob's content, with `k2`, the FIDO2 output of its salt: the seal of
+/// an unencrypted blob checked, an encrypted one decrypted.
+fn open_with(meta: &BlobMeta, stored: &[u8], t: &Trailer, k2: &[u8]) -> Result<Vec<u8>> {
+    let name = &meta.name;
+    if meta.key_byte & FLAG_ENCRYPTED == 0 {
+        let expected = seal(k2, &t.checksum);
+        let ok = t.seal.is_some_and(|s| expected.ct_eq(&s).unwrap_u8() == 1);
+        if !ok {
+            return Err(IntegrityError::SealFailed(name.clone()).into());
+        }
+        return Ok(stored.to_vec());
+    }
+    if stored.len() < PQ_ENCRYPTION_OVERHEAD || stored[0] != PQ_VERSION {
+        return Err(IntegrityError::SealFailed(name.clone()).into());
+    }
+    let key = derive(k2, LABEL_ENCRYPTION);
+    let mut ad = LABEL_BLOB_AD.to_vec();
+    ad.extend_from_slice(&meta_bytes(meta, &t.salt));
+    Aes256Gcm::new_from_slice(key.as_ref())
+        .expect("32-byte key")
+        .decrypt(
+            Nonce::from_slice(&stored[1..1 + NONCE_LEN]),
+            Payload {
+                msg: &stored[1 + NONCE_LEN..],
+                aad: &ad,
+            },
+        )
+        .map_err(|_| IntegrityError::SealFailed(name.clone()).into())
+}
+
 /// A library session's management key and the FIDO2 output that unwraps
 /// it (spec 0056 S5), kept so that later writes of unencrypted blobs need no
 /// assertion.  Tied to one store (its credential and management-key salt);
@@ -342,8 +386,15 @@ impl PostQuantumProtection<'_> {
     /// The management key alone (`yb rm`, `yb fsck`): one assertion, one
     /// touch, checked against the card.
     pub fn management_key(&self) -> Result<Zeroizing<String>> {
-        if let Some((_, key)) = self.cached()? {
-            return Ok(key);
+        Ok(self.management_secrets()?.1)
+    }
+
+    /// The management-key salt's FIDO2 output and the management key, from
+    /// the cache or from one assertion (one touch) asking for that salt
+    /// only; checked against the card, and cached when there is a cache.
+    fn management_secrets(&self) -> Result<CachedSecrets> {
+        if let Some(secrets) = self.cached()? {
+            return Ok(secrets);
         }
         self.check_not_deactivated()?;
         (self.on_touch)();
@@ -353,12 +404,116 @@ impl PostQuantumProtection<'_> {
             self.pin,
         );
         (self.on_touched)();
-        let outputs = outputs?;
-        let key = self.checked_management_key(outputs[0].as_ref())?;
+        let mut outputs = outputs?;
+        let k2_mgmt = outputs.pop().expect("one output");
+        let key = self.checked_management_key(k2_mgmt.as_ref())?;
         if let Some(cache) = self.cache {
-            cache.put(self.descriptor, outputs[0].as_ref(), &key);
+            cache.put(self.descriptor, k2_mgmt.as_ref(), &key);
         }
-        Ok(key)
+        Ok((k2_mgmt, key))
+    }
+
+    /// Unlock the store for a session (spec 0062 S2): the management key,
+    /// into the cache, from one assertion, whose second salt also opens
+    /// `extra` when it needs one (an encrypted blob, or one sealed with its
+    /// own salt).  Returns `extra`'s content when it was opened.
+    pub fn unlock(&self, store: &Store, extra: Option<&str>) -> Result<Option<Vec<u8>>> {
+        let Some(cache) = self.cache else {
+            bail!("unlocking a store needs a session cache (bug)");
+        };
+        let names: Vec<&str> = extra.into_iter().collect();
+        let opened = self.fetch_batch(store, &names)?;
+        if !cache.is_filled() {
+            // Everything came from a cache filled meanwhile, or nothing
+            // needed an assertion: ask for the management key.
+            self.management_secrets()?;
+        }
+        opened.into_iter().next().flatten().transpose()
+    }
+
+    /// Open the blobs `names` (each in `store`) with at most one assertion
+    /// (spec 0062 S4, "two per touch"): those sealed with the
+    /// management-key salt, from the cached output; of the others
+    /// (encrypted, or sealed with their own salt), as many as the
+    /// assertion's two salts allow, in the order given.  Without the cache,
+    /// one salt goes to the management key (checked against the card,
+    /// D11), which is then cached.  For each name: its content, its
+    /// integrity error, or `None` when it didn't fit in this assertion.
+    pub fn fetch_batch(
+        &self,
+        store: &Store,
+        names: &[&str],
+    ) -> Result<Vec<Option<Result<Vec<u8>>>>> {
+        let mgmt_salt = self.descriptor.mgmt_salt;
+        let mut parsed = Vec::with_capacity(names.len());
+        for name in names {
+            let Some(head) = store.find_head(name) else {
+                bail!("blob '{name}' not found");
+            };
+            let meta = BlobMeta::from_head(head);
+            let (stored, trailer, _) = collect_blob_chain(head, store);
+            parsed.push(checked_trailer(&meta, &stored, &trailer).map(|t| (meta, stored, t)));
+        }
+        let needs_salt = |t: &Trailer, encrypted: bool| encrypted || t.salt != mgmt_salt;
+
+        let cached = self.cached()?;
+        let mut salts: Vec<[u8; SALT_LEN]> = Vec::with_capacity(2);
+        if cached.is_none() {
+            salts.push(mgmt_salt);
+        }
+        for (meta, _, t) in parsed.iter().flatten() {
+            if salts.len() == 2 {
+                break;
+            }
+            if needs_salt(t, meta.key_byte & FLAG_ENCRYPTED != 0) && !salts.contains(&t.salt) {
+                salts.push(t.salt);
+            }
+        }
+        // Only blobs sealed with the management-key salt, and the cache:
+        // no assertion.
+        let mut k2_mgmt = cached.map(|(k2, _)| k2);
+        let mut outputs: Vec<([u8; SALT_LEN], Zeroizing<[u8; 32]>)> = Vec::new();
+        if !(salts.is_empty() || salts == [mgmt_salt] && k2_mgmt.is_some()) {
+            self.check_not_deactivated()?;
+            (self.on_touch)();
+            let got = self
+                .fido2
+                .hmac_secret(&self.descriptor.credential_id, &salts, self.pin);
+            (self.on_touched)();
+            let got = got?;
+            outputs = salts.iter().copied().zip(got).collect();
+            if k2_mgmt.is_none() {
+                let k2 = outputs[0].1.clone();
+                let key = self.checked_management_key(k2.as_ref())?;
+                if let Some(cache) = self.cache {
+                    cache.put(self.descriptor, k2.as_ref(), &key);
+                }
+                k2_mgmt = Some(k2);
+            }
+        }
+        let k2_for = |salt: &[u8; SALT_LEN]| -> Option<Zeroizing<[u8; 32]>> {
+            if *salt == mgmt_salt {
+                return k2_mgmt.clone();
+            }
+            outputs
+                .iter()
+                .find(|(s, _)| s == salt)
+                .map(|(_, k2)| k2.clone())
+        };
+        Ok(parsed
+            .into_iter()
+            .map(|p| match p {
+                Err(e) => Some(Err(e)),
+                Ok((meta, stored, t)) => k2_for(&t.salt).map(|k2| {
+                    let payload = open_with(&meta, &stored, &t, k2.as_ref())?;
+                    if meta.compressed {
+                        super::compression::decompress_payload(&meta.name, &payload)
+                    } else {
+                        Ok(payload)
+                    }
+                }),
+            })
+            .collect())
     }
 }
 
@@ -380,18 +535,19 @@ impl Protection for PostQuantumProtection<'_> {
         plain_size: u32,
         mtime: u32,
     ) -> Result<Protected> {
-        // With the session's cache, an unencrypted blob takes the
-        // management-key salt: its seal key and the key wrapping the
-        // management key derive from the same output, with separate HKDF
-        // labels, so no assertion is needed (spec 0056 S5).
-        let cached = if encrypt { None } else { self.cached()? };
-        let (salt, k2, management_key) = match cached {
-            Some((k2_mgmt, key)) => (self.descriptor.mgmt_salt, k2_mgmt, key),
-            None => {
-                let salt: [u8; SALT_LEN] = rand::random();
-                let (k2, key) = self.assert(&salt)?;
-                (salt, k2, key)
-            }
+        // An unencrypted blob takes the management-key salt: its seal key
+        // and the key wrapping the management key derive from the same
+        // output, with separate HKDF labels (spec 0056 S5).  With the
+        // session's cache, no assertion is needed; without it, one
+        // assertion for that salt only (spec 0062 S9).  An encrypted blob
+        // takes a fresh salt (spec 0028).
+        let (salt, k2, management_key) = if encrypt {
+            let salt: [u8; SALT_LEN] = rand::random();
+            let (k2, key) = self.assert(&salt)?;
+            (salt, k2, key)
+        } else {
+            let (k2_mgmt, key) = self.management_secrets()?;
+            (self.descriptor.mgmt_salt, k2_mgmt, key)
         };
         let key_byte = if encrypt { FLAG_ENCRYPTED } else { 0 };
         let stored_size = if encrypt {
@@ -451,52 +607,18 @@ impl Protection for PostQuantumProtection<'_> {
     }
 
     fn open(&self, meta: &BlobMeta, stored: &[u8], trailer: &[u8]) -> Result<Vec<u8>> {
-        let name = &meta.name;
         let encrypted = meta.key_byte & FLAG_ENCRYPTED != 0;
         // 1. The checksum, without the card (corruption).
-        let Some(t) = parse_trailer(trailer, encrypted) else {
-            return Err(IntegrityError::Corrupted(name.clone()).into());
-        };
-        let meta_b = meta_bytes(meta, &t.salt);
-        if checksum(&meta_b, stored).ct_eq(&t.checksum).unwrap_u8() != 1 {
-            return Err(IntegrityError::Corrupted(name.clone()).into());
-        }
+        let t = checked_trailer(meta, stored, trailer)?;
         // 2. The management key, then the seal (PIN, touch); a blob sealed
         // with the management-key salt, with the session's cache: no
         // assertion (spec 0056 S5).
-        let cached = if !encrypted && t.salt == self.descriptor.mgmt_salt {
-            self.cached()?
+        let k2 = if !encrypted && t.salt == self.descriptor.mgmt_salt {
+            self.management_secrets()?.0
         } else {
-            None
+            self.assert(&t.salt)?.0
         };
-        let k2 = match cached {
-            Some((k2_mgmt, _key)) => k2_mgmt,
-            None => self.assert(&t.salt)?.0,
-        };
-        if !encrypted {
-            let expected = seal(k2.as_ref(), &t.checksum);
-            let ok = t.seal.is_some_and(|s| expected.ct_eq(&s).unwrap_u8() == 1);
-            if !ok {
-                return Err(IntegrityError::SealFailed(name.clone()).into());
-            }
-            return Ok(stored.to_vec());
-        }
-        if stored.len() < PQ_ENCRYPTION_OVERHEAD || stored[0] != PQ_VERSION {
-            return Err(IntegrityError::SealFailed(name.clone()).into());
-        }
-        let key = derive(k2.as_ref(), LABEL_ENCRYPTION);
-        let mut ad = LABEL_BLOB_AD.to_vec();
-        ad.extend_from_slice(&meta_b);
-        Aes256Gcm::new_from_slice(key.as_ref())
-            .expect("32-byte key")
-            .decrypt(
-                Nonce::from_slice(&stored[1..1 + NONCE_LEN]),
-                Payload {
-                    msg: &stored[1 + NONCE_LEN..],
-                    aad: &ad,
-                },
-            )
-            .map_err(|_| IntegrityError::SealFailed(name.clone()).into())
+        open_with(meta, stored, &t, k2.as_ref())
     }
 
     fn quick_check(&self, head: &Object, store: &Store) -> SigVerdict {
