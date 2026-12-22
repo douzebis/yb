@@ -7,6 +7,9 @@
 //! writes once, a missed touch writes nothing, and the cycles spend no
 //! PIN try (invariant 0026).
 
+// The cycles are Linux-only (spec 0063).
+#![cfg(target_os = "linux")]
+
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

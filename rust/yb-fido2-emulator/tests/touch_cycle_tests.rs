@@ -6,6 +6,9 @@
 //! cancelled and asked again, until the touch or the limit; any touch
 //! request can be cancelled with `cancel_touch()`; one at a time.
 
+// The cycles are Linux-only (spec 0063).
+#![cfg(target_os = "linux")]
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use yb_core::fido2::ffi::FidoDevIo;
