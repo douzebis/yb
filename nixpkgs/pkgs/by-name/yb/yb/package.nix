@@ -20,12 +20,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
     owner = "douzebis";
     repo = "yb";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-Ms/iGgGr7gXIh3AwVUEJ+cqSW3/t3b0UE2QT6UHhctI=";
+    hash = "sha256-nvejPUBDmjzYs9RYptaG3ZHSj0+vujEyQNIB0p5Q7Q8=";
   };
 
   cargoRoot = "rust";
 
-  cargoHash = "sha256-FNwjHqq3xQuUQwh45f9ARDSEJrUZThGPxlbkXJjRTbQ=";
+  cargoHash = "sha256-UpeYzjZYdTYuhz9ciOF3slTpAvPbLqADM09R+N5ZxuA=";
 
   # Build and test only the yb crate (not the yb-piv-harness test harness,
   # which requires a virtual smart card and runs in the NixOS VM test below).
