@@ -90,6 +90,9 @@ pub enum Commands {
     /// The management key of a store (not a legacy one) (`set`: after changing it
     /// with ykman).
     ManagementKey(cli::management_key::ManagementKeyArgs),
+    /// Show the store as a directory, until Ctrl-C (Linux).
+    #[cfg(target_os = "linux")]
+    Mount(cli::mount::MountArgs),
     /// List PC/SC readers.
     ListReaders(cli::list_readers::ListReadersArgs),
     /// Interactively select a security key and print its serial number.

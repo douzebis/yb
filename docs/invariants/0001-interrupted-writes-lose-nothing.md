@@ -46,3 +46,4 @@ could lose both.
 
 - `rust/yb-core/tests/rip_safety_tests.rs`: `rip_during_first_store`, `rip_during_replace_single_chunk`, `rip_during_replace_same_chunk_count`, `rip_during_replace_with_more_chunks`, `rip_during_replace_with_fewer_chunks`, `rip_during_remove`, `rip_during_multi_blob_remove`, `rip_during_encrypted_replace_with_signature_spill`, `replace_never_reuses_the_old_copys_objects`, `random_operations_with_interruptions`, `out_of_memory_during_replace_with_more_chunks`, `out_of_memory_during_remove`, `replace_that_runs_out_of_card_memory`, `next_store_after_out_of_memory_frees_the_leftovers_first`
 - `rust/yb/tests/cli_tests.rs`: `absent_object_is_reported_and_the_store_readable`
+- `rust/yb-fido2-emulator/tests/mount_core_tests.rs`: `an_interrupted_rename_leaves_the_target_old_or_new` (a rename in one write pass, spec 0062 S7)

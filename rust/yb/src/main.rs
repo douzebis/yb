@@ -87,8 +87,11 @@ fn main() {
         .complete();
 
     let cli = Cli::parse();
+    // yb mount has its own signal handling (spec 0062 S8).
     #[cfg(target_os = "linux")]
-    signals::install();
+    if !matches!(cli.command, Commands::Mount(_)) {
+        signals::install();
+    }
     // Another program holding the YubiKey makes yb wait (spec 0048).
     if !cli.quiet {
         yb_core::piv::set_wait_notice(|| {
@@ -236,6 +239,8 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Fsck(args) => cli::fsck::run(&ctx, &args),
         Commands::RotateManagementKey(args) => rotate_management_key(&mut ctx, &args),
         Commands::ManagementKey(args) => cli::management_key::run(&ctx, &args),
+        #[cfg(target_os = "linux")]
+        Commands::Mount(args) => cli::mount::run(&ctx, &args),
         Commands::ListReaders(_) | Commands::Select(_) => unreachable!("handled above"),
         #[cfg(feature = "self-test")]
         Commands::SelfTest(args) => cli::self_test::run(&mut ctx, &args),

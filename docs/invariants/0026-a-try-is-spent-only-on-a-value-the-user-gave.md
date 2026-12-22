@@ -60,3 +60,4 @@ to spend.
 - `rust/yb/tests/etoken_cli_tests.rs`: `guided_format_on_a_fresh_etoken`, `a_deactivated_management_key_is_reported`
 - `rust/yb-core/tests/virtual_etoken_tests.rs`: `a_deactivated_key_is_detected_and_not_tried`
 - `rust/yb-fido2-emulator/tests/etoken_touch_path_tests.rs`: `the_cycles_spend_no_pin_try`
+- `rust/yb/tests/mount_fs_tests.rs`: `a_pin_changed_under_the_mount_is_dropped_and_asked_again` (a mount's cached PIN, refused, is never tried again, spec 0062 S8a)

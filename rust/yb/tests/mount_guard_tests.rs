@@ -7,6 +7,9 @@
 //! refused before anything is sent to the key; reads and writes go on.
 //! Through the `yb` binary, on a simulated YubiKey (`YB_FIXTURE`).
 
+// The mount's lock is Unix only.
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;

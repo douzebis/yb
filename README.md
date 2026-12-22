@@ -224,9 +224,13 @@ yb ls -l
 
 # Something feels off? Check the store
 yb fsck --nvm
+
+# The store as a directory, for any program (Linux; Ctrl-C to unmount)
+yb mount ~/yb
 ```
 
-For full option details: `yb <command> --help` or `man yb`.
+For full option details: `yb <command> --help` or `man yb`.  `yb mount`:
+[docs/mount.md](docs/mount.md).
 
 ---
 

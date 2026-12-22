@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 
 # 0062 — `yb mount`: the store as a directory
 
-**Status:** ready
+**Status:** implemented
 **App:** yb
-**Implemented in:** <!-- YYYY-MM-DD, fill after implementation -->
+**Implemented in:** 2026-12-22
 
 ## Problem
 
@@ -402,8 +402,10 @@ again.  The mount never invents files for conflicts (no
   main thread); during a touch request they also cancel it, as in spec
   0063.
 - SIGKILL can't be caught: committed data is safe (every commit is
-  whole, invariant 0001), uncommitted changes are lost, and the mount
-  point stays dead ("Transport endpoint is not connected") until
+  whole, invariant 0001) and uncommitted changes are lost.  With
+  fusermount3 3.15 or later, the mount uses `auto_unmount`, and the
+  helper removes the dead mount; with an older one, the mount point
+  stays dead ("Transport endpoint is not connected") until
   `fusermount3 -u <MOUNTPOINT>`; the documentation says so.
 
 ### S8a. Other yb commands while mounted
@@ -535,6 +537,36 @@ again.  The mount never invents files for conflicts (no
   `echo >`, `mv`, `rm`, `df` on a simulated key.
 - By hand, on the test YubiKey and an eToken: vim (safe save), `cp`,
   removal while mounted.
+
+## Implementation notes (2026-12-22)
+
+- `yb/src/cli/mount/`: `mod.rs` (the command, the FUSE adapter, the main
+  loop), `fs.rs` (`StoreFs`), `secret.rs` (locked, zeroized buffers).
+  fuser's `Filesystem` must be `Send + Sync` and yb-core's FIDO2 device
+  and context are neither: the main thread owns them and runs
+  `StoreFs`, and the FUSE callbacks pass each request with its reply
+  object over a channel, so the adapter never waits and unmounting can't
+  deadlock.  Signals (a signal-hook thread, which also cancels a pending
+  touch) and the key's removal (the reader list, checked while idle) are
+  events on the same channel.
+- yb-core: `runtime` (the mount's lock, the change counter, the
+  registration of front ends), `WriteOptions` (`mtime`, `also_remove`),
+  `PostQuantumProtection::unlock` and `fetch_batch`; unencrypted blobs
+  sealed with the management-key salt without a session cache too.
+- The unread blob a touch also opens: the newest encrypted one, equal
+  times by name.
+- A rename of an encrypted file not read yet takes two touches (one to
+  read it, one to write it), not one as S7 hoped: one assertion for
+  both would need a protection that takes a precomputed output.  A safe
+  save renames a file the mount already holds, so it isn't affected.
+- `yb self-test` is refused while mounted too (S8a).
+- Tests: `yb/tests/mount_fs_tests.rs` (`StoreFs`, 14 tests),
+  `yb/tests/mount_fuse_tests.rs` (a real mount on a simulated eToken and
+  the emulator, 3 tests, skipped without `/dev/fuse`),
+  `yb/tests/mount_guard_tests.rs`,
+  `yb-fido2-emulator/tests/mount_core_tests.rs` and
+  `runtime_files_tests.rs`.  The VM test of S10 is not written: the real
+  mount runs in the tests above wherever `/dev/fuse` exists.
 
 ## Invariants
 

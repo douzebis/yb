@@ -11,6 +11,8 @@ pub mod guided;
 pub mod list;
 pub mod list_readers;
 pub mod management_key;
+#[cfg(target_os = "linux")]
+pub mod mount;
 pub mod new_key;
 pub mod picker;
 pub mod remove;

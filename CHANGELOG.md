@@ -12,6 +12,27 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`yb mount`** (Linux): the store as a directory, for any program
+  (spec 0062, [docs/mount.md](docs/mount.md)).  In the foreground; the
+  PIN and one touch to mount, then one touch per encrypted file the
+  first time it is read (each touch opens two), none to list or to read
+  unencrypted files; each save reaches the key whole at `close`; no
+  plaintext on disk or in the page cache; Ctrl-C unmounts.  Pure Rust
+  FUSE (`fuser`), mounting through `fusermount3`: no new library to
+  build against.
+- yb and libyubiblob count their writes in a change counter in
+  `$XDG_RUNTIME_DIR/yb/`, so that a running mount sees them; `yb format`,
+  `yb rotate-management-key` and `yb management-key set` are refused
+  while the key is mounted.
+
+### Changed
+
+- `yb store` seals unencrypted blobs with the management-key salt, as
+  libyubiblob already did: a mount, or KeePassYB, reads them without a
+  touch.  Encrypted blobs keep a fresh salt each.
+
 ### Fixed
 
 - A store on a Thales eToken whose management key was deactivated (by a
