@@ -251,6 +251,7 @@ impl Device {
         unsafe { ffi::fido_dev_set_timeout(self.dev, ms.min(i32::MAX as u128) as c_int) };
     }
 
+    #[cfg(target_os = "linux")]
     fn is_etoken(&self) -> bool {
         self.etoken.load(Ordering::Relaxed)
     }

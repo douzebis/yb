@@ -23,8 +23,12 @@
 use super::{Code, Device, Fido2Error};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+// The cycles and the signal block are Linux-only (spec 0063).
+#[cfg(target_os = "linux")]
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 const IDLE: u32 = 0;
 const PENDING: u32 = 1;
@@ -36,6 +40,7 @@ static STATE: AtomicU32 = AtomicU32::new(IDLE);
 /// Whether the timer threads take SIGINT, SIGTERM and SIGHUP.
 static ON_SIGNALS: AtomicBool = AtomicBool::new(false);
 /// One touch request at a time (spec 0063 S2).
+#[cfg(target_os = "linux")]
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Ask the pending touch request to end; it then returns
@@ -68,6 +73,7 @@ pub fn cancel_touch_on_signals() {
     ON_SIGNALS.store(true, SeqCst);
 }
 
+#[cfg(target_os = "linux")]
 fn interrupted() -> bool {
     STATE.load(SeqCst) & INTERRUPTED != 0
 }
@@ -113,12 +119,15 @@ impl Default for TouchTiming {
 }
 
 /// The device's pointer, for the timer thread, which only cancels.
+#[cfg(target_os = "linux")]
 struct CancelHandle(*mut super::ffi::FidoDev);
 // SAFETY: used only for `fido_dev_cancel`, which writes one frame, while
 // the device lives (inside the scope of the call): outside libfido2's
 // documented thread safety, an accepted risk (spec 0063 S1).
+#[cfg(target_os = "linux")]
 unsafe impl Send for CancelHandle {}
 
+#[cfg(target_os = "linux")]
 impl CancelHandle {
     fn cancel(&self) {
         // SAFETY: see the type.
@@ -180,6 +189,7 @@ impl Drop for SignalBlock {
 /// The timer of one call: cancels it at `cancel_at` (never before `hold`),
 /// or as soon as the request is interrupted (after `hold`), then every
 /// 100 ms until the call returns.
+#[cfg(target_os = "linux")]
 fn timer(
     handle: CancelHandle,
     done: &AtomicBool,
@@ -246,6 +256,7 @@ impl Device {
 
     /// One call with its timer thread; the timer is joined before it
     /// returns.
+    #[cfg(target_os = "linux")]
     fn one_call<T>(&self, call: &impl Fn() -> Result<T>, cancel_at: Option<Duration>) -> Result<T> {
         let done = AtomicBool::new(false);
         let start = Instant::now();
@@ -261,6 +272,7 @@ impl Device {
     }
 
     /// An eToken's cycles (spec 0063 S1).
+    #[cfg(target_os = "linux")]
     fn cycles<T>(&self, call: &impl Fn() -> Result<T>) -> Result<T> {
         let timing = self.timing();
         let started = Instant::now();
