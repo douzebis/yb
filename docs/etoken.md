@@ -64,7 +64,10 @@ sudo udevadm control --reload
 sudo udevadm trigger    # or replug the token
 ```
 
-On NixOS, add the rule's lines to `services.udev.extraRules`.
+yb's package installs the rule in `lib/udev/rules.d`.  On NixOS, with a
+yb package that ships it (the staged recipe in `nixpkgs/`, until nixpkgs
+has it), add `services.udev.packages = [ pkgs.yb ];`; otherwise add the
+rule's lines to `services.udev.extraRules`.
 
 The rule uses `uaccess`, which serves the user of the active local seat
 (systemd-logind): the person logged in at the machine, while they are.

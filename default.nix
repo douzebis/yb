@@ -205,7 +205,11 @@ let
       let
         rel = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
       in
-      (rel == "rust" || pkgs.lib.hasPrefix "rust/" rel) && !(pkgs.lib.hasPrefix "rust/target" rel);
+      (rel == "rust" || pkgs.lib.hasPrefix "rust/" rel) && !(pkgs.lib.hasPrefix "rust/target" rel)
+      # The eToken's udev rule, which the package installs.
+      || rel == "contrib"
+      || rel == "contrib/udev"
+      || rel == "contrib/udev/70-yb-etoken.rules";
   };
 
   # nixpkgs with yb replaced by the staged recipe built from local source,
