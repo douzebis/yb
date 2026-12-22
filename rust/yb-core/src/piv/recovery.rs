@@ -610,7 +610,7 @@ pub(crate) mod real {
 /// (spec 0064 S6, S7).
 pub(crate) mod sim {
     use super::{Claim, PcscView, UsbToken};
-    use crate::piv::virtual_etoken::{SimBridge, SimLockUp, SimPcsc, VirtualETokenState};
+    use crate::piv::virtual_etoken::{SimBridge, SimLockUp, SimPcsc};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -618,12 +618,12 @@ pub(crate) mod sim {
     pub const SERIAL: &str = "VIRTUAL00001 0";
 
     pub struct SimOps {
-        state: Arc<Mutex<VirtualETokenState>>,
+        state: Arc<Mutex<SimLockUp>>,
         sent: Mutex<Option<(u8, Instant)>>,
     }
 
     impl SimOps {
-        pub fn new(state: Arc<Mutex<VirtualETokenState>>) -> Self {
+        pub fn new(state: Arc<Mutex<SimLockUp>>) -> Self {
             Self {
                 state,
                 sent: Mutex::new(None),
@@ -631,8 +631,7 @@ pub(crate) mod sim {
         }
 
         fn with<T>(&self, f: impl FnOnce(&mut SimLockUp) -> T) -> T {
-            let mut s = self.state.lock().unwrap();
-            f(s.lock_up.get_or_insert_with(SimLockUp::default))
+            f(&mut self.state.lock().unwrap())
         }
     }
 

@@ -455,9 +455,12 @@ pub fn open_backend() -> Result<std::sync::Arc<dyn PivBackend>> {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("reading fixture {path:?}: {e}"))?;
         if let Ok(state) = virtual_etoken::VirtualETokenState::from_yaml(&text) {
-            return Ok(std::sync::Arc::new(hardware::HardwarePiv::virtual_etoken(
-                state,
-            )));
+            // A simulated lock-up beside it (spec 0064 S6).
+            let piv = match virtual_etoken::lock_up_from_yaml(&text) {
+                Some(lock_up) => hardware::HardwarePiv::virtual_etoken_with_lock_up(state, lock_up),
+                None => hardware::HardwarePiv::virtual_etoken(state),
+            };
+            return Ok(std::sync::Arc::new(piv));
         }
         return Ok(std::sync::Arc::new(VirtualPiv::from_fixture(&path)?));
     }

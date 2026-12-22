@@ -42,6 +42,8 @@ pub struct HardwarePiv {
     /// it couldn't fix, by USB serial.
     recovery_checked: std::sync::atomic::AtomicBool,
     unavailable: Mutex<Vec<(String, super::EtokenUnavailable)>>,
+    /// The virtual eToken's simulated lock-up (tests, spec 0064 S6).
+    sim_lock_up: Option<Arc<Mutex<super::virtual_etoken::SimLockUp>>>,
 }
 
 /// A connection kept open by [`PivBackend::exclusive`].
@@ -61,6 +63,7 @@ impl HardwarePiv {
             virtual_log: Arc::default(),
             recovery_checked: std::sync::atomic::AtomicBool::new(false),
             unavailable: Mutex::new(Vec::new()),
+            sim_lock_up: None,
         }
     }
 
@@ -71,6 +74,24 @@ impl HardwarePiv {
             virtual_etoken: Some(Arc::new(Mutex::new(state))),
             ..Self::new()
         }
+    }
+
+    /// A virtual eToken with a simulated lock-up (spec 0064 S6, S7): what
+    /// its USB bridge, pcscd and a reset do; [`Self::virtual_etoken_lock_up`]
+    /// then tells what yb did.
+    pub fn virtual_etoken_with_lock_up(
+        state: VirtualETokenState,
+        lock_up: super::virtual_etoken::SimLockUp,
+    ) -> Self {
+        Self {
+            sim_lock_up: Some(Arc::new(Mutex::new(lock_up))),
+            ..Self::virtual_etoken(state)
+        }
+    }
+
+    /// The virtual eToken's simulated lock-up and its record (tests).
+    pub fn virtual_etoken_lock_up(&self) -> Option<super::virtual_etoken::SimLockUp> {
+        self.sim_lock_up.as_ref().map(|l| l.lock().unwrap().clone())
     }
 
     /// The virtual eToken's state (tests).
@@ -89,13 +110,11 @@ impl HardwarePiv {
     /// The readers PC/SC lists; the virtual eToken's, unless its simulated
     /// lock-up hides it.
     fn pcsc_readers(&self) -> Result<Vec<String>> {
-        if let Some(state) = &self.virtual_etoken {
-            let hidden = state
-                .lock()
-                .unwrap()
-                .lock_up
+        if self.virtual_etoken.is_some() {
+            let hidden = self
+                .sim_lock_up
                 .as_ref()
-                .is_some_and(|l| !l.visible());
+                .is_some_and(|l| !l.lock().unwrap().visible());
             return Ok(if hidden {
                 Vec::new()
             } else {
@@ -123,12 +142,12 @@ impl HardwarePiv {
             return Vec::new();
         }
         let (unavailable, probed) = match &self.virtual_etoken {
-            Some(state) => {
-                if state.lock().unwrap().lock_up.is_none() {
-                    return Vec::new();
-                }
-                super::recovery::check_all(&super::recovery::sim::SimOps::new(Arc::clone(state)))
-            }
+            Some(_) => match &self.sim_lock_up {
+                Some(lock_up) => super::recovery::check_all(&super::recovery::sim::SimOps::new(
+                    Arc::clone(lock_up),
+                )),
+                None => return Vec::new(),
+            },
             #[cfg(target_os = "linux")]
             None => super::recovery::check_all(&super::recovery::real::RealOps::default()),
             #[cfg(not(target_os = "linux"))]
@@ -276,7 +295,8 @@ impl PivBackend for HardwarePiv {
 
     fn save_fixture(&self, path: &std::path::Path) -> Result<()> {
         if let Some(state) = &self.virtual_etoken {
-            let yaml = state.lock().unwrap().to_yaml()?;
+            let lock_up = self.virtual_etoken_lock_up();
+            let yaml = state.lock().unwrap().to_yaml_with(lock_up.as_ref())?;
             std::fs::write(path, yaml).with_context(|| format!("writing fixture {path:?}"))?;
         }
         Ok(())
@@ -287,6 +307,12 @@ impl PivBackend for HardwarePiv {
             let text = std::fs::read_to_string(path)
                 .with_context(|| format!("reading fixture {path:?}"))?;
             *state.lock().unwrap() = VirtualETokenState::from_yaml(&text)?;
+            if let (Some(sim), Some(lock_up)) = (
+                &self.sim_lock_up,
+                super::virtual_etoken::lock_up_from_yaml(&text),
+            ) {
+                *sim.lock().unwrap() = lock_up;
+            }
         }
         Ok(())
     }

@@ -14,14 +14,10 @@ use yb_core::piv::{EtokenUnavailable, PivBackend};
 /// Discovery on a simulated eToken with `lock_up`: whether its reader is
 /// listed, what discovery remembered, and what yb did.
 fn discover(lock_up: SimLockUp) -> (bool, Option<EtokenUnavailable>, SimLockUp) {
-    let state = VirtualETokenState {
-        lock_up: Some(lock_up),
-        ..VirtualETokenState::default()
-    };
-    let piv = HardwarePiv::virtual_etoken(state);
+    let piv = HardwarePiv::virtual_etoken_with_lock_up(VirtualETokenState::default(), lock_up);
     let listed = !piv.list_readers().unwrap().is_empty();
     let unavailable = piv.unavailable_etoken();
-    let record = piv.virtual_etoken_state().unwrap().lock_up.unwrap();
+    let record = piv.virtual_etoken_lock_up().unwrap();
     (listed, unavailable, record)
 }
 
@@ -185,19 +181,8 @@ fn pcscd_gone_is_not_a_lock_up() {
 
 #[test]
 fn the_check_runs_once_per_backend() {
-    let state = VirtualETokenState {
-        lock_up: Some(lock_up()),
-        ..VirtualETokenState::default()
-    };
-    let piv = HardwarePiv::virtual_etoken(state);
+    let piv = HardwarePiv::virtual_etoken_with_lock_up(VirtualETokenState::default(), lock_up());
     piv.list_readers().unwrap();
     piv.list_devices().unwrap();
-    assert_eq!(
-        piv.virtual_etoken_state()
-            .unwrap()
-            .lock_up
-            .unwrap()
-            .commands,
-        1
-    );
+    assert_eq!(piv.virtual_etoken_lock_up().unwrap().commands, 1);
 }

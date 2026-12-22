@@ -14,11 +14,7 @@ use yb_core::piv::PivBackend;
 
 fn fixture(dir: &Path, lock_up: SimLockUp) -> std::path::PathBuf {
     let path = dir.join("card.yaml");
-    let state = VirtualETokenState {
-        lock_up: Some(lock_up),
-        ..VirtualETokenState::default()
-    };
-    HardwarePiv::virtual_etoken(state)
+    HardwarePiv::virtual_etoken_with_lock_up(VirtualETokenState::default(), lock_up)
         .save_fixture(&path)
         .unwrap();
     path

@@ -82,10 +82,6 @@ pub struct VirtualETokenState {
     /// plus 12, kept until the object is deleted (measured).
     #[serde(default)]
     pub allocations: BTreeMap<String, usize>,
-    /// A locked-up token, for the recovery's tests (spec 0064 S6): what
-    /// its USB bridge, pcscd and the reset do, and what yb did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lock_up: Option<SimLockUp>,
 }
 
 /// What a simulated eToken's USB bridge does with a `GetSlotStatus`.
@@ -162,6 +158,17 @@ pub struct SimLockUp {
     pub hidraw_opens: u32,
 }
 
+/// A fixture file's simulated lock-up (its `lock_up:` key, beside the
+/// token's state), if any.
+pub fn lock_up_from_yaml(text: &str) -> Option<SimLockUp> {
+    #[derive(Deserialize)]
+    struct Fixture {
+        #[serde(default)]
+        lock_up: Option<SimLockUp>,
+    }
+    serde_yaml::from_str::<Fixture>(text).ok()?.lock_up
+}
+
 impl SimLockUp {
     /// Whether PC/SC lists a usable token (else discovery doesn't see it).
     pub fn visible(&self) -> bool {
@@ -197,7 +204,6 @@ impl Default for VirtualETokenState {
             params: BTreeMap::new(),
             reserved: 0,
             allocations: BTreeMap::new(),
-            lock_up: None,
         }
     }
 }
@@ -231,6 +237,16 @@ impl VirtualETokenState {
 
     pub fn to_yaml(&self) -> Result<String> {
         Ok(serde_yaml::to_string(self)?)
+    }
+
+    /// The state with a simulated lock-up beside it, under `lock_up:`
+    /// (spec 0064 S6), as a fixture file holds them.
+    pub fn to_yaml_with(&self, lock_up: Option<&SimLockUp>) -> Result<String> {
+        let mut value = serde_yaml::to_value(self)?;
+        if let (Some(lock_up), serde_yaml::Value::Mapping(map)) = (lock_up, &mut value) {
+            map.insert("lock_up".into(), serde_yaml::to_value(lock_up)?);
+        }
+        Ok(serde_yaml::to_string(&value)?)
     }
 
     fn free_memory(&self) -> usize {

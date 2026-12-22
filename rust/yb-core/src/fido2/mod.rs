@@ -18,8 +18,9 @@ mod touch;
 pub mod socket;
 
 use anyhow::{bail, Result};
-use std::cell::Cell;
 use std::ffi::{c_int, CStr, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::sync::Once;
 #[cfg(target_os = "linux")]
 pub(crate) use touch::SignalBlock;
@@ -186,9 +187,10 @@ pub struct Credential {
 /// An open FIDO device.
 pub struct Device {
     dev: *mut ffi::FidoDev,
-    /// An eToken: its touch requests run as cycles (spec 0063).
-    etoken: Cell<bool>,
-    timing: Cell<TouchTiming>,
+    /// An eToken: its touch requests run as cycles (spec 0063).  Atomic
+    /// and a mutex, not `Cell`s, so that `Device` stays `RefUnwindSafe`.
+    etoken: AtomicBool,
+    timing: Mutex<TouchTiming>,
 }
 
 impl Device {
@@ -234,8 +236,8 @@ impl Device {
             }
             Ok(Self {
                 dev,
-                etoken: Cell::new(false),
-                timing: Cell::new(TouchTiming::default()),
+                etoken: AtomicBool::new(false),
+                timing: Mutex::new(TouchTiming::default()),
             })
         }
     }
@@ -243,18 +245,21 @@ impl Device {
     /// Mark the device as an eToken (spec 0063): its touch requests run as
     /// cycles, and libfido2's backstop timeout is set.
     pub(crate) fn mark_etoken(&self) {
-        self.etoken.set(true);
-        let ms = self.timing.get().backstop.as_millis();
+        self.etoken.store(true, Ordering::Relaxed);
+        let ms = self.timing().backstop.as_millis();
         // SAFETY: `dev` is open.
         unsafe { ffi::fido_dev_set_timeout(self.dev, ms.min(i32::MAX as u128) as c_int) };
     }
 
     fn is_etoken(&self) -> bool {
-        self.etoken.get()
+        self.etoken.load(Ordering::Relaxed)
     }
 
     fn timing(&self) -> TouchTiming {
-        self.timing.get()
+        *self
+            .timing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Mark the device as an eToken, with short touch durations: the
@@ -268,12 +273,15 @@ impl Device {
         limit: std::time::Duration,
         backstop: std::time::Duration,
     ) {
-        self.timing.set(TouchTiming {
+        *self
+            .timing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = TouchTiming {
             cycle,
             hold,
             limit,
             backstop,
-        });
+        };
         self.mark_etoken();
     }
 

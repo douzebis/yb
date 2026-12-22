@@ -534,16 +534,13 @@ fn a_locked_up_etoken_is_replug() {
     use yb_core::piv::virtual_etoken::{SimLockUp, SimPcsc, VirtualETokenState};
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("card.yaml");
-    let state = VirtualETokenState {
-        lock_up: Some(SimLockUp {
-            access: false,
-            pcsc: SimPcsc::Unavailable,
-            connected_ms: 60_000,
-            ..SimLockUp::default()
-        }),
-        ..VirtualETokenState::default()
+    let lock_up = SimLockUp {
+        access: false,
+        pcsc: SimPcsc::Unavailable,
+        connected_ms: 60_000,
+        ..SimLockUp::default()
     };
-    HardwarePiv::virtual_etoken(state)
+    HardwarePiv::virtual_etoken_with_lock_up(VirtualETokenState::default(), lock_up)
         .save_fixture(&path)
         .unwrap();
     assert_eq!(open(&path, 0).err(), Some(YUBIBLOB_ERR_REPLUG));
