@@ -6,6 +6,11 @@ SPDX-License-Identifier: MIT
 
 # Testing yb on Windows With a Real YubiKey
 
+> **Paused (2026-12-22):** Windows isn't supported for now, and releases
+> carry no Windows files (spec 0043).  This checklist is kept for when
+> Windows support resumes; build the files from a dry run of an older
+> Publish workflow, or locally.
+
 CI tests yb on Windows against a simulated YubiKey only.  This checklist
 covers what only a real one shows: Windows' smart-card stack (reader
 names, its own smart-card driver, its plug-and-play service), the

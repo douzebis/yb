@@ -6,7 +6,9 @@ SPDX-License-Identifier: MIT
 
 # 0043 — Windows, Phase 1: Legacy Stores, CI and Preview Releases
 
-**Status:** draft
+**Status:** draft (paused 2026-12-22: Windows isn't supported for now;
+releases from 0.9.0 on carry no Windows files, and CI keeps building and
+testing yb-core and libyubiblob there)
 **App:** yb, yubiblob, CI (repo-wide)
 **Implemented in:** <!-- YYYY-MM-DD, fill after implementation -->
 

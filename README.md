@@ -150,26 +150,12 @@ cargo build --release
 # Binary is at target/release/yb
 ```
 
-### Windows (preview)
+### Windows
 
-Each release from 0.7.0 on carries `yb-X.Y.Z-windows-x86_64.zip`
-(x86-64), built and tested by CI against a simulated YubiKey, not yet on a
-real one: please report problems.  **Legacy stores only, for now:** the
-store is not supported on Windows yet (spec 0041), so `yb format` makes
-legacy stores there, with a warning: they are less secure, as they rely on
-public-key cryptography (ECDH) that a future quantum computer could
-break.  This lasts until the store comes to Windows.
-
-1. Download the zip and `SHA256SUMS` from the
-   [release page](https://github.com/douzebis/yb/releases).
-2. Check it, in PowerShell: `Get-FileHash yb-X.Y.Z-windows-x86_64.zip`
-   must print the hash listed in `SHA256SUMS`.  Or check where it was
-   built: `gh attestation verify yb-X.Y.Z-windows-x86_64.zip --repo
-   douzebis/yb`.
-3. Unpack it, and put `yb.exe` in a folder on your `PATH`.
-
-yb uses Windows' Smart Card service, which runs by default.  No other
-software is needed.
+Not supported for now.  The store needs FIDO2, which Windows only offers
+to ordinary programs through its own WebAuthn API (spec 0041), and yb
+doesn't use it yet; releases 0.7.0 to 0.8.2 carried a preview with
+legacy stores only, and later releases carry no Windows files.
 
 ---
 
@@ -464,9 +450,8 @@ The interface, its rules (memory, strings, errors, threads) and its
 versioning: [spec 0039](docs/specs/0039-c-api.md).  Before 1.0, each
 minor version may change the interface.
 
-On Windows, each release carries `libyubiblob-A.B.C-windows-x86_64.zip`
-(DLL, import and static libraries, header), a preview like `yb.exe`, for
-legacy stores only, for now.
+Windows isn't supported for now (see [Windows](#windows)): libyubiblob
+builds there, for legacy stores only, but releases carry no Windows files.
 
 ---
 

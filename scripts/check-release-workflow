@@ -8,9 +8,7 @@
 # - Every upload job runs in an environment (the maintainer's approval, v*
 #   tags only), on tags only, after the build jobs it publishes.
 # - Only upload jobs can publish (contents: write, or the id-token of
-#   trusted publishing); the Windows build gets only what its provenance
-#   attestations need.
-# - The Windows build runs the tests before building.
+#   trusted publishing).
 # - No build enables the test-fixture feature (invariant 0012).
 #
 # Run from the repository root, in the release shell (yq):
@@ -30,11 +28,9 @@ q() { yq -r "$1" "$wf"; }
 # The upload jobs and the build jobs each must wait for.
 declare -A uploads=(
     [publish]="verify"
-    [publish-windows]="verify windows"
 )
 declare -A environments=(
     [publish]="crates-io"
-    [publish-windows]="github-release"
 )
 
 [ "$(q '.permissions.contents')" = read ] || fail "the default token permission is not read"
@@ -71,14 +67,6 @@ done
 for job in "${!uploads[@]}"; do
     [ "$(q ".jobs | has(\"$job\")")" = true ] || fail "no upload job $job"
 done
-
-# The Windows build: the tests before the build.
-names=$(q '.jobs.windows.steps[].name // ""')
-test_at=$(grep -n '^Test the published crates$' <<<"$names" | cut -d: -f1 || true)
-build_at=$(grep -n '^Build yb and libyubiblob$' <<<"$names" | cut -d: -f1 || true)
-if [ -z "$test_at" ] || [ -z "$build_at" ] || [ "$test_at" -gt "$build_at" ]; then
-    fail "windows: the tests do not run before the build"
-fi
 
 runs=$(q '.jobs[].steps[].run // ""')
 if grep -q 'test-fixture' <<<"$runs"; then

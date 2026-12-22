@@ -105,11 +105,11 @@ jobs:
           cargo test --locked --manifest-path rust/Cargo.toml
           -p yb-core -p yubiblob -p clap-complete-rawline
 
-  # yb and libyubiblob on Windows (spec 0043): plain cargo, against the
-  # simulated YubiKey; PC/SC comes from Windows (WinSCard).  Without FIDO2
-  # (no libfido2): legacy stores only (spec 0028 D9).  The static C runtime
-  # and the toolchain are those of the release build (publish.yaml), so
-  # the tests run on what is shipped.
+  # yb-core and libyubiblob on Windows (spec 0043): plain cargo, against
+  # the simulated YubiKey; PC/SC comes from Windows (WinSCard).  Without
+  # FIDO2 (no libfido2): legacy stores only (spec 0028 D9).  Windows isn't
+  # supported for now and nothing is shipped for it (spec 0043, paused
+  # 2026-12-22): this job only keeps the libraries building there.
   windows:
     runs-on: windows-latest
     env:
@@ -125,10 +125,7 @@ jobs:
       - name: Test the published crates
         run: >-
           cargo test --locked --manifest-path rust/Cargo.toml
-          -p yb-core -p yb -p yubiblob -p clap-complete-rawline
-
-      - name: Build yb
-        run: cargo build --locked --release --manifest-path rust/Cargo.toml -p yb
+          -p yb-core -p yubiblob
 
       - name: Build the C library (cargo-c)
         run: |

@@ -148,11 +148,9 @@ This installs `libyubiblob` (shared and static), `yubiblob.h` and
 | Arch | `pcsclite` | `libfido2` |
 | macOS (Homebrew) | built in | `libfido2` |
 
-On Linux, PC/SC's daemon (`pcscd`) must be running.  On Windows, a
-prebuilt preview for legacy stores only, for now
-(`libyubiblob-A.B.C-windows-x86_64.zip`: the DLL, its import library, a
-static library and the header) is on the
-[release page](https://github.com/douzebis/yb/releases).
+On Linux, PC/SC's daemon (`pcscd`) must be running.  Windows isn't
+supported for now: libyubiblob builds there, for legacy stores only, but
+releases carry no Windows files.
 
 ## Which crate?
 

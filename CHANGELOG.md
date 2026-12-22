@@ -29,6 +29,9 @@ All notable changes to yb are recorded here.  The format follows
 
 ### Changed
 
+- **No Windows files in releases:** Windows isn't supported for now
+  (spec 0043, paused).  CI keeps building and testing yb-core and
+  libyubiblob there.
 - `yb store` seals unencrypted blobs with the management-key salt, as
   libyubiblob already did: a mount, or KeePassYB, reads them without a
   touch.  Encrypted blobs keep a fresh salt each.
