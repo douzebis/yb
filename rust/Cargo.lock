@@ -3250,11 +3250,14 @@ dependencies = [
  "globset",
  "hex",
  "indicatif",
+ "libc",
  "p256 0.13.2",
  "rpassword",
  "sha2 0.10.9",
+ "signal-hook",
  "tempfile",
  "yb-core",
+ "yb-fido2-emulator",
 ]
 
 [[package]]
@@ -3297,8 +3300,10 @@ name = "yb-fido2-emulator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "opensk",
  "rand",
+ "signal-hook",
  "tempfile",
  "yb",
  "yb-core",

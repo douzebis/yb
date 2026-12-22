@@ -151,8 +151,9 @@ fn with<T>(f: impl FnOnce(&mut Emulator) -> T) -> T {
 
 /// A brand-new authenticator (no PIN, no credential) on this thread,
 /// reporting `serial` to `READ_CONFIG` (`None`: no serial, as a non-Yubico
-/// device).
+/// device), with a fresh [`record`].
 pub fn power_on(serial: Option<u32>) {
+    RECORD.with(|r| *r.borrow_mut() = Record::default());
     EMULATOR.with(|e| {
         *e.borrow_mut() = Some(Emulator {
             ctap: new_ctap(TestEnv::default()),

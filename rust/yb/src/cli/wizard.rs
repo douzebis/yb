@@ -495,6 +495,9 @@ pub(crate) fn count_touches(ctx: &mut Context, total: u32, line: Box<dyn Fn(&str
     let count = std::cell::Cell::new(0u32);
     ctx.on_touch = Box::new(move || {
         count.set(count.get() + 1);
+        if let Some(hint) = crate::cli::text::touch_hint_once(family) {
+            line(hint);
+        }
         line(&touch_prompt(family, Some((count.get().min(total), total))));
     });
 }

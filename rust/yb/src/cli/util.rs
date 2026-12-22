@@ -55,6 +55,13 @@ pub fn exit_status(err: &anyhow::Error) -> i32 {
     if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<StatusError>()) {
         return e.status as i32;
     }
+    // A touch request ended by a signal: 128 + the signal (spec 0063 S2).
+    if let Some(t) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<yb_core::fido2::TouchInterrupted>())
+    {
+        return t.signal.map_or(1, |s| 128 + s);
+    }
     #[cfg(not(windows))]
     if err.chain().any(|e| {
         e.downcast_ref::<yb_core::orchestrator::post_quantum::IntegrityError>()

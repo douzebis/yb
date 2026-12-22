@@ -18,6 +18,67 @@ use yb_core::{
 /// unexpected errors shows it (spec 0025 §2).
 static FIRMWARE: OnceLock<String> = OnceLock::new();
 
+/// The selected security key's family, once known: the eToken's wording
+/// for a missed touch (spec 0063 S1).
+static FAMILY: OnceLock<yb_core::piv::DeviceFamily> = OnceLock::new();
+
+/// Signals during a touch request (spec 0063 S2): the first cancels it,
+/// cleanly; a second one exits at once.  Elsewhere, the default action.
+#[cfg(target_os = "linux")]
+mod signals {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Whether the selected security key is an eToken (the second signal's
+    /// message), set once the device is opened.
+    pub static ETOKEN: AtomicBool = AtomicBool::new(false);
+    const MSG: &[u8] = b"\nyb: interrupted during a touch request\n";
+    const MSG_ETOKEN: &[u8] =
+        b"\nyb: interrupted during a touch request; the eToken may need a replug\n";
+
+    /// Opt in, and register SIGINT, SIGTERM and SIGHUP, except a signal
+    /// inherited as ignored (`nohup yb ...`).
+    pub fn install() {
+        yb_core::fido2::cancel_touch_on_signals();
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            if ignored(sig) {
+                continue;
+            }
+            // SAFETY: the action only uses async-signal-safe calls (atomics,
+            // write(2), _exit(2), and signal-hook's default emulation).
+            let _ = unsafe { signal_hook::low_level::register(sig, move || handle(sig)) };
+        }
+    }
+
+    fn ignored(sig: i32) -> bool {
+        // SAFETY: queries the current disposition only.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old) == 0
+                && old.sa_sigaction == libc::SIG_IGN
+        }
+    }
+
+    fn handle(sig: i32) {
+        if yb_core::fido2::cancel_touch_by_signal(sig) {
+            return;
+        }
+        if yb_core::fido2::touch_pending() {
+            // Already interrupted: the second signal.
+            let msg = if ETOKEN.load(Ordering::Relaxed) {
+                MSG_ETOKEN
+            } else {
+                MSG
+            };
+            // SAFETY: async-signal-safe calls on a static buffer.
+            unsafe {
+                libc::write(2, msg.as_ptr().cast(), msg.len());
+                libc::_exit(128 + sig);
+            }
+        }
+        let _ = signal_hook::low_level::emulate_default_handler(sig);
+    }
+}
+
 fn main() {
     // Bash from the raw command line, no `COMP_WORDS` splitting (spec 0036).
     CompleteEnv::with_factory(Cli::command)
@@ -26,6 +87,8 @@ fn main() {
         .complete();
 
     let cli = Cli::parse();
+    #[cfg(target_os = "linux")]
+    signals::install();
     // Another program holding the YubiKey makes yb wait (spec 0048).
     if !cli.quiet {
         yb_core::piv::set_wait_notice(|| {
@@ -39,6 +102,22 @@ fn main() {
         // The guided flow already said that nothing was changed.
         if e.downcast_ref::<cli::guided::Cancelled>().is_some() {
             std::process::exit(1);
+        }
+        // An interrupted touch request (spec 0063 S2).
+        if e.chain().any(|c| {
+            c.downcast_ref::<yb_core::fido2::TouchInterrupted>()
+                .is_some()
+        }) {
+            eprintln!("interrupted: nothing was changed");
+            std::process::exit(cli::util::exit_status(&e));
+        }
+        // A missed touch on an eToken (spec 0063 S1).
+        if let Some(&family) = FAMILY.get() {
+            let text = cli::text::error_text(family, &e);
+            if text == cli::text::ETOKEN_NO_TOUCH {
+                eprintln!("Error: {text}.");
+                std::process::exit(cli::util::exit_status(&e));
+            }
         }
         let env = RenderEnv {
             firmware: FIRMWARE.get().cloned(),
@@ -94,6 +173,12 @@ fn run(cli: Cli) -> Result<()> {
     )?;
 
     let _ = FIRMWARE.set(ctx.firmware().to_owned());
+    let _ = FAMILY.set(ctx.family());
+    #[cfg(target_os = "linux")]
+    signals::ETOKEN.store(
+        ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 
     // Before any card command: the guard is process-wide (spec 0054 S4).
     yb_core::piv::family::etoken::set_allow_low_management_key_attempts(
@@ -117,7 +202,12 @@ fn run(cli: Cli) -> Result<()> {
     if !cli.quiet {
         let family = ctx.family();
         // One wording per family, in every command (spec 0059 S3).
-        ctx.on_touch = Box::new(move || eprintln!("{}", cli::text::touch_prompt(family, None)));
+        ctx.on_touch = Box::new(move || {
+            if let Some(hint) = cli::text::touch_hint_once(family) {
+                eprintln!("{hint}");
+            }
+            eprintln!("{}", cli::text::touch_prompt(family, None))
+        });
     }
     ctx.allow_low_pin_attempts = cli.allow_low_pin_attempts;
     let result = match cli.command {

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0026 — A Try Is Spent Only on a Value the User Gave
 
-**Sources:** spec 0059 (S1, "Invariants"), spec 0060 (S6)
+**Sources:** spec 0059 (S1, "Invariants"), spec 0060 (S6), spec 0063 (S1)
 
 ## Invariant
 
@@ -23,7 +23,9 @@ at a factory PIN, PUK or management key:
   typed, chosen with Enter ("Management key (Enter: the factory key):"),
   or read from yb's own record in PRINTED; the guided format never tries
   the factory key by itself;
-- a deactivated eToken management key is never tried (spec 0060 S6).
+- a deactivated eToken management key is never tried (spec 0060 S6);
+- on an eToken, the touch cycles repeat the FIDO2 PIN exchange with the
+  value given, which spends no try (spec 0063).
 
 Values the device reports (a YubiKey's factory PIN, PUK and management
 key, from GET METADATA) are used without asking: they cannot be wrong,
@@ -57,3 +59,4 @@ to spend.
 - `rust/yb-fido2-emulator/tests/guided_format_tests.rs`: `no_try_is_spent_on_a_value_the_user_did_not_give`, `enter_at_the_pin_gives_the_hint_and_spends_no_try`, `factory_etoken_with_a_fido2_pin_matches_the_mock_up`, `a_wrong_fido2_pin_says_the_tries_left`
 - `rust/yb/tests/etoken_cli_tests.rs`: `guided_format_on_a_fresh_etoken`, `a_deactivated_management_key_is_reported`
 - `rust/yb-core/tests/virtual_etoken_tests.rs`: `a_deactivated_key_is_detected_and_not_tried`
+- `rust/yb-fido2-emulator/tests/etoken_touch_path_tests.rs`: `the_cycles_spend_no_pin_try`

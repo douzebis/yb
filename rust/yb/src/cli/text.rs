@@ -122,6 +122,37 @@ pub fn short_name(family: DeviceFamily) -> &'static str {
     }
 }
 
+/// The eToken's wording for a missed touch (spec 0063 S1).
+pub const ETOKEN_NO_TOUCH: &str = "no touch on the eToken in time: nothing was changed";
+
+/// Before a command's first eToken touch prompt (spec 0063 S1): a touch
+/// that lands between two cycles is lost.
+pub const ETOKEN_TOUCH_HINT: &str = "(eToken: if a touch isn't taken, touch again)";
+
+static TOUCH_HINT_GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`ETOKEN_TOUCH_HINT`] the first time it is asked for on an eToken in
+/// this process; `None` after, and on a YubiKey.
+pub fn touch_hint_once(family: DeviceFamily) -> Option<&'static str> {
+    use std::sync::atomic::Ordering;
+    (family == DeviceFamily::ETokenFusion && !TOUCH_HINT_GIVEN.swap(true, Ordering::Relaxed))
+        .then_some(ETOKEN_TOUCH_HINT)
+}
+
+/// An error's text for a report line: the eToken's wording for a missed
+/// touch (spec 0063 S1), else the error as it is.
+pub fn error_text(family: DeviceFamily, e: &anyhow::Error) -> String {
+    use yb_core::fido2::Fido2Error;
+    let no_touch = e
+        .chain()
+        .any(|c| c.downcast_ref::<Fido2Error>() == Some(&Fido2Error::NoTouch));
+    if family == DeviceFamily::ETokenFusion && no_touch {
+        ETOKEN_NO_TOUCH.to_owned()
+    } else {
+        format!("{e:#}")
+    }
+}
+
 /// The touch prompt (spec 0059 S3), the same in every command: "Touch the
 /// tip of the eToken…" or "Touch your YubiKey…", with " (N of M)" when the
 /// command needs several touches.

@@ -397,7 +397,7 @@ fn check_post_quantum_store(
         // Prompts go to standard error while the checks run; the section
         // is printed whole once they are done (spec 0045 S3).
         let mut lines = Vec::new();
-        healthy &= check_with_fido2(ctx, store, descriptor, &heads, &mut lines);
+        healthy &= check_with_fido2(ctx, store, descriptor, &heads, &mut lines)?;
         writeln!(out, "Checked with the FIDO2 PIN:")?;
         for (label, text) in lines {
             writeln!(out, "  {label:<16} {text}")?;
@@ -436,11 +436,19 @@ fn check_with_fido2(
     descriptor: &yb_core::store::Descriptor,
     heads: &[&Object],
     lines: &mut Vec<(String, String)>,
-) -> bool {
+) -> Result<bool> {
     use yb_core::fido2::Fido2Error;
     use yb_core::orchestrator::fetch_blob_with;
     use yb_core::orchestrator::post_quantum::IntegrityError;
-    let error = |e: &anyhow::Error| format!("ERROR: {e:#}");
+    let error =
+        |e: &anyhow::Error| format!("ERROR: {}", crate::cli::text::error_text(ctx.family(), e));
+    // An interrupted touch stops the checks (spec 0063 S2).
+    let interrupted = |e: &anyhow::Error| {
+        e.chain().any(|c| {
+            c.downcast_ref::<yb_core::fido2::TouchInterrupted>()
+                .is_some()
+        })
+    };
     // How many touches, and why, before the FIDO2 PIN is asked; then each
     // touch numbered (spec 0051 S4).
     let total = u32::try_from(heads.len())
@@ -453,7 +461,7 @@ fn check_with_fido2(
         Ok(session) => session,
         Err(e) => {
             lines.push(("FIDO2".to_owned(), error(&e)));
-            return false;
+            return Ok(false);
         }
     };
     // Each touch says what it checks.
@@ -464,6 +472,9 @@ fn check_with_fido2(
         if !ctx.quiet {
             // The same wording as every command (spec 0059 S3), with what
             // the touch checks.
+            if let Some(hint) = crate::cli::text::touch_hint_once(ctx.family()) {
+                eprintln!("{hint}");
+            }
             let prompt = crate::cli::text::touch_prompt(ctx.family(), Some((touches.get(), total)));
             eprintln!(
                 "{} to check {}…",
@@ -479,6 +490,7 @@ fn check_with_fido2(
             lines.push(("Credential".to_owned(), "answers".to_owned()));
             lines.push(("Management key".to_owned(), "matches the card".to_owned()));
         }
+        Err(e) if interrupted(&e) => return Err(e),
         Err(e) => {
             let mismatch = e
                 .downcast_ref::<IntegrityError>()
@@ -494,7 +506,7 @@ fn check_with_fido2(
             } else {
                 lines.push(("FIDO2".to_owned(), error(&e)));
             }
-            return false;
+            return Ok(false);
         }
     }
     let mut healthy = true;
@@ -503,13 +515,14 @@ fn check_with_fido2(
         *purpose.borrow_mut() = format!("the seal of {name}");
         match fetch_blob_with(store, &protection, &head.blob_name) {
             Ok(_) => lines.push((name, "seal OK".to_owned())),
+            Err(e) if interrupted(&e) => return Err(e),
             Err(e) => {
                 lines.push((name, error(&e)));
                 healthy = false;
             }
         }
     }
-    healthy
+    Ok(healthy)
 }
 
 #[cfg(windows)]

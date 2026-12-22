@@ -353,6 +353,9 @@ Differences from a YubiKey:
 - Close SafeNet Authentication Client's tools before yb changes the
   management key (yb says so when it sees SAC running): one still logged
   in with the old key would spend a try.
+- While the eToken waits for a touch, its PIV side stops answering, and a
+  slow touch could lock up its USB connection; yb asks for touches in
+  short rounds to avoid it: see [docs/etoken.md](docs/etoken.md).
 
 On Linux, libfido2's udev rules don't list the eToken's FIDO2 interface
 (`08e6:34d2`), which is then only accessible to root; add the rule

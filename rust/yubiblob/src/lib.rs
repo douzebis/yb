@@ -425,8 +425,12 @@ fn from_error(e: anyhow::Error, default: Status) -> Failure {
 /// The status of a post-quantum failure (spec 0028).
 #[cfg(not(windows))]
 fn post_quantum_status(cause: &(dyn std::error::Error + 'static)) -> Option<Status> {
-    use yb_core::fido2::Fido2Error;
+    use yb_core::fido2::{Fido2Error, TouchInterrupted};
     use yb_core::orchestrator::post_quantum::IntegrityError;
+    // Only possible once the cancel is exposed (spec 0063 S2).
+    if cause.downcast_ref::<TouchInterrupted>().is_some() {
+        return Some(YUBIBLOB_ERR_NO_TOUCH);
+    }
     if let Some(e) = cause.downcast_ref::<IntegrityError>() {
         return Some(match e {
             IntegrityError::Corrupted(_) => YUBIBLOB_ERR_CORRUPTED,
@@ -681,8 +685,14 @@ mod post_quantum {
 
     /// A failure through `session`: a wrong FIDO2 PIN tells the attempts
     /// left, as a wrong PIV PIN does.
-    fn failure(session: &PostQuantumSession, e: anyhow::Error) -> Failure {
+    fn failure(ctx: &Context, session: &PostQuantumSession, e: anyhow::Error) -> Failure {
         let mut f = from_error(e, YUBIBLOB_ERR_INTERNAL);
+        // The eToken's wording for a missed touch (spec 0063 S1).
+        if f.status == YUBIBLOB_ERR_NO_TOUCH
+            && ctx.family() == yb_core::piv::DeviceFamily::ETokenFusion
+        {
+            f.message = "no touch on the eToken in time: nothing was changed".to_owned();
+        }
         if f.status == YUBIBLOB_ERR_WRONG_PIN {
             f.pin_tries = session
                 .device
@@ -723,7 +733,7 @@ mod post_quantum {
         let session = session(ctx)?;
         let protection = protection(&session, ctx, cache, descriptor(store)?);
         fetch_blob_with(store, &protection, name)
-            .map_err(|e| failure(&session, e))?
+            .map_err(|e| failure(ctx, &session, e))?
             .ok_or_else(|| fail(YUBIBLOB_ERR_NOT_FOUND, format!("no blob named {name}")))
     }
 
@@ -752,7 +762,7 @@ mod post_quantum {
             None,
             check,
         )
-        .map_err(|e| failure(&session, e))
+        .map_err(|e| failure(ctx, &session, e))
     }
 
     /// The management key, checked against the card (D7, D11).
@@ -764,7 +774,7 @@ mod post_quantum {
         let session = session(ctx)?;
         protection(&session, ctx, cache, descriptor(store)?)
             .management_key()
-            .map_err(|e| failure(&session, e))
+            .map_err(|e| failure(ctx, &session, e))
     }
 }
 

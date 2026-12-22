@@ -24,3 +24,11 @@ yb       = { path = "../yb" }
 anyhow   = "1"
 rand     = "0.8"
 tempfile = "3"
+# The signal-mask test (spec 0063 S4).
+signal-hook = "0.3"
+libc        = "0.2"
+
+# Its own process, so no other test thread receives its signals.
+[[test]]
+name    = "touch_signal_mask"
+harness = false

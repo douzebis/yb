@@ -27,6 +27,11 @@ path = "src/gen_man.rs"
 name = "self_test_tests"
 required-features = ["self-test"]
 
+# Signals during a touch request (spec 0063 S4): a spawned yb, the emulator.
+[[test]]
+name = "touch_signal_tests"
+required-features = ["test-fixture"]
+
 [lib]
 name = "yb"
 path = "src/lib.rs"
@@ -53,8 +58,16 @@ rpassword     = "7"
 atty          = "0.2"
 clap_mangen   = "0.2"
 hex           = "0.4"
+# Signals during a touch request cancel it cleanly (spec 0063 S2).
+[target.'cfg(target_os = "linux")'.dependencies]
+signal-hook = "0.3"
+libc        = "0.2"
+
 [dev-dependencies]
 yb-core  = { workspace = true, features = ["chrono", "virtual-piv", "test-fixture", "test-utils"] }
+# The FIDO2 emulator, served on a socket to the spawned yb (spec 0063 S4).
+# Not published: the tests that use it require `test-fixture`.
+yb-fido2-emulator = { path = "../yb-fido2-emulator" }
 tempfile = "3"
 hex      = "0.4"
 
