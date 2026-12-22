@@ -125,9 +125,10 @@ pub fn short_name(family: DeviceFamily) -> &'static str {
 /// The eToken's wording for a missed touch (spec 0063 S1).
 pub const ETOKEN_NO_TOUCH: &str = "no touch on the eToken in time: nothing was changed";
 
-/// Before a command's first eToken touch prompt (spec 0063 S1): a touch
-/// that lands between two cycles is lost.
-pub const ETOKEN_TOUCH_HINT: &str = "(eToken: if a touch isn't taken, touch again)";
+/// Before a command's first eToken touch prompt (spec 0063 S1): each
+/// cycle listens only after about a second, and the eToken counts only a
+/// press that starts while it listens (its tip blinks throughout).
+pub const ETOKEN_TOUCH_HINT: &str = "(eToken: if your touch isn't taken, touch again)";
 
 static TOUCH_HINT_GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

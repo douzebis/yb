@@ -155,7 +155,7 @@ fn no_touch_says_so_on_an_etoken() {
         .unwrap();
     let err = stderr(&out);
     assert!(
-        err.contains("(eToken: if a touch isn't taken, touch again)"),
+        err.contains("(eToken: if your touch isn't taken, touch again)"),
         "{err}"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);

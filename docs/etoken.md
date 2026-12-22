@@ -19,14 +19,18 @@ a web browser's login with the token.
 
 - **Touches in short rounds.**  yb asks for a touch for 2 seconds at a
   time, cancels and asks again, for up to 30 seconds.  Each request ends
-  before pcscd's question can wedge the token.  Between two rounds there
-  is a short gap (a fifth of a second, while yb repeats the FIDO2 PIN
-  exchange): a quick tap that lands in it is lost, and the tip stops
-  blinking meanwhile.  That's why yb says, before its first touch:
+  before pcscd's question can wedge the token.  But each round starts
+  with about a second of the token's own work (the FIDO2 PIN exchange and
+  its checks) before it listens, and the token counts only a press that
+  starts while it listens; its tip blinks all the time, so you can't
+  tell.  About one touch in two is lost that way, whatever its length.
+  That's why yb says, before its first touch:
 
   ```
-  (eToken: if a touch isn't taken, touch again)
+  (eToken: if your touch isn't taken, touch again)
   ```
+
+  These are defects of the token, reported to Thales.
 
 - **A missed touch** ends after 30 seconds with `no touch on the eToken
   in time: nothing was changed`, and the token keeps working.

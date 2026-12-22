@@ -43,11 +43,32 @@ pcscd journal.
   abandoned request.  pcscd's timed-out read was sent 4.5–7 s into the
   request; its two timeouts in the journal are 3.0 s apart.  No lock-up
   with pcscd stopped.
-- **Short requests are safe** (`yb-etoken-prevent1.log`,
-  `yb-etoken-prevent2a.log`): 20 requests in a row cancelled at 2.0 s,
-  and 12 assertions with the PIN cancelled at 2.5 s: no pcscd timeout,
-  the token working, PIN tries unchanged (8).  A touch during such a
-  series was caught.
+- **Short requests are safe** (`yb-etoken-prevent1.log`): 20
+  makeCredential requests in a row cancelled at 2.0 s (a kind of request
+  that blocks the CCID side): no pcscd timeout, the token working.  12
+  assertions with the PIN cancelled at 2.5 s (`yb-etoken-prevent2a.log`)
+  spent no PIN try (8 before and after), but they were for an unknown
+  credential, which doesn't block the CCID side (below): they don't
+  show safety.  yb's real path did: a touch after 10 s and a missed
+  touch (30 s of cycles), with no pcscd timeout (hand tests, 2026-12-22,
+  15:00).
+- **What blocks, and when** (`yb-etoken-deadccid.log`,
+  `yb-etoken-deadccid-real.log`, pcscd stopped, one `GetSlotStatus` at
+  300, 800, 1300 or 1800 ms into an assertion with the PIN cancelled at
+  2.5 s): for an unknown credential, answered at once every time; for
+  the store's real credential, answered only when the cancel ended the
+  request (2504 ms), from 300 ms on.  So the CCID side is blocked from
+  the start of a real request, and the cycle's budget counts from there.
+- **When a cycle listens** (probe `taps`, rapid taps by hand): a touch
+  registers 995–1121 ms into a cycle with the real credential (800–950
+  ms with an unknown one), never earlier: about 1 s of the token's own
+  work (the PIN exchange, its checks) before it listens.  The eToken
+  counts only a press that starts while it listens: a finger already on
+  the tip, or a press started during that second, never counts, however
+  long it is held (five presses of about a second: two of them needed 2
+  and 3 tries).  Its tip blinks all the time, listening or not.  So with
+  2.0 s cycles, a touch registers about one time in two, whatever its
+  length.
 - **Cancel timing** (`yb-etoken-cancelprobe.log`): the call returns
   2.2 ms after a cancel that works; a cancel is ignored, without error,
   when nothing is pending or during the PIN exchange (an assertion is
@@ -110,9 +131,14 @@ request runs as a series of cycles; otherwise as one call, as today.
   ever runs that long (every cancel ignored), yb cancels once more,
   keeps the device open for 1 s so the token can deliver its last frame,
   and returns the error.
-- **A touch in the gap** between two cycles (the PIN exchange) is lost.
-  Before its first eToken touch prompt, the CLI prints once `(eToken:
-  if a touch isn't taken, touch again)`.
+- **The touch.**  Each cycle listens only after about 1 s, and the
+  eToken counts only a press that starts while it listens (its tip
+  blinks all the time): a touch registers about one time in two.  Before
+  its first eToken touch prompt, the CLI prints once `(eToken: if your touch isn't taken, touch again)`.  The cycles
+  stay at 2.0 s: the CCID side is blocked from the request's start, and
+  2.0 s keeps about 1 s of margin under libccid's timeout (2.5 s would
+  raise the odds to about 60% for half the margin).  A token-side fix
+  (listening sooner, or remembering an early press) is asked of Thales.
 - **The bindings** (`ffi.rs`) gain `fido_dev_set_timeout`,
   `FIDO_ERR_RX` and `FIDO_ERR_KEEPALIVE_CANCEL`; negative codes print in
   decimal.
