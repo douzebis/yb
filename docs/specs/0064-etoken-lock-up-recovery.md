@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 
 # 0064 — recovering a locked-up eToken
 
-**Status:** ready
+**Status:** implemented
 **App:** yb
-**Implemented in:** <!-- YYYY-MM-DD, fill after implementation -->
+**Implemented in:** 2026-12-22
 
 ## Problem
 

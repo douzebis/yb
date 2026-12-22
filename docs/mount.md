@@ -25,8 +25,8 @@ Ctrl-C to unmount.
 
 It runs in the foreground: its terminal shows the prompts (PIN, touches)
 and a line per write.  **Ctrl-C** (or `fusermount3 -u ~/yb`) unmounts.
-It needs `fusermount3` (the `fuse3` package) and a post-quantum store
-(`yb format`); legacy stores are refused.
+It needs `fusermount3` (the `fuse3` package) and a store made by
+`yb format` from 0.8.0 on; legacy stores are refused.
 
 ## Touches
 
