@@ -90,26 +90,27 @@ pub fn probe_serial(info: &DeviceInfo) -> SerialProbe {
 /// Wait for a touch on one of `devices` (each blinks), at most `timeout`;
 /// return the position of the one touched.  No PIN is involved.
 pub fn touch_select(devices: &[Device], timeout: Duration) -> Result<usize> {
-    for dev in devices {
-        dev.touch_begin()?;
-    }
-    let start = Instant::now();
-    let result = loop {
-        let mut found = None;
-        for (i, dev) in devices.iter().enumerate() {
-            if dev.touched(50)? {
-                found = Some(i);
-                break;
+    // Every request begun is cancelled, whatever happens: a request left
+    // pending blocks an eToken (spec 0063).
+    let mut begun = 0;
+    let result = (|| {
+        for dev in devices {
+            dev.touch_begin()?;
+            begun += 1;
+        }
+        let start = Instant::now();
+        loop {
+            for (i, dev) in devices.iter().enumerate() {
+                if dev.touched(50)? {
+                    return Ok(i);
+                }
+            }
+            if start.elapsed() >= timeout {
+                return Err(super::Fido2Error::NoTouch.into());
             }
         }
-        if let Some(i) = found {
-            break Ok(i);
-        }
-        if start.elapsed() >= timeout {
-            break Err(super::Fido2Error::NoTouch.into());
-        }
-    };
-    for dev in devices {
+    })();
+    for dev in &devices[..begun] {
         dev.cancel();
     }
     result
