@@ -63,7 +63,8 @@ pub const MANAGEMENT_KEY_DEACTIVATED: &str =
 pub fn deactivated_error() -> anyhow::Error {
     YbError::new(format!("the management key is {MANAGEMENT_KEY_DEACTIVATED}"))
         .why(
-            "a refused key write deactivated the eToken's management key container; every              authentication is now refused",
+            "a refused key write deactivated the eToken's management key container; every \
+             authentication is now refused",
         )
         .fix("only an issuer reinitialization (Thales) can restore the token's PIV administration")
         .into()

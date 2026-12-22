@@ -279,6 +279,7 @@ impl PostQuantumProtection<'_> {
     /// One assertion (one touch): the K2 of `salt` and the management key,
     /// checked against the card (D11).
     fn assert(&self, salt: &[u8; SALT_LEN]) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<String>)> {
+        self.check_not_deactivated()?;
         (self.on_touch)();
         let outputs = self.fido2.hmac_secret(
             &self.descriptor.credential_id,
@@ -294,6 +295,16 @@ impl PostQuantumProtection<'_> {
             cache.put(self.descriptor, k2_mgmt.as_ref(), &management_key);
         }
         Ok((k2, management_key))
+    }
+
+    /// An eToken's deactivated management key refuses every authentication:
+    /// stop before the touch, saying so, rather than report a mismatch
+    /// after it (spec 0060 S6).
+    fn check_not_deactivated(&self) -> Result<()> {
+        if self.piv.management_key_deactivated(self.reader) {
+            return Err(crate::piv::family::etoken::deactivated_error());
+        }
+        Ok(())
     }
 
     /// The cached management key and its FIDO2 output, still accepted by
@@ -312,6 +323,7 @@ impl PostQuantumProtection<'_> {
             .is_err()
         {
             cache.clear();
+            self.check_not_deactivated()?;
             return Err(IntegrityError::ManagementKeyMismatch.into());
         }
         Ok(Some((k2_mgmt, key)))
@@ -333,6 +345,7 @@ impl PostQuantumProtection<'_> {
         if let Some((_, key)) = self.cached()? {
             return Ok(key);
         }
+        self.check_not_deactivated()?;
         (self.on_touch)();
         let outputs = self.fido2.hmac_secret(
             &self.descriptor.credential_id,

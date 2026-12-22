@@ -87,3 +87,54 @@ fn post_quantum_store_on_an_etoken() {
     assert!(fetch_blob_with(&store, &protection, "vault").is_err());
     assert_eq!(piv.virtual_etoken_state().unwrap().management_key_tries, 15);
 }
+
+#[test]
+fn a_deactivated_management_key_stops_before_the_touch() {
+    // Spec 0060 S6: a store on an eToken whose management key was later
+    // deactivated says so, before any touch, instead of reporting a
+    // mismatch after one.
+    let piv = HardwarePiv::virtual_etoken(VirtualETokenState::default());
+    piv.set_management_key(READER, FACTORY, MGMT, MgmtAlgo::Aes128)
+        .unwrap();
+    emulator::power_on(Some(1));
+    emulator::set_touch(true);
+    let dev = Device::open_with_io(&IO).unwrap();
+    dev.set_pin(PIN).unwrap();
+    let store =
+        create_post_quantum_store(&piv, READER, &dev, PIN, MGMT, MgmtAlgo::Aes128, 4, &|| {})
+            .unwrap();
+    let descriptor = store.descriptor().unwrap().clone();
+
+    let mut state = piv.virtual_etoken_state().unwrap();
+    state.management_key_state = 0x04;
+    let piv = HardwarePiv::virtual_etoken(state);
+    let touches = std::cell::Cell::new(0);
+    let on_touch = || touches.set(touches.get() + 1);
+    let protection = PostQuantumProtection {
+        piv: &piv,
+        reader: READER,
+        descriptor: &descriptor,
+        fido2: &dev,
+        pin: PIN,
+        on_touch: &on_touch,
+        on_touched: &|| {},
+        cache: None,
+    };
+    let err = format!("{:#}", protection.management_key().unwrap_err());
+    assert!(err.contains("deactivated"), "{err}");
+    assert!(!err.contains("does not match"), "{err}");
+    let mut store = Store::from_device(READER, &piv).unwrap();
+    let err = store_blob_with(
+        &mut store,
+        &piv,
+        &protection,
+        "vault",
+        b"secret",
+        true,
+        Compression::None,
+        None,
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("deactivated"), "{err:#}");
+    assert_eq!(touches.get(), 0, "no touch asked");
+}

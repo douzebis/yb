@@ -170,6 +170,10 @@ Therefore, on an eToken, yb:
   the issuer can reinitialize it"), stops the guided format, and is
   refused by `etoken_authenticate` and the resolver before any
   authentication APDU.
+- A store's session (`PostQuantumProtection`) checks the life cycle
+  before each assertion, and when a cached key is refused: a deactivated
+  key stops the command before the touch with the message above, not
+  with "the PIV management key does not match" after it (2026-12-22).
 - The virtual eToken models the algorithm (`management_key_alg`), the
   life cycle (`management_key_state`, metadata `8A`), the deactivation
   by a refused key write (6A80, then 6A86 on every 9B authentication, no
@@ -182,7 +186,9 @@ Therefore, on an eToken, yb:
   `a_deactivated_key_is_detected_and_not_tried`),
   `rust/yb/tests/cli_tests.rs`
   (`the_strongest_algorithm_or_the_one_forced`), and the guided tests of
-  spec 0059.
+  spec 0059;
+  `rust/yb-fido2-emulator/tests/etoken_post_quantum_tests.rs`
+  (`a_deactivated_management_key_stops_before_the_touch`).
 
 ## Invariants
 
