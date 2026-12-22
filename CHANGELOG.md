@@ -12,6 +12,44 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+## [0.8.2] — 2026-12-22
+
+yb and yb-core 0.8.2; libyubiblob (`yubiblob`) 0.7.2 (ABI version 3,
+unchanged).  Thales eToken Fusion: no more USB lock-ups from yb's touch
+requests, and automatic recovery from the others (specs 0063, 0064).
+
+### Fixed
+
+- **eToken lock-ups during a touch:** while the eToken waits for a touch,
+  its smart-card side stops answering, and pcscd's polling then wedged
+  its USB connection until a replug: after any slow or missed touch, in
+  yb and in KeePassYB.  yb now asks for a touch in short rounds (2 s,
+  cancelled and asked again, up to 30 s), so the token keeps working.  A
+  missed touch says `no touch on the eToken in time: nothing was
+  changed` instead of `FIDO_ERR_RX`.  A touch is taken about one time in
+  two (an eToken defect, reported to Thales): yb says so before the
+  first touch.
+- **Signals during a touch:** Ctrl-C, SIGTERM and SIGHUP while yb waits
+  for a touch cancel the request cleanly (`interrupted: nothing was
+  changed`, exit 130, 143, 129) instead of abandoning it, which also
+  locked the eToken up; a terminal resize no longer interrupts the wait.
+- `yb fsck --seals` stops when a touch is interrupted.
+
+### Added
+
+- **Recovery of a locked-up eToken** (another program's touch left
+  waiting, a process killed during a touch): when yb lists the security
+  keys, it finds a locked-up eToken, resets its USB connection and
+  carries on; it never resets one that works or that another program is
+  waiting on.  Without access, it says what to do instead of "no
+  connected security key"; libyubiblob returns `YUBIBLOB_ERR_REPLUG`.
+- **A udev rule,** `contrib/udev/70-yb-etoken.rules`: the eToken's FIDO2
+  interface and the access yb needs to reset it; `docs/etoken.md` says
+  how to install it, including for SSH or server use.
+- yb-core: `fido2::cancel_touch()` and the related functions, the
+  `TouchInterrupted` and `EtokenUnavailable` error types,
+  `piv::set_recovery_notice` (additions only).
+
 ## [0.8.1] — 2026-12-21
 
 yb and yb-core 0.8.1; libyubiblob (`yubiblob`) 0.7.1 (ABI version 3,

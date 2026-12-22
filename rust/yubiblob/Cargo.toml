@@ -5,7 +5,7 @@
 [package]
 name         = "yubiblob"
 # Its own version (spec 0039): the C interface's, not the yb command's.
-version      = "0.7.1"
+version      = "0.7.2"
 edition      = "2021"
 rust-version = "1.86"
 license      = "MIT"
