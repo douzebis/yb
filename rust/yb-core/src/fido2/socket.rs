@@ -23,6 +23,21 @@ use std::time::Duration;
 /// The environment variable naming the emulator's socket.
 pub const SOCKET_ENV: &str = "YB_FIDO2_SOCKET";
 
+/// The environment variable giving short touch durations to a spawned
+/// `yb` (spec 0063 S4): `cycle,hold,limit,backstop` in milliseconds.
+pub const TOUCH_TIMING_ENV: &str = "YB_TOUCH_TIMING";
+
+/// The touch durations the test runner gives, if any.
+pub fn touch_timing() -> Option<[Duration; 4]> {
+    let v = std::env::var(TOUCH_TIMING_ENV).ok()?;
+    let ms: Vec<u64> = v
+        .split(',')
+        .map(|x| x.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    let ms: [u64; 4] = ms.try_into().ok()?;
+    Some(ms.map(Duration::from_millis))
+}
+
 /// The socket of the emulator, if the test runner provides one.
 pub fn socket_path() -> Option<String> {
     std::env::var(SOCKET_ENV).ok().filter(|p| !p.is_empty())
@@ -44,8 +59,10 @@ unsafe extern "C" fn io_close(handle: *mut c_void) {
     }
 }
 
+// Shared, not `&mut`: yb's timer writes a cancel from another thread while
+// a request is pending (spec 0063 S1); `&UnixStream` reads and writes.
 unsafe extern "C" fn io_write(handle: *mut c_void, buf: *const u8, len: usize) -> c_int {
-    let stream = &mut *handle.cast::<UnixStream>();
+    let mut stream = &*handle.cast::<UnixStream>();
     let data = std::slice::from_raw_parts(buf, len);
     match stream.write_all(data) {
         Ok(()) => len as c_int,
@@ -54,7 +71,7 @@ unsafe extern "C" fn io_write(handle: *mut c_void, buf: *const u8, len: usize) -
 }
 
 unsafe extern "C" fn io_read(handle: *mut c_void, buf: *mut u8, len: usize, ms: c_int) -> c_int {
-    let stream = &mut *handle.cast::<UnixStream>();
+    let mut stream = &*handle.cast::<UnixStream>();
     let timeout = (ms > 0).then(|| Duration::from_millis(ms as u64));
     if stream.set_read_timeout(timeout).is_err() {
         return -1;

@@ -201,7 +201,8 @@ The FIDO2 emulator is reworked so requests can stay pending:
   `&mut`, since the timer's cancel writes from another thread;
 - the cycle, limit and backstop durations are a crate-private field of
   `Device`, set by a test-only method (tests run in parallel), and
-  through the fixture file for a spawned `yb`; short, since the mutex
+  through `YB_TOUCH_TIMING` (read in `test-fixture` builds only, beside
+  `YB_FIDO2_SOCKET`) for a spawned `yb`; short, since the mutex
   serializes touch requests.
 
 Tests:

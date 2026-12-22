@@ -12,13 +12,19 @@
 pub mod ffi;
 pub mod hid;
 pub mod pairing;
+mod touch;
 // The emulator's socket, for the command-line tests (invariant 0012).
 #[cfg(all(unix, feature = "test-fixture"))]
 pub mod socket;
 
 use anyhow::{bail, Result};
+use std::cell::Cell;
 use std::ffi::{c_int, CStr, CString};
 use std::sync::Once;
+use touch::TouchTiming;
+pub use touch::{
+    cancel_touch, cancel_touch_by_signal, cancel_touch_on_signals, touch_pending, TouchInterrupted,
+};
 use zeroize::Zeroizing;
 
 /// The relying party ID of yb's credentials (spec 0028, "Store descriptor").
@@ -81,8 +87,25 @@ impl Fido2Error {
 fn strerr(code: c_int) -> String {
     // SAFETY: fido_strerr returns a static string for any code.
     let s = unsafe { CStr::from_ptr(ffi::fido_strerr(code)) };
-    format!("{} (0x{code:02x})", s.to_string_lossy())
+    if code < 0 {
+        format!("{} ({code})", s.to_string_lossy())
+    } else {
+        format!("{} (0x{code:02x})", s.to_string_lossy())
+    }
 }
+
+/// A touch request's libfido2 code, before it is mapped to a
+/// [`Fido2Error`]: the cycles look at it (spec 0063 S1).
+#[derive(Debug)]
+struct Code(c_int);
+
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strerr(self.0))
+    }
+}
+
+impl std::error::Error for Code {}
 
 fn check(code: c_int) -> Result<()> {
     if code == ffi::FIDO_OK {
@@ -161,6 +184,9 @@ pub struct Credential {
 /// An open FIDO device.
 pub struct Device {
     dev: *mut ffi::FidoDev,
+    /// An eToken: its touch requests run as cycles (spec 0063).
+    etoken: Cell<bool>,
+    timing: Cell<TouchTiming>,
 }
 
 impl Device {
@@ -204,8 +230,49 @@ impl Device {
                 ffi::fido_dev_free(&mut dev);
                 return Err(Fido2Error::from_code(r).into());
             }
-            Ok(Self { dev })
+            Ok(Self {
+                dev,
+                etoken: Cell::new(false),
+                timing: Cell::new(TouchTiming::default()),
+            })
         }
+    }
+
+    /// Mark the device as an eToken (spec 0063): its touch requests run as
+    /// cycles, and libfido2's backstop timeout is set.
+    pub(crate) fn mark_etoken(&self) {
+        self.etoken.set(true);
+        let ms = self.timing.get().backstop.as_millis();
+        // SAFETY: `dev` is open.
+        unsafe { ffi::fido_dev_set_timeout(self.dev, ms.min(i32::MAX as u128) as c_int) };
+    }
+
+    fn is_etoken(&self) -> bool {
+        self.etoken.get()
+    }
+
+    fn timing(&self) -> TouchTiming {
+        self.timing.get()
+    }
+
+    /// Mark the device as an eToken, with short touch durations: the
+    /// cycle, the hold before a cancel, the limit, libfido2's backstop
+    /// (spec 0063 S4).  Test builds only (invariant 0012).
+    #[cfg(any(test, feature = "test-utils", feature = "test-fixture"))]
+    pub fn as_etoken_for_tests(
+        &self,
+        cycle: std::time::Duration,
+        hold: std::time::Duration,
+        limit: std::time::Duration,
+        backstop: std::time::Duration,
+    ) {
+        self.timing.set(TouchTiming {
+            cycle,
+            hold,
+            limit,
+            backstop,
+        });
+        self.mark_etoken();
     }
 
     /// Start waiting for a touch, without PIN (CTAP 2.1
@@ -269,8 +336,13 @@ impl Device {
     }
 
     /// Create the store's credential (spec 0028, D4): ES256, not resident,
-    /// `hmac-secret`, `credProtect` 3.  Needs the PIN and a touch.
+    /// `hmac-secret`, `credProtect` 3.  Needs the PIN and a touch (a touch
+    /// request, spec 0063).
     pub fn make_credential(&self, pin: &str) -> Result<Credential> {
+        self.touch_request(|| self.make_credential_once(pin))
+    }
+
+    fn make_credential_once(&self, pin: &str) -> Result<Credential> {
         let rp = CString::new(RP_ID)?;
         let user = CString::new("yb store")?;
         let pin = c_pin(pin)?;
@@ -314,7 +386,7 @@ impl Device {
                 .to_vec();
                 Ok(Credential { id })
             } else {
-                Err(Fido2Error::from_code(r).into())
+                Err(Code(r).into())
             };
             ffi::fido_cred_free(&mut cred);
             result
@@ -383,6 +455,16 @@ impl Device {
         if salts.is_empty() || salts.len() > 2 {
             bail!("hmac-secret takes one or two salts");
         }
+        // A touch request (spec 0063).
+        self.touch_request(|| self.hmac_secret_once(credential_id, salts, pin))
+    }
+
+    fn hmac_secret_once(
+        &self,
+        credential_id: &[u8],
+        salts: &[[u8; SALT_LEN]],
+        pin: &str,
+    ) -> Result<Vec<Zeroizing<[u8; SALT_LEN]>>> {
         let rp = CString::new(RP_ID)?;
         let pin = c_pin(pin)?;
         let joined: Vec<u8> = salts.concat();
@@ -411,7 +493,7 @@ impl Device {
                 r = ffi::fido_dev_get_assert(self.dev, a, pin.as_ptr().cast());
             }
             let result = if r != ffi::FIDO_OK {
-                Err(Fido2Error::from_code(r).into())
+                Err(Code(r).into())
             } else if ffi::fido_assert_count(a) != 1 {
                 Err(anyhow::anyhow!("libfido2: unexpected number of assertions"))
             } else {

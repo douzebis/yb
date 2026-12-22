@@ -33,6 +33,10 @@ pub const FIDO_CRED_PROT_UV_REQUIRED: c_int = 0x03;
 pub const COSE_ES256: c_int = -7;
 
 pub const FIDO_OK: c_int = 0x00;
+/// A receive error, or libfido2's own timeout (`fido_dev_set_timeout`).
+pub const FIDO_ERR_RX: c_int = -2;
+/// A request ended by `CTAPHID_CANCEL`.
+pub const FIDO_ERR_KEEPALIVE_CANCEL: c_int = 0x2d;
 pub const FIDO_ERR_OPERATION_DENIED: c_int = 0x27;
 pub const FIDO_ERR_UNSUPPORTED_OPTION: c_int = 0x2b;
 pub const FIDO_ERR_NO_CREDENTIALS: c_int = 0x2e;
@@ -66,6 +70,7 @@ unsafe extern "C" {
     pub fn fido_dev_close(dev: *mut FidoDev) -> c_int;
     pub fn fido_dev_has_pin(dev: *const FidoDev) -> bool;
     pub fn fido_dev_cancel(dev: *mut FidoDev) -> c_int;
+    pub fn fido_dev_set_timeout(dev: *mut FidoDev, ms: c_int) -> c_int;
     pub fn fido_dev_get_touch_begin(dev: *mut FidoDev) -> c_int;
     pub fn fido_dev_get_touch_status(dev: *mut FidoDev, touched: *mut c_int, ms: c_int) -> c_int;
     pub fn fido_dev_get_retry_count(dev: *mut FidoDev, retries: *mut c_int) -> c_int;

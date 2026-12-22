@@ -151,10 +151,21 @@ pub fn open_paired_without_touch(
 /// Thales FIDO2 device when there is only one eToken reader; else refuse,
 /// asking to unplug the other eTokens.  Never by touch.
 fn open_etoken(device: &PivDevice, piv_etokens: usize) -> Result<Device> {
+    let dev = open_etoken_device(device, piv_etokens)?;
+    // Its touch requests run as cycles (spec 0063).
+    dev.mark_etoken();
+    Ok(dev)
+}
+
+fn open_etoken_device(device: &PivDevice, piv_etokens: usize) -> Result<Device> {
     #[cfg(all(unix, feature = "test-fixture"))]
     if let Some(path) = super::socket::socket_path() {
         // The tests' emulator stands for the only FIDO2 device.
-        return Device::open_with_io_path(&path, &super::socket::SOCKET_IO);
+        let dev = Device::open_with_io_path(&path, &super::socket::SOCKET_IO)?;
+        if let Some(t) = super::socket::touch_timing() {
+            dev.as_etoken_for_tests(t[0], t[1], t[2], t[3]);
+        }
+        return Ok(dev);
     }
     let vendors = device.family.profile().fido2_vendor_ids;
     let candidates: Vec<DeviceInfo> = super::list_devices()?
