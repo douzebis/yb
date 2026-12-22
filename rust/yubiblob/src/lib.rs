@@ -997,6 +997,13 @@ unsafe fn open_session(
         )
         .map_err(|e| from_error(e, YUBIBLOB_ERR_NO_DEVICE))?;
         ctx.allow_low_pin_attempts = flags & YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS != 0;
+        // Count this session's writes in the device's change counter, which
+        // a running `yb mount` reads (spec 0062 S4b); not on a simulated
+        // device.
+        #[cfg(unix)]
+        if yb_core::fixture_path().is_none() {
+            yb_core::runtime::register_device(&ctx.reader, ctx.family(), &ctx.device.serial);
+        }
         // A snapshot session reads the store once, here; the probe below
         // runs only to say why it could not.
         let snapshot = if flags & YUBIBLOB_OPEN_SNAPSHOT != 0 {

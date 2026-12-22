@@ -213,6 +213,8 @@ fn run(cli: Cli) -> Result<()> {
         });
     }
     ctx.allow_low_pin_attempts = cli.allow_low_pin_attempts;
+    #[cfg(unix)]
+    mount_guard(&ctx, &cli.command)?;
     let result = match cli.command {
         // Bare `yb format` from a terminal is guided (spec 0023 §3).
         Commands::Format(args)
@@ -244,6 +246,36 @@ fn run(cli: Cli) -> Result<()> {
     }
 
     result
+}
+
+/// Spec 0062 S4b, S8a: count this command's writes in the device's change
+/// counter (not on a simulated device), and refuse the commands that would
+/// destroy the store or change the management key under a running
+/// `yb mount`, before anything is sent to the key.
+#[cfg(unix)]
+fn mount_guard(ctx: &Context, command: &Commands) -> Result<()> {
+    use yb_core::runtime;
+    let serial = &ctx.device.serial;
+    if yb_core::fixture_path().is_none() {
+        runtime::register_device(&ctx.reader, ctx.family(), serial);
+    }
+    let refused = match command {
+        Commands::Format(_) | Commands::RotateManagementKey(_) | Commands::ManagementKey(_) => true,
+        #[cfg(feature = "self-test")]
+        Commands::SelfTest(_) => true,
+        _ => false,
+    };
+    if refused {
+        if let Some(m) = runtime::mounted(&runtime::device_name(ctx.family(), serial)) {
+            anyhow::bail!(
+                "{} {serial} is mounted at {} (yb mount, process {}): unmount it first",
+                cli::text::short_name(ctx.family()),
+                m.mount_point,
+                m.pid
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The progress bar of store writes (yb-core only reports the progress).

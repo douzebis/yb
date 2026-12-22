@@ -421,9 +421,9 @@ again.  The mount never invents files for conflicts (no
   (`ls`, `fetch`, `store`, `rm`, `fsck`), and libyubiblob: the card lock
   serializes writes (spec 0048), and the mount sees them (S4b).
 - **Refused while mounted,** before anything is sent to the key:
-  `yb format`, `yb rotate-management-key` and `yb management-key set`
-  (they destroy the store or change the management key the mount has
-  cached): "eToken 605NBN60 is mounted at ~/yb (yb mount, process 4242):
+  `yb format`, `yb rotate-management-key`, `yb management-key set`, and
+  `yb self-test` (a build feature for tests, which resets the key): they
+  destroy the store or change the management key the mount has cached: "eToken 605NBN60 is mounted at ~/yb (yb mount, process 4242):
   unmount it first".  They try the lock without waiting.
 - **A PIN changed by another tool** (ykman, SafeNet Authentication
   Client) can't be prevented: on a PIN refusal, the mount drops its
