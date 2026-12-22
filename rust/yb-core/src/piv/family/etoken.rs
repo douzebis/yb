@@ -61,13 +61,15 @@ pub const MANAGEMENT_KEY_DEACTIVATED: &str =
 /// The error of a command that needs a deactivated management key: it
 /// stops before any authentication (spec 0060 S6).
 pub fn deactivated_error() -> anyhow::Error {
-    YbError::new(format!("the management key is {MANAGEMENT_KEY_DEACTIVATED}"))
-        .why(
-            "a refused key write deactivated the eToken's management key container; every \
+    YbError::new(format!(
+        "the management key is {MANAGEMENT_KEY_DEACTIVATED}"
+    ))
+    .why(
+        "a refused key write deactivated the eToken's management key container; every \
              authentication is now refused",
-        )
-        .fix("only an issuer reinitialization (Thales) can restore the token's PIV administration")
-        .into()
+    )
+    .fix("only an issuer reinitialization (Thales) can restore the token's PIV administration")
+    .into()
 }
 
 /// Refuse a new management key whose algorithm or length differs from
