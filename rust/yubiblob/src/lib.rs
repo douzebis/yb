@@ -95,7 +95,8 @@ pub const YUBIBLOB_ERR_NO_TOUCH: Status = 15;
 /// 3 FIDO2 PIN attempts or fewer left: not tried, unless the session was
 /// opened with `YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS`.
 pub const YUBIBLOB_ERR_FEW_PIN_ATTEMPTS: Status = 16;
-/// 3 wrong FIDO2 PINs in a row: unplug and replug the security key.
+/// The security key must be unplugged and replugged: 3 wrong FIDO2 PINs in
+/// a row, or an eToken that stopped answering (spec 0064).
 pub const YUBIBLOB_ERR_REPLUG: Status = 17;
 /// The store's FIDO2 credential is gone (FIDO2 reset).
 pub const YUBIBLOB_ERR_NO_CREDENTIAL: Status = 18;
@@ -362,6 +363,14 @@ fn from_error(e: anyhow::Error, default: Status) -> Failure {
         }
         if cause.downcast_ref::<BlobChanged>().is_some() {
             status = YUBIBLOB_ERR_CHANGED;
+            break;
+        }
+        // An eToken discovery found locked up (spec 0064 S4).
+        if cause
+            .downcast_ref::<yb_core::piv::EtokenUnavailable>()
+            .is_some()
+        {
+            status = YUBIBLOB_ERR_REPLUG;
             break;
         }
         match cause.downcast_ref::<NoPinFetchError>() {

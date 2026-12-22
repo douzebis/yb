@@ -42,6 +42,7 @@ test named there exists.
 | [0026](0026-a-try-is-spent-only-on-a-value-the-user-gave.md) | A Try Is Spent Only on a Value the User Gave |
 | [0027](0027-no-card-connection-during-a-touch.md) | No Card Connection During a Touch |
 | [0028](0028-no-etoken-fido2-request-stays-pending.md) | No eToken FIDO2 Request Stays Pending Past One Cycle |
+| [0029](0029-a-working-or-busy-etoken-is-never-reset.md) | A Working or Busy eToken Is Never Reset |
 
 ## Not guaranteed
 

@@ -21,6 +21,8 @@ use anyhow::{bail, Result};
 use std::cell::Cell;
 use std::ffi::{c_int, CStr, CString};
 use std::sync::Once;
+#[cfg(target_os = "linux")]
+pub(crate) use touch::SignalBlock;
 use touch::TouchTiming;
 pub use touch::{
     cancel_touch, cancel_touch_by_signal, cancel_touch_on_signals, touch_pending, TouchInterrupted,

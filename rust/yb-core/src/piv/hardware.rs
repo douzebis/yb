@@ -38,6 +38,10 @@ pub struct HardwarePiv {
     virtual_etoken: Option<Arc<Mutex<VirtualETokenState>>>,
     /// The APDUs the virtual eToken received (tests).
     virtual_log: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Whether discovery checked the eTokens in USB (spec 0064), and what
+    /// it couldn't fix, by USB serial.
+    recovery_checked: std::sync::atomic::AtomicBool,
+    unavailable: Mutex<Vec<(String, super::EtokenUnavailable)>>,
 }
 
 /// A connection kept open by [`PivBackend::exclusive`].
@@ -55,6 +59,8 @@ impl HardwarePiv {
             families: Mutex::new(HashMap::new()),
             virtual_etoken: None,
             virtual_log: Arc::default(),
+            recovery_checked: std::sync::atomic::AtomicBool::new(false),
+            unavailable: Mutex::new(Vec::new()),
         }
     }
 
@@ -78,6 +84,58 @@ impl HardwarePiv {
     /// what yb sent, spec 0059's invariant).
     pub fn virtual_etoken_apdus(&self) -> Vec<Vec<u8>> {
         self.virtual_log.lock().unwrap().clone()
+    }
+
+    /// The readers PC/SC lists; the virtual eToken's, unless its simulated
+    /// lock-up hides it.
+    fn pcsc_readers(&self) -> Result<Vec<String>> {
+        if let Some(state) = &self.virtual_etoken {
+            let hidden = state
+                .lock()
+                .unwrap()
+                .lock_up
+                .as_ref()
+                .is_some_and(|l| !l.visible());
+            return Ok(if hidden {
+                Vec::new()
+            } else {
+                vec![VIRTUAL_ETOKEN_READER.to_owned()]
+            });
+        }
+        let ctx = pcsc::Context::establish(pcsc::Scope::User)
+            .map_err(|e| CardError::pcsc(PcscOp::Establish, e))?;
+        let mut buf = vec![0u8; 65536];
+        let readers: Vec<String> = match ctx.list_readers(&mut buf) {
+            // No readers is not an error for listing: the caller decides.
+            Err(pcsc::Error::NoReadersAvailable) => return Ok(Vec::new()),
+            other => other.map_err(|e| CardError::pcsc(PcscOp::ListReaders, e))?,
+        }
+        .map(|cstr| cstr.to_string_lossy().into_owned())
+        .collect();
+        Ok(readers)
+    }
+
+    /// Check the eTokens in USB once (spec 0064): recover what it can,
+    /// remember what it can't; the serials that got the direct probe.
+    fn recover_etokens(&self) -> Vec<String> {
+        use std::sync::atomic::Ordering;
+        if self.recovery_checked.swap(true, Ordering::SeqCst) {
+            return Vec::new();
+        }
+        let (unavailable, probed) = match &self.virtual_etoken {
+            Some(state) => {
+                if state.lock().unwrap().lock_up.is_none() {
+                    return Vec::new();
+                }
+                super::recovery::check_all(&super::recovery::sim::SimOps::new(Arc::clone(state)))
+            }
+            #[cfg(target_os = "linux")]
+            None => super::recovery::check_all(&super::recovery::real::RealOps::default()),
+            #[cfg(not(target_os = "linux"))]
+            None => return Vec::new(),
+        };
+        self.unavailable.lock().unwrap().extend(unavailable);
+        probed
     }
 
     /// A connection to `reader`: PC/SC, or the virtual eToken.
@@ -190,20 +248,18 @@ impl PivBackend for HardwarePiv {
     }
 
     fn list_readers(&self) -> Result<Vec<String>> {
-        if self.virtual_etoken.is_some() {
-            return Ok(vec![VIRTUAL_ETOKEN_READER.to_owned()]);
+        // Before the first PC/SC call, which starts pcscd (spec 0064 S1).
+        let probed = self.recover_etokens();
+        let readers = self.pcsc_readers()?;
+        if !probed.is_empty() {
+            let missing = super::recovery::not_listed(&probed, &readers);
+            self.unavailable.lock().unwrap().extend(missing);
         }
-        let ctx = pcsc::Context::establish(pcsc::Scope::User)
-            .map_err(|e| CardError::pcsc(PcscOp::Establish, e))?;
-        let mut buf = vec![0u8; 65536];
-        let readers: Vec<String> = match ctx.list_readers(&mut buf) {
-            // No readers is not an error for listing: the caller decides.
-            Err(pcsc::Error::NoReadersAvailable) => return Ok(Vec::new()),
-            other => other.map_err(|e| CardError::pcsc(PcscOp::ListReaders, e))?,
-        }
-        .map(|cstr| cstr.to_string_lossy().into_owned())
-        .collect();
         Ok(readers)
+    }
+
+    fn unavailable_etoken(&self) -> Option<super::EtokenUnavailable> {
+        self.unavailable.lock().unwrap().first().map(|(_, e)| *e)
     }
 
     fn list_devices(&self) -> Result<Vec<DeviceInfo>> {

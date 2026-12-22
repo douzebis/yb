@@ -1,0 +1,5 @@
+# Thales eToken Fusion (yb, specs 0054 and 0064), for the logged-in user:
+# its FIDO2 interface, which older systems' rules don't tag,
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="08e6", ATTRS{idProduct}=="34d2", TAG+="uaccess"
+# and its USB device, which yb probes and resets if the token locks up.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="08e6", ATTR{idProduct}=="34d2", TAG+="uaccess"

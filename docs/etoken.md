@@ -34,8 +34,59 @@ a web browser's login with the token.
   request cleanly, and yb says `interrupted: nothing was changed`.  A
   second Ctrl-C exits at once, but may leave the token needing a replug.
 
-## A token that is already locked up
+## A token that is already locked up (yb 0.8.2, spec 0064)
 
-If the token stopped answering anyway (another program left a touch
-waiting, a program was killed during a touch), yb can't see it: replug
-it.
+Another program can still lock the token up: a browser's login left
+waiting for a touch, a program killed during a touch.  When yb starts, it
+looks at the eTokens plugged in, before pcscd uses them:
+
+- a locked-up token is reset (its USB connection, as a replug does), and
+  yb carries on, saying `yb: the eToken stopped answering (a known eToken
+  defect); resetting it…`;
+- a token another program is waiting on (its tip blinks) is never reset:
+  yb says `yb: the eToken is busy (another program may be waiting for a
+  touch on it)…` and waits up to 35 seconds for that program to be done;
+- when yb may not reset the token, it says so and what to do, instead of
+  "no connected security key".
+
+To reset the token, yb needs write access to its USB device, which only
+root has by default.  Install yb's udev rule, which gives it to the
+logged-in user (it also gives access to the token's FIDO2 interface,
+which libfido2's rules don't list on older systems):
+
+```sh
+sudo cp contrib/udev/70-yb-etoken.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger    # or replug the token
+```
+
+On NixOS, add the rule's lines to `services.udev.extraRules`.
+
+The rule uses `uaccess`, which serves the user of the active local seat
+(systemd-logind): the person logged in at the machine, while they are.
+Over SSH, or without logind, there is no such seat: give the eToken, and
+only it, to a group you are in with an ACL, by adding to the rule's
+second line
+
+```
+RUN+="/usr/bin/setfacl -m g:plugdev:rw $env{DEVNAME}"
+```
+
+(on NixOS, `${pkgs.acl}/bin/setfacl`).  Don't add users to the `pcscd`
+group instead: libccid's rules give that group raw access to every
+smart-card reader's USB device, not only the eToken's.
+
+### For administrators
+
+- On employees' workstations, deploy the rule as it is (`uaccess`),
+  through your device management rather than by hand.
+- A personal token belongs at its owner's workstation: avoid using one on
+  shared or SSH-only machines.  Where one must be, use a dedicated
+  account and the eToken-only ACL above, as a documented exception.
+- What the rule grants is resetting or disturbing the eToken's USB
+  connection (what a replug does); the token's PINs, keys and FIDO2
+  credentials stay protected by the token.
+- Without the rule, nothing breaks: yb says what to do instead.
+
+Without the rule, a locked-up token needs a replug, or `sudo usbreset
+08e6:34d2`.

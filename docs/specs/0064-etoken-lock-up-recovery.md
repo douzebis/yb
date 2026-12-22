@@ -159,9 +159,12 @@ prints them, libyubiblob sets none.
 
 ### S4. When yb can't fix it
 
-Discovery remembers, in a crate-private process-wide table keyed by
-the USB serial, an eToken that is locked up with no access, not
-listed, or not back after a reset.  When `Context::new` then finds no
+Discovery remembers, in the PIV backend (`HardwarePiv`), an eToken
+that is locked up with no access, not listed, or not back after a reset;
+`Context::new` reaches it through a provided `PivBackend` method,
+`unavailable_etoken()`, hidden from the documentation (an addition, not
+a breaking change; a process-wide table would mix the parallel tests'
+simulated eTokens, which share one USB serial).  When `Context::new` then finds no
 security key, or not the one requested (`select_device`), its error is
 a new error type, `EtokenUnavailable`, built as `YbError` is (message
 and fix lines, through the catalog):
@@ -208,13 +211,14 @@ a pointer to it.
 - A crate-private trait for the operations (sysfs scan, usbfs open,
   claim, bulk transfers, reset, `hidraw` drain, the PC/SC status),
   implemented for real and by a simulation for the tests.
-- Public additions only: `piv::set_recovery_notice` and
-  `EtokenUnavailable`.  The check lives inside `list_readers`; nothing
-  else changes.
-- The fixture file can give the simulated eToken simulated operations
-  (a state per S2 verdict, the reset's outcome), so S7's tests go
-  through `Context::new` and libyubiblob; the table of S4 is keyed by
-  the USB serial, so parallel tests with distinct serials don't mix.
+- Public additions only: `piv::set_recovery_notice`,
+  `EtokenUnavailable`, and the hidden provided method
+  `PivBackend::unavailable_etoken`.  The check lives inside
+  `list_readers`; nothing else changes.
+- The fixture file can give the simulated eToken a simulated lock-up
+  (`lock_up` in its state: the bridge, pcscd, the access, the reset's
+  outcome, and a record of what yb did), so S7's tests go through
+  `Context::new` and libyubiblob.
 
 ### S7. Tests
 
@@ -252,4 +256,10 @@ With spec 0063, in 0.8.2.
 ## Follow-ups
 
 - Recovering during a command, not only at discovery.
+- The yb package installs the udev rule (`$out/lib/udev/rules.d/`), so a
+  NixOS user only adds `services.udev.packages = [ pkgs.yb ];`: a change
+  to the nixpkgs recipe beyond version and hashes, so a separate PR
+  after 0.8.2.
+- libfido2: add the eToken Fusion (`08e6:34d2`) to its udev rules
+  (`70-u2f.rules`), for systems whose systemd doesn't tag FIDO devices.
 - macOS.

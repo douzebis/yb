@@ -95,6 +95,8 @@ fn main() {
             eprintln!("yb: waiting for another program using the security key…");
         });
         yb_core::store::set_write_progress(write_progress_bar());
+        // A locked-up eToken being recovered at discovery (spec 0064).
+        yb_core::piv::set_recovery_notice(|text| eprintln!("yb: {text}"));
     }
 
     let result = run(cli);

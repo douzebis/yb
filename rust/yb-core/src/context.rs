@@ -277,7 +277,12 @@ impl Context {
             opts.reader.as_deref(),
             &piv,
             &*device_picker,
-        )?;
+        )
+        // An eToken found in USB but not usable: say why (spec 0064 S4).
+        .map_err(|e| match piv.unavailable_etoken() {
+            Some(u) => u.into_error(),
+            None => e,
+        })?;
 
         let (defaults, protection_state) = probe_card(&selected_reader, piv.as_ref());
 

@@ -128,13 +128,13 @@ impl CancelHandle {
 
 /// The calling thread's signal mask while a touch request runs.
 #[cfg(target_os = "linux")]
-struct SignalBlock(libc::sigset_t);
+pub(crate) struct SignalBlock(libc::sigset_t);
 
 #[cfg(target_os = "linux")]
 impl SignalBlock {
     /// Block every signal but the synchronous ones (so a crash still
     /// reports), on this thread.
-    fn all() -> Self {
+    pub(crate) fn all() -> Self {
         // SAFETY: plain signal-set calls on local sets.
         unsafe {
             let mut set: libc::sigset_t = std::mem::zeroed();

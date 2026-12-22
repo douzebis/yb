@@ -82,6 +82,91 @@ pub struct VirtualETokenState {
     /// plus 12, kept until the object is deleted (measured).
     #[serde(default)]
     pub allocations: BTreeMap<String, usize>,
+    /// A locked-up token, for the recovery's tests (spec 0064 S6): what
+    /// its USB bridge, pcscd and the reset do, and what yb did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_up: Option<SimLockUp>,
+}
+
+/// What a simulated eToken's USB bridge does with a `GetSlotStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimBridge {
+    /// Answers it.
+    #[default]
+    Healthy,
+    /// Doesn't accept it (wedged).
+    Wedged,
+    /// Accepts it, and answers when a pending FIDO2 request ends
+    /// (`busy_ends_ms` after the command; 0: never).
+    Busy,
+    /// Answers with an older command's reply (a yb killed in its wait).
+    Stale,
+}
+
+/// What pcscd shows of a simulated eToken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimPcsc {
+    #[default]
+    Working,
+    Unavailable,
+    NotListed,
+    NoService,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn a_minute() -> u64 {
+    60_000
+}
+
+/// A simulated lock-up (spec 0064 S6, S7), and the record of what yb did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimLockUp {
+    #[serde(default)]
+    pub bridge: SimBridge,
+    #[serde(default)]
+    pub busy_ends_ms: u64,
+    /// pcscd holds the CCID interface (it runs and set the token up).
+    #[serde(default)]
+    pub pcscd_holds: bool,
+    #[serde(default)]
+    pub pcsc: SimPcsc,
+    /// yb may open the USB device for writing (the udev rule).
+    #[serde(default = "yes")]
+    pub access: bool,
+    /// The reset brings the bridge back.
+    #[serde(default = "yes")]
+    pub reset_works: bool,
+    /// After a reset, pcscd lists the token (false: a pcscd that failed to
+    /// set it up never retries).
+    #[serde(default = "yes")]
+    pub listed_after_reset: bool,
+    #[serde(default = "a_minute")]
+    pub connected_ms: u64,
+    /// The busy wait, in ms (35 s by default).
+    #[serde(default)]
+    pub busy_wait_ms: Option<u64>,
+    /// Record: `GetSlotStatus` commands sent, drains, resets, read-only
+    /// hidraw opens.
+    #[serde(default)]
+    pub commands: u32,
+    #[serde(default)]
+    pub drains: u32,
+    #[serde(default)]
+    pub resets: u32,
+    #[serde(default)]
+    pub hidraw_opens: u32,
+}
+
+impl SimLockUp {
+    /// Whether PC/SC lists a usable token (else discovery doesn't see it).
+    pub fn visible(&self) -> bool {
+        self.pcsc == SimPcsc::Working && self.bridge == SimBridge::Healthy
+    }
 }
 
 impl Default for VirtualETokenState {
@@ -112,6 +197,7 @@ impl Default for VirtualETokenState {
             params: BTreeMap::new(),
             reserved: 0,
             allocations: BTreeMap::new(),
+            lock_up: None,
         }
     }
 }

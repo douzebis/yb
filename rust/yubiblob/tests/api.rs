@@ -525,3 +525,31 @@ fn invalid_arguments() {
         yubiblob_blob_info_clear(ptr::null_mut());
     }
 }
+
+/// Spec 0064 S4: an eToken found locked up, which yb may not reset, is
+/// `YUBIBLOB_ERR_REPLUG`, with what to do in the last error.
+#[test]
+fn a_locked_up_etoken_is_replug() {
+    use yb_core::piv::hardware::HardwarePiv;
+    use yb_core::piv::virtual_etoken::{SimLockUp, SimPcsc, VirtualETokenState};
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("card.yaml");
+    let state = VirtualETokenState {
+        lock_up: Some(SimLockUp {
+            access: false,
+            pcsc: SimPcsc::Unavailable,
+            connected_ms: 60_000,
+            ..SimLockUp::default()
+        }),
+        ..VirtualETokenState::default()
+    };
+    HardwarePiv::virtual_etoken(state)
+        .save_fixture(&path)
+        .unwrap();
+    assert_eq!(open(&path, 0).err(), Some(YUBIBLOB_ERR_REPLUG));
+    assert!(
+        last_error().contains("the eToken stopped answering"),
+        "{}",
+        last_error()
+    );
+}

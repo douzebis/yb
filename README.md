@@ -357,15 +357,11 @@ Differences from a YubiKey:
   slow touch could lock up its USB connection; yb asks for touches in
   short rounds to avoid it: see [docs/etoken.md](docs/etoken.md).
 
-On Linux, libfido2's udev rules don't list the eToken's FIDO2 interface
-(`08e6:34d2`), which is then only accessible to root; add the rule
-
-```text
-KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="08e6", ATTRS{idProduct}=="34d2", TAG+="uaccess", GROUP="plugdev", MODE="0660"
-```
-
-(on NixOS, in `services.udev.extraRules`).  The CCID driver must be 1.5.1
-or later.
+On Linux, install yb's udev rule, `contrib/udev/70-yb-etoken.rules`: it
+gives the logged-in user the eToken's FIDO2 interface (`08e6:34d2`, which
+older systems' rules don't list) and lets yb reset a locked-up token; see
+[docs/etoken.md](docs/etoken.md).  The CCID driver must be 1.5.1 or
+later.
 
 ---
 

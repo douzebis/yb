@@ -9,6 +9,7 @@ pub mod family;
 pub mod hardware;
 pub mod lock;
 pub mod mgmt;
+pub(crate) mod recovery;
 pub mod session;
 pub mod status;
 pub(crate) mod tlv;
@@ -18,6 +19,7 @@ pub mod virtual_piv;
 pub use family::{DeviceFamily, FamilyProfile};
 pub use lock::{set_wait_notice, CardLock, CardScheduler};
 pub use mgmt::MgmtAlgo;
+pub use recovery::{set_recovery_notice, EtokenUnavailable};
 pub use status::{Credential, CredentialStatus, MemoryReport, ProtectionState, ResetCredentials};
 pub use virtual_piv::{Fault, VirtualPiv};
 
@@ -149,6 +151,14 @@ pub trait PivBackend: Send + Sync {
     fn exclusive(&self, reader: &str) -> Result<CardLock<'_>> {
         let _ = reader;
         Ok(CardLock::none())
+    }
+
+    /// An eToken that discovery found in USB but couldn't make usable
+    /// (spec 0064 S4), for the error of a command that then finds no
+    /// security key.  The default: none.
+    #[doc(hidden)]
+    fn unavailable_etoken(&self) -> Option<EtokenUnavailable> {
+        None
     }
 
     /// The family of the device on `reader` (spec 0054 S13.2).  The default
