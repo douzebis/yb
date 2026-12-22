@@ -346,6 +346,10 @@ let
             # that the active nix-shell belongs to this repo.
             export NIXSHELL_REPO="${toString ./.}"
 
+            # The repository, wherever the shell is entered from: every path
+            # below is absolute.
+            repo="${toString ./.}"
+
             # Ensure pinned bash 5.2.21 takes precedence over the system bash.
             export PATH="${bash521}/bin:$PATH"
 
@@ -353,17 +357,17 @@ let
             export LIBCLANG_PATH=${pkgs.llvmPackages.libclang.lib}/lib
 
             # Add Rust release binary to PATH once built
-            export PATH="$PWD/rust/target/release:$PATH"
+            export PATH="$repo/rust/target/release:$PATH"
 
             # Build the Rust binary if not already built
-            cargo build --release --manifest-path rust/Cargo.toml
+            cargo build --release --manifest-path "$repo/rust/Cargo.toml"
 
             # Generate man pages into man/man1/ (gitignored) using the release binary.
-            ./rust/target/release/yb-gen-man man/man1
+            "$repo/rust/target/release/yb-gen-man" "$repo/man/man1"
 
             # Expose generated man pages.
-            export MANPATH="$PWD/man:''${MANPATH:-}"
-            makewhatis "$PWD/man" 2>/dev/null || true
+            export MANPATH="$repo/man:''${MANPATH:-}"
+            makewhatis "$repo/man" 2>/dev/null || true
 
             # Activate shell completions for the current session (bash only).
             # Re-runs on each nix-shell entry so completions stay in sync with
@@ -379,7 +383,7 @@ let
             # on first entry; subsequent entries are instant (already installed).
             rustup toolchain install ${pkgs.rustc.unwrapped.version} \
               --component rust-src --no-self-update 2>/dev/null || true
-            cat > rust/rust-toolchain.toml <<EOF
+            cat > "$repo/rust/rust-toolchain.toml" <<EOF
       [toolchain]
       channel = "${pkgs.rustc.unwrapped.version}"
       components = ["rust-src", "rustfmt", "clippy"]
@@ -388,19 +392,24 @@ let
             # Generate pyrightconfig.json and ruff.toml so Pylance and ruff exclude
             # the attic/ directory.  Both files are gitignored — regenerated on each
             # nix-shell entry.
-            cat > pyrightconfig.json <<'EOF'
+            cat > "$repo/pyrightconfig.json" <<'EOF'
       {
         "exclude": [
           "attic"
         ]
       }
       EOF
-            cat > ruff.toml <<'EOF'
+            cat > "$repo/ruff.toml" <<'EOF'
       exclude = ["attic/"]
       EOF
 
             echo "Development environment ready."
             echo "  Rust: $(cargo --version)"
+
+            # Not for nested shells: a `nix-shell -p ...` started from this one
+            # would inherit the variable and run this hook again, in its own
+            # environment (oss-prototools does the same, its b4cdddba).
+            unset repo shellHook
 
             [[ "$old_opts" == *"set -o errexit"*  ]] && set -e || set +e
             [[ "$old_opts" == *"set -o nounset"*  ]] && set -u || set +u
