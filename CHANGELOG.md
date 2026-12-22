@@ -12,6 +12,20 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A store on a Thales eToken whose management key was deactivated (by a
+  refused key write, spec 0060 S6) now stops before the touch and says
+  so, instead of "the PIV management key does not match", which pointed
+  at tampering, after the touch.
+- Choosing a YubiKey by touch no longer leaves touch requests pending
+  when a device fails during the selection.
+
+### Packaging
+
+- The nixpkgs recipe installs the eToken's udev rule in
+  `lib/udev/rules.d` (on NixOS: `services.udev.packages = [ pkgs.yb ];`).
+
 ## [0.8.2] — 2026-12-22
 
 yb and yb-core 0.8.2; libyubiblob (`yubiblob`) 0.7.2 (ABI version 3,
