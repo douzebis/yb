@@ -12,6 +12,12 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-23
+
+yb and yb-core 0.9.0; libyubiblob (`yubiblob`) 0.7.3 (ABI version 3,
+unchanged).  `yb mount` shows the store as a directory (Linux); Windows
+files leave the releases for now.
+
 ### Added
 
 - **`yb mount`** (Linux): the store as a directory, for any program
@@ -26,6 +32,9 @@ All notable changes to yb are recorded here.  The format follows
   `$XDG_RUNTIME_DIR/yb/`, so that a running mount sees them; `yb format`,
   `yb rotate-management-key` and `yb management-key set` are refused
   while the key is mounted.
+- yb-core: the `runtime` module, `store_blob_with_options` and
+  `WriteOptions`, and the `unlock` and `fetch_batch` methods (unlock the
+  store once, open two encrypted blobs per touch); additions only.
 
 ### Changed
 
