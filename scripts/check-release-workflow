@@ -28,9 +28,11 @@ q() { yq -r "$1" "$wf"; }
 # The upload jobs and the build jobs each must wait for.
 declare -A uploads=(
     [publish]="verify"
+    [github-release]="verify publish"
 )
 declare -A environments=(
     [publish]="crates-io"
+    [github-release]="github-release"
 )
 
 [ "$(q '.permissions.contents')" = read ] || fail "the default token permission is not read"

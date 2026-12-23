@@ -13,7 +13,8 @@ SPDX-License-Identifier: MIT
 The files of a release are built by CI from the tagged commit, after its
 tests pass, and published only after the maintainer approves:
 
-- the crates on crates.io.
+- the crates on crates.io;
+- the GitHub release (its notes: the version's CHANGELOG section).
 
 (Releases carried Windows zips, each with a build provenance
 attestation, from 0.7.0 to 0.8.2; none since, while Windows isn't
@@ -32,12 +33,13 @@ attestations let users check that what they downloaded is what CI built.
 `.github/workflows/publish.yaml`:
 
 - the build job, `verify`, runs the tests before building;
-- the upload job, `publish`:
-  - runs on `v*` tags only, after `verify`;
-  - runs in an environment (`crates-io`) that requires the maintainer's
-    approval and only accepts `v*` tags;
-  - is the only job that can publish (the `id-token` of crates.io
-    trusted publishing);
+- the upload jobs, `publish` (the crates) and `github-release` (the
+  release page, after `publish`):
+  - run on `v*` tags only, after `verify`;
+  - run in an environment (`crates-io`, `github-release`) that requires
+    the maintainer's approval and only accepts `v*` tags;
+  - are the only jobs that can publish (the `id-token` of crates.io
+    trusted publishing; `contents: write`);
 - the default token permission is read.
 
 The environments' settings are in the repository settings (spec 0043

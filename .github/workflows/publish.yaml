@@ -2,13 +2,15 @@
 #
 # SPDX-License-Identifier: MIT
 
-# Publish a release: the crates to crates.io (spec 0029 §9).  No Windows
-# files for now: Windows isn't supported (spec 0043, paused 2026-12-22).
+# Publish a release: the crates to crates.io (spec 0029 §9), then the
+# GitHub release with its notes.  No Windows files for now: Windows isn't
+# supported (spec 0043, paused 2026-12-22).
 #
 # A pushed tag v* starts it.  `verify` checks the tag and builds and tests
 # the .crate files (artifact `crates`).  Inspect the artifact, then approve
 # the upload: it runs in an environment (`crates-io`) that requires the
 # maintainer's approval and only accepts v* tags (repository settings).
+# The release page follows in another such environment (`github-release`).
 # No secret is stored: crates.io trusted publishing.
 #
 # The upload is resumable: a crate already published at this version is
@@ -78,3 +80,28 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: nix-shell default.nix -A release-shell --run scripts/publish-crates
+
+  # The release page, with its CHANGELOG section as notes; no files while
+  # Windows isn't supported.  After the crates: a release whose crates
+  # aren't on crates.io is not announced.
+  github-release:
+    name: Create the GitHub release
+    needs: [verify, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: github-release
+    permissions:
+      contents: write # the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A release made by hand is kept, with its title and notes.
+      - name: Create the release if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            scripts/release-notes "${tag#v}" > notes.md
+            gh release create "$tag" --verify-tag --title "yb ${tag#v}" --notes-file notes.md
+          fi

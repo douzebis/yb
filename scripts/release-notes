@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: MIT
 
 # Print the notes of the GitHub release of version VERSION (spec 0043 S5):
-# its CHANGELOG.md section, then the paragraph on the Windows files.
+# its CHANGELOG.md section, with its links to the repository's files made
+# absolute (at the tag), as a release page doesn't resolve relative ones.
 # Fails if CHANGELOG.md has no section for VERSION, so that no release goes
 # out without its entry.
 #
@@ -31,16 +32,7 @@ if [ -z "${section//[[:space:]]/}" ]; then
     exit 1
 fi
 
-# Trim the blank lines around the section.
-printf '%s\n' "$section" | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac
-
-cat <<EOF
-
----
-
-**Windows (preview).**  \`yb-$version-windows-x86_64.zip\` and libyubiblob
-are built and tested by CI against a simulated YubiKey, not yet on a real
-one: please report problems.  Legacy stores only: post-quantum stores are
-not supported on Windows yet.  Check the download with \`SHA256SUMS\`, or
-\`gh attestation verify <zip> --repo douzebis/yb\`.
-EOF
+# Trim the blank lines around the section; links to files of the
+# repository point at the tag.
+printf '%s\n' "$section" | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac |
+    sed -E "s#\]\(((docs|contrib|rust|nixpkgs|scripts)/[^)]*)\)#](https://github.com/douzebis/yb/blob/v$version/\1)#g"
