@@ -32,6 +32,16 @@ required-features = ["self-test"]
 name = "touch_signal_tests"
 required-features = ["test-fixture"]
 
+# yb mount on the simulated devices and the FIDO2 emulator (spec 0062),
+# which the published crate doesn't include.
+[[test]]
+name = "mount_fs_tests"
+required-features = ["test-fixture"]
+
+[[test]]
+name = "mount_fuse_tests"
+required-features = ["test-fixture"]
+
 [lib]
 name = "yb"
 path = "src/lib.rs"
