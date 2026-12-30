@@ -30,8 +30,9 @@ jobs:
         with:
           tool: zola@0.19.2
 
+      # yb-gen-man needs neither PC/SC nor libfido2 (loaded at run time).
       - name: Install system dependencies
-        run: sudo apt-get install -y libpcsclite-dev libfido2-dev mandoc
+        run: sudo apt-get install -y mandoc
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

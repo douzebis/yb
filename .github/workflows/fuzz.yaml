@@ -33,7 +33,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install PC/SC and libfido2
-        run: sudo apt-get install -y libpcsclite-dev libfido2-dev
+        run: sudo apt-get install -y libpcsclite1 libfido2-1
 
       - name: Run the concurrency fuzzer
         env:

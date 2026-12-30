@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+# The no-recipe-edit rule (spec 0066 S2.6): since the last release, the
+# staged nixpkgs recipe differs only in what r-ryantm's update changes,
+# its `version`, source `hash` and `cargoHash`.  Then nixpkgs takes the
+# release through the bot's PR, with no recipe change for a committer to
+# review.
+#
+# Usage: scripts/check-recipe-unchanged [REF]
+# REF defaults to the latest release tag (vX.Y.Z).  Run from the
+# repository root.
+
+set -euo pipefail
+
+recipe=nixpkgs/pkgs/by-name/yb/yb/package.nix
+ref=${1:-$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)}
+if [ -z "$ref" ]; then
+    echo "check-recipe-unchanged: no release tag found" >&2
+    exit 1
+fi
+
+# The changed lines, but those three.
+changes=$(git diff --unified=0 "$ref" -- "$recipe" |
+    grep -E '^[-+][^-+]' |
+    grep -vE '^[-+][[:space:]]*(version|hash|cargoHash)[[:space:]]*=[[:space:]]*"[^"]*";[[:space:]]*$' ||
+    true)
+if [ -n "$changes" ]; then
+    echo "check-recipe-unchanged: $recipe changed since $ref beyond version," >&2
+    echo "hash and cargoHash; r-ryantm's update would not carry this:" >&2
+    echo "$changes" >&2
+    exit 1
+fi
+echo "ok: $recipe differs from $ref in version, hash and cargoHash at most"

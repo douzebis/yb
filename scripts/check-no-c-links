@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+# The built yb and libyubiblob link no C library beyond the system's own
+# (spec 0066 S2.5): libfido2 and libpcsclite are loaded at run time, so
+# they must not appear among the binaries' needed libraries.
+#
+# Linux: `readelf -d`; allowed are libc, libm, libgcc_s, the dynamic
+# loader, and libdl, libpthread, librt and libutil (older glibc).
+# macOS: `otool -L`; allowed are libSystem, libiconv, libresolv, the PCSC
+# framework and the frameworks Rust's std needs, and the binary itself.
+#
+# Usage: scripts/check-no-c-links FILE...
+# With no FILE, the release builds under rust/target are checked:
+#   rust/target/release/yb and the cargo-c libyubiblob, when present.
+
+set -euo pipefail
+
+files=("$@")
+if [ "${#files[@]}" -eq 0 ]; then
+    for f in rust/target/release/yb \
+        rust/target/*/release/libyubiblob.so \
+        rust/target/*/release/libyubiblob.dylib; do
+        [ -f "$f" ] && files+=("$f")
+    done
+    if [ "${#files[@]}" -eq 0 ]; then
+        echo "check-no-c-links: nothing built; run from the repository root" >&2
+        echo "after a release build, or name the files to check" >&2
+        exit 1
+    fi
+fi
+
+linux_allowed='^(libc\.so\.[0-9]+|libm\.so\.[0-9]+|libgcc_s\.so\.[0-9]+|ld-linux[-a-z0-9_.]*\.so\.[0-9]+|libdl\.so\.[0-9]+|libpthread\.so\.[0-9]+|librt\.so\.[0-9]+|libutil\.so\.[0-9]+)$'
+macos_allowed='^(/usr/lib/libSystem\.B\.dylib|/usr/lib/libiconv\.2\.dylib|/usr/lib/libresolv\.9\.dylib|/System/Library/Frameworks/(PCSC|CoreFoundation|Security|SystemConfiguration|IOKit)\.framework/.*)$'
+
+status=0
+for file in "${files[@]}"; do
+    case "$(uname -s)" in
+    Linux)
+        needed=$(readelf -d "$file" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+        allowed=$linux_allowed
+        ;;
+    Darwin)
+        # The first line names the file; a library's own install name
+        # (its first entry) is itself, not a dependency.
+        own=$(otool -D "$file" | sed -n '2p')
+        needed=$(otool -L "$file" | tail -n +2 | awk '{print $1}' |
+            grep -vxF -e "$own" || true)
+        allowed=$macos_allowed
+        ;;
+    *)
+        echo "check-no-c-links: unsupported system $(uname -s)" >&2
+        exit 1
+        ;;
+    esac
+    bad=$(grep -vE "$allowed" <<<"$needed" | grep -v '^$' || true)
+    if [ -n "$bad" ]; then
+        echo "check-no-c-links: $file links:" >&2
+        sed 's/^/  /' <<<"$bad" >&2
+        status=1
+    else
+        echo "ok: $file ($(tr '\n' ' ' <<<"$needed" | sed 's/ $//'))"
+    fi
+done
+exit "$status"

@@ -71,10 +71,10 @@ let
       pkgs.rustc
       pkgs.pkg-config
     ];
-    # pcsclite is needed on Linux by all derivations that compile the crate.
-    # On macOS, pcsc-sys links against PCSC.framework via the SDK sysroot
-    # automatically — no explicit buildInputs entry required.  libfido2 on
-    # every platform (spec 0028, D9).
+    # yb-core loads libfido2 and (on Linux) pcsclite at run time (spec 0066);
+    # its build script finds them with pkg-config and records their store
+    # paths, which the tests' run-time loading then uses.  On macOS, PC/SC
+    # is the PCSC framework, linked from the SDK.
     buildInputs = [
       pkgs.libfido2
     ]
@@ -177,8 +177,9 @@ let
   # The pinned toolchain for scripts/check-crates and the crates.io upload.
   # These run cargo outside the Nix sandbox: packaging a workspace whose crates
   # depend on each other needs cargo's own temporary registry, which needs
-  # the network.  mkShell's setup hooks set PKG_CONFIG_PATH, so pcsc-sys
-  # finds pcsclite when the packaged crates are compiled.
+  # the network.  mkShell's setup hooks set PKG_CONFIG_PATH, so yb-core's
+  # build script records libfido2's and pcsclite's paths, and the packaged
+  # crates' tests load them.
   releaseShell = pkgs.mkShell {
     name = "yb-release";
     nativeBuildInputs = [
@@ -263,6 +264,85 @@ let
           touch $out
         ''
       );
+
+  # The built yb and libyubiblob link no C library beyond the system's own,
+  # and record where libfido2 and pcsclite are, so that Nix keeps them in
+  # the closure (spec 0066 S2.3, S2.5).
+  noCLinksCheck =
+    pkgs.runCommand "yb-no-c-links-check"
+      {
+        nativeBuildInputs =
+          pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.binutils ]
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.cctools ];
+      }
+      (
+        ''
+          yb=${pkgsLocal.yb}/bin/yb
+          lib=$(echo ${libyubiblob}/lib/libyubiblob.so.* ${libyubiblob}/lib/libyubiblob.*.dylib)
+          bash ${./scripts/check-no-c-links} $yb $lib
+          for f in $yb $lib; do
+            grep -qF ${pkgs.lib.getLib pkgs.libfido2}/lib/ $f ||
+              { echo "$f does not record libfido2's path" >&2; exit 1; }
+        ''
+        + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          grep -qF ${pkgs.lib.getLib pkgs.pcsclite}/lib/ $f ||
+            { echo "$f does not record pcsclite's path" >&2; exit 1; }
+        ''
+        + ''
+          done
+          touch $out
+        ''
+      );
+
+  # yb, the yubiblob crate and libyubiblob built with Rust and cargo-c only
+  # (spec 0066 S2.5): no pkg-config, no libfido2, no pcsclite.  yb then
+  # records no library path and finds none at run time, which the legacy
+  # store, used by the self-test on a simulated YubiKey, doesn't need.
+  bareBuild = pkgs.rustPlatform.buildRustPackage {
+    pname = "yb-bare-build";
+    version = cargoVersion;
+    src = localSource;
+    cargoRoot = "rust";
+    cargoDeps = pkgs.rustPlatform.importCargoLock {
+      lockFile = ./rust/Cargo.lock;
+      outputHashes = gitDependencyHashes;
+    };
+    strictDeps = true;
+    nativeBuildInputs = [ pkgs.cargo-c ];
+    buildPhase = ''
+      runHook preBuild
+      cd rust
+      cargo build --release --frozen -p yb --features self-test,test-fixture
+      cargo build --release --frozen -p yubiblob
+      cargo cbuild --release --frozen -p yubiblob --prefix $out --libdir $out/lib
+      runHook postBuild
+    '';
+    doCheck = false;
+    installPhase = ''
+      runHook preInstall
+      cargo cinstall --release --frozen -p yubiblob --prefix $out --libdir $out/lib
+      install -Dm755 target/*/release/yb -t $out/bin 2>/dev/null ||
+        install -Dm755 target/release/yb -t $out/bin
+      runHook postInstall
+    '';
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      $out/bin/yb --version
+      for f in $out/bin/yb $out/lib/libyubiblob*; do
+        if grep -qE 'YB_RECORDED|/nix/store/[a-z0-9]{32}-(libfido2|pcsclite)' $f; then
+          echo "$f records a library path" >&2
+          exit 1
+        fi
+      done
+      card=$TMPDIR/card.yaml
+      install -m644 yb-core/tests/fixtures/with_key.yaml $card
+      echo yes | YB_FIXTURE=$card $out/bin/yb self-test --no-flash --count 50 2>&1 |
+        tee $TMPDIR/self-test.log
+      grep -q "ALL TESTS PASSED" $TMPDIR/self-test.log
+      runHook postInstallCheck
+    '';
+  };
 
   # Every invariant names regression tests that exist (docs/invariants/).
   invariantsCheck = pkgs.runCommand "yb-invariants-check" { } ''
@@ -435,6 +515,8 @@ in
   nixpkgs = pkgs; # the pinned nixpkgs, for builds against libyubiblob
   nixpkgs-staging-check = nixpkgsStagingCheck; # nixfmt + version of nixpkgs/
   invariants-check = invariantsCheck; # docs/invariants/ name existing tests
+  no-c-links-check = noCLinksCheck; # yb and libyubiblob link no C library
+  bare-build = bareBuild; # Rust and cargo-c only: no C library at build time
   nix-fmt = nixFmt; # every tracked .nix file is nixfmt-formatted
   release-shell = releaseShell; # toolchain for scripts/check-crates
   integration-tests = integrationTests; # staged nixpkgs VM test (tier-2)

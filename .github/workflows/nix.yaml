@@ -60,6 +60,16 @@ jobs:
       - name: Build yb with the staged nixpkgs recipe
         run: nix-build -A yb
 
+      # yb and libyubiblob load libfido2 and libpcsclite at run time: they
+      # link no C library beyond the system's own (spec 0066 S2.5).
+      - name: Check that yb and libyubiblob link no C library
+        run: nix-build -A no-c-links-check
+
+      # Built with Rust and cargo-c only, no C library at build time; its
+      # yb runs the self-test on a simulated YubiKey (spec 0066 S2.5).
+      - name: Build yb and libyubiblob with Rust and cargo-c only
+        run: nix-build -A bare-build
+
   # Intel macOS, without Nix: nixpkgs dropped x86_64-darwin in 26.11, but
   # `cargo install yb` from crates.io still works there.  Plain cargo with a
   # stable toolchain; PC/SC comes from macOS, libfido2 from Homebrew.  GitHub retires this runner in
@@ -72,9 +82,10 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # libfido2, for post-quantum stores (spec 0028).
+      # libfido2, for post-quantum stores (spec 0028).  No pkg-config: yb
+      # finds Homebrew's libfido2 at run time (spec 0066 S2.2).
       - name: Install libfido2
-        run: brew install libfido2 pkg-config
+        run: brew install libfido2
 
       - name: Run unit tests (tier-1)
         run: cargo test --locked --manifest-path rust/Cargo.toml -p yb-core -p yb --features yb/self-test
@@ -90,8 +101,10 @@ jobs:
       - name: Install Rust 1.86
         uses: dtolnay/rust-toolchain@1.86
 
+      # The libraries only, no development files: yb loads them at run
+      # time (spec 0066).
       - name: Install PC/SC and libfido2
-        run: sudo apt-get install -y libpcsclite-dev libfido2-dev
+        run: sudo apt-get install -y libpcsclite1 libfido2-1
 
       - name: Build the published crates
         run: >-
