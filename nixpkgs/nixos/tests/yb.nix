@@ -14,6 +14,9 @@ pkgs.testers.nixosTest {
       services.pcscd.enable = true;
       # The virtual reader driver the PIV tests connect their emulated card to.
       services.vsmartcard-vpcd.enable = true;
+      # pcscd skips the symlinked /etc/reader.conf.d/nixos.conf, and with it
+      # vpcd's reader: a copy instead, until the pcscd module makes one.
+      environment.etc."reader.conf.d/nixos.conf".mode = "0444";
 
       environment.systemPackages = [
         pkgs.yb

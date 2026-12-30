@@ -4,10 +4,10 @@
 
 {
   pkgs ? import (fetchTarball {
-    # Pinned to nixos-unstable @ e7439b6b14ad3cc35d05608ebca9bce01a25f5f8 (2026-10-08):
+    # Pinned to nixos-unstable @ c4761e97a7a1219b83355ea42658cecc5f6d9b40 (2026-12-28):
     # close to nixpkgs master, which builds the nixpkgs package (spec 0029).
-    url = "https://github.com/NixOS/nixpkgs/archive/e7439b6b14ad3cc35d05608ebca9bce01a25f5f8.tar.gz";
-    sha256 = "19y4py973w62z4qb7gzn0chjs67ihxy8rbjb7g71iyk8yz7z5k8z";
+    url = "https://github.com/NixOS/nixpkgs/archive/c4761e97a7a1219b83355ea42658cecc5f6d9b40.tar.gz";
+    sha256 = "1wdk360yldpzlaqhg5y37k404m3xggd65mcw0zgqxk0mf4r19hp4";
   }) { },
 }:
 
