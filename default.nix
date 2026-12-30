@@ -49,12 +49,14 @@ let
   # top-level files do not affect the hash).
   rustSrc = pkgs.lib.cleanSourceWith {
     src = pkgs.lib.cleanSource ./rust;
-    # Include Cargo sources plus YAML fixtures used by tests, and the
-    # crates' READMEs (yb-core's example is a doctest).
+    # Include Cargo sources plus the fixtures used by tests (YAML, and the
+    # rcgen certificates' TSV), and the crates' READMEs (yb-core's example
+    # is a doctest).
     filter =
       path: type:
       crane.filterCargoSources path type
       || pkgs.lib.hasSuffix ".yaml" path
+      || pkgs.lib.hasSuffix ".tsv" path
       || pkgs.lib.hasSuffix "/README.md" path;
   };
 
@@ -105,8 +107,9 @@ let
     // {
       pname = "yb-clippy";
       cargoArtifacts = rustDeps;
-      # With the self-test feature, so that `yb self-test` is linted too.
-      cargoClippyExtraArgs = "--all-targets --features yb/self-test -- --deny warnings";
+      # With the self-test feature, so that `yb self-test` is linted too,
+      # and test-fixture, for the tests that need it.
+      cargoClippyExtraArgs = "--all-targets --features yb/self-test,yb/test-fixture -- --deny warnings";
     }
   );
 
@@ -115,8 +118,11 @@ let
     // {
       pname = "yb-tests";
       cargoArtifacts = rustDeps;
-      # Includes the end-to-end `yb self-test` on a simulated YubiKey.
-      cargoTestExtraArgs = "--features yb/self-test";
+      # Includes the end-to-end `yb self-test` on a simulated YubiKey, and
+      # the tests that need test-fixture: a spawned yb on a simulated
+      # YubiKey or eToken (signals, mount, missing libraries; the FUSE ones
+      # skip without /dev/fuse).  A test build only (invariant 0012).
+      cargoTestExtraArgs = "--features yb/self-test,yb/test-fixture";
     }
   );
 
