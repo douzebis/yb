@@ -176,19 +176,23 @@ pub fn touch_prompt(family: DeviceFamily, count: Option<(u32, u32)>) -> String {
 /// Whether SafeNet Authentication Client runs here (spec 0059 S2): its
 /// socket `/tmp/SACSrv`, or a process named `SACSrv`.
 pub fn sac_detected() -> bool {
-    if std::path::Path::new("/tmp/SACSrv").exists() {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    if let Ok(dir) = std::fs::read_dir("/proc") {
-        for entry in dir.flatten() {
-            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
-                if comm.trim() == "SACSrv" {
-                    return true;
-                }
-            }
-        }
-    }
+    std::path::Path::new("/tmp/SACSrv").exists() || sac_process_running()
+}
+
+/// A process named `SACSrv` (Linux: its `/proc/<pid>/comm`).
+#[cfg(target_os = "linux")]
+fn sac_process_running() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|comm| comm.trim() == "SACSrv")
+    })
+}
+
+/// Elsewhere only the socket is checked.
+#[cfg(not(target_os = "linux"))]
+fn sac_process_running() -> bool {
     false
 }
 
