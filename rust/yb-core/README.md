@@ -106,15 +106,24 @@ operations: see [the documentation](https://docs.rs/yb-core).
 
 ## Building
 
-yb-core links two system libraries, found with `pkg-config`:
+yb-core builds with Rust alone: it compiles no C code and links no C
+library but the system's own (on macOS, the PC/SC framework).  It loads
+two libraries at run time, the first time it needs each:
 
 | | PC/SC | libfido2 |
 |---|---|---|
-| Debian, Ubuntu | `libpcsclite-dev` | `libfido2-dev` |
-| Fedora | `pcsc-lite-devel` | `libfido2-devel` |
+| Debian, Ubuntu | `libpcsclite1`, `pcscd` | `libfido2-1` |
+| Fedora | `pcsc-lite` | `libfido2` |
 | Arch | `pcsclite` | `libfido2` |
 | macOS (Homebrew) | built in | `libfido2` |
 | NixOS | `pcsclite` | `libfido2` |
+
+It looks for each in the path given by `YB_LIBPCSCLITE` or `YB_LIBFIDO2`
+(ignored in a setuid program), then where `pkg-config` found it when
+yb-core was built (packagers can set `YB_LIBPCSCLITE_PATH` and
+`YB_LIBFIDO2_PATH` instead), then where the system's loader finds it.  A
+library it can't find makes only the operations that need it fail, with
+`yb_core::LibraryMissing`.
 
 At run time, PC/SC's daemon (`pcscd`) must be running on Linux.  On
 Windows, only legacy stores are supported for now, without libfido2.

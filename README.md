@@ -16,10 +16,10 @@ application. Blobs are stored under human-friendly names, optionally
 encrypted, in a store protected by the security key's FIDO2 application
 (your PIN and a touch).
 
-> **Installing with `cargo install`?**  It builds yb from source.  On Linux,
-> install `pkg-config` and the development files of PC/SC (pcsclite) and
-> libfido2 first; on NixOS, build in a `nix-shell` that provides them; on
-> macOS, libfido2 from Homebrew.  See [Installation](#installation).
+> **Installing with `cargo install`?**  It builds yb from source with Rust
+> alone: no C compiler or development files.  At run time yb loads PC/SC
+> (pcsclite) and libfido2, which your system must have.  See
+> [Installation](#installation).
 
 **GitHub**: https://github.com/douzebis/yb
 
@@ -42,7 +42,8 @@ encrypted, in a store protected by the security key's FIDO2 application
 - **Management key kept on the security key**, unlocked by the PIN: writes need
   only the PIN
 - **Shell completions** for bash, zsh, and fish (dynamic blob-name completion)
-- No runtime dependencies beyond PC/SC and libfido2 — a single binary
+- No runtime dependencies beyond PC/SC and libfido2, loaded at run time —
+  a single binary
 
 ---
 
@@ -76,22 +77,22 @@ nix-shell
 
 ### cargo install (Debian, Arch, Fedora, NixOS, macOS, …)
 
-`cargo install` builds yb from source.  It needs `pkg-config` and the
-development files of PC/SC and libfido2 (for the security key's FIDO2
-application); install them first:
+`cargo install` builds yb from source, with Rust alone.  yb loads PC/SC
+and libfido2 (for the security key's FIDO2 application) when it runs;
+install them if your system lacks them:
 
 ```shell
 # Debian / Ubuntu
-sudo apt install pkgconf libpcsclite-dev libfido2-dev
+sudo apt install libpcsclite1 pcscd libfido2-1
 
 # Arch
-sudo pacman -S pkgconf pcsclite libfido2
+sudo pacman -S pcsclite libfido2
 
 # Fedora
-sudo dnf install pkgconf pcsc-lite-devel libfido2-devel
+sudo dnf install pcsc-lite libfido2
 
 # macOS — PC/SC is built into the OS
-brew install pkgconf libfido2
+brew install libfido2
 ```
 
 Then:
@@ -100,12 +101,21 @@ Then:
 cargo install --locked yb
 ```
 
-On NixOS, libraries are not installed globally: build in a shell that
-provides them, in one step:
+yb looks for each library in the path given by `YB_LIBFIDO2` or
+`YB_LIBPCSCLITE`, then where it was found when yb was built (if
+`pkg-config` knew it), then where the system's loader finds it.  A
+library yb can't find makes only the operations that need it fail, with
+the places tried and how to install it.
+
+On NixOS, prefer the nixpkgs package (`yb`).  A `cargo install` built in a
+shell that provides the libraries records their store paths:
 
 ```shell
 nix-shell -p cargo rustc pkg-config pcsclite libfido2 --run 'cargo install --locked yb'
 ```
+
+Those paths must then stay in the store: after a garbage collection
+removes them, set `YB_LIBFIDO2` and `YB_LIBPCSCLITE`, or build again.
 
 `--locked` is recommended: it uses the dependency versions yb was tested
 with at release time.  Plain `cargo install yb` (as shown on crates.io)

@@ -82,13 +82,14 @@ emulated keys: [the invariants](https://github.com/douzebis/yb/tree/main/docs/in
 cargo install --locked yb
 ```
 
-It builds yb from source, and needs `pkg-config` and two development
-libraries:
+It builds yb from source, with Rust alone.  yb loads two system
+libraries when it runs (or `YB_LIBPCSCLITE` and `YB_LIBFIDO2` name
+them):
 
 | | PC/SC | libfido2 |
 |---|---|---|
-| Debian, Ubuntu | `libpcsclite-dev` | `libfido2-dev` |
-| Fedora | `pcsc-lite-devel` | `libfido2-devel` |
+| Debian, Ubuntu | `libpcsclite1`, `pcscd` | `libfido2-1` |
+| Fedora | `pcsc-lite` | `libfido2` |
 | Arch | `pcsclite` | `libfido2` |
 | macOS (Homebrew) | built in | `libfido2` |
 

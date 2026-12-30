@@ -54,17 +54,34 @@ The other files (`pr-description.md`, `review-response.md`,
    re-run its job: crates already published are skipped, and release
    files are replaced.  A manual run of the workflow is a dry run: it
    builds and tests, and publishes nothing.
-4. nixpkgs, in a checkout of `master`:
-   - copy the two staged files;
-   - `nix-update yb` (sets `version`, `hash` and `cargoHash`);
-   - if the all-tests.nix line above changed, update it;
-   - build `yb` and `nixosTests.yb`, run `nixpkgs-review`, open the PR
-     (`yb: A.B.C -> X.Y.Z`).
-5. Copy the updated `package.nix` back here (with its new `hash` and
+4. nixpkgs: r-ryantm, nixpkgs' update bot, sees the new tag and opens
+   the PR `yb: A.B.C -> X.Y.Z` with `version`, `hash` and `cargoHash`
+   updated; the merge bot merges it once the maintainer approves.  We
+   open no PR of our own (see the rule below).
+5. Copy the merged `package.nix` back here (with its new `hash` and
    `cargoHash`), and commit.
 6. Start the next cycle: set `rust/Cargo.toml` to the next version with a
    `-dev` suffix (both lines), `cargo update -w`, add an `[Unreleased]`
    section to `CHANGELOG.md`, commit.
+
+## The no-recipe-edit rule (spec 0066 S2.6)
+
+A release must build with the recipe as nixpkgs has it, changed only in
+`version`, `hash` and `cargoHash`: what r-ryantm's PR changes.  Any
+other change (a dependency, a flag, a phase) would need our own PR and a
+committer's review, so it waits for a release that truly needs it, and is
+decided as such.  Before each release (step 1):
+
+- `scripts/check-recipe-unchanged`: the staged recipe differs from the
+  last release's in those three lines at most;
+- `nix-build -A yb`, `-A nixpkgs-staging-check`, `-A integration-tests`
+  (the VM test) and `-A no-c-links-check` pass; the last one also checks
+  that the built yb records libfido2's and pcsclite's paths, which keeps
+  them in its closure (`nix-store -q --references` lists them).
+
+yb loads libfido2 and libpcsclite at run time (spec 0066): the recipe's
+`pkg-config`, `libfido2` and `pcsclite` stay as they are, and serve to
+record the libraries' paths at build time.
 
 ## One-time setup for publishing
 

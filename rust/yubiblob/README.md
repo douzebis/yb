@@ -139,12 +139,14 @@ cargo cinstall -p yubiblob --release --prefix /usr/local
 ```
 
 This installs `libyubiblob` (shared and static), `yubiblob.h` and
-`yubiblob.pc`.  It needs `pkg-config`, and two development libraries:
+`yubiblob.pc`.  It builds with Rust and cargo-c alone; the library loads
+two system libraries when it runs (or `YB_LIBPCSCLITE` and `YB_LIBFIDO2`
+name them), so programs built against it link only libyubiblob:
 
 | | PC/SC | libfido2 |
 |---|---|---|
-| Debian, Ubuntu | `libpcsclite-dev` | `libfido2-dev` |
-| Fedora | `pcsc-lite-devel` | `libfido2-devel` |
+| Debian, Ubuntu | `libpcsclite1`, `pcscd` | `libfido2-1` |
+| Fedora | `pcsc-lite` | `libfido2` |
 | Arch | `pcsclite` | `libfido2` |
 | macOS (Homebrew) | built in | `libfido2` |
 

@@ -12,6 +12,24 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- yb, yb-core and libyubiblob load libfido2 and libpcsclite at run time
+  instead of linking them (spec 0066): they build with Rust (and cargo-c)
+  alone, with no C compiler, `pkg-config` or development files.  Each
+  library is looked for in `YB_LIBFIDO2` / `YB_LIBPCSCLITE` (ignored in a
+  setuid program), then where `pkg-config` found it at build time, then
+  through the system's loader (on macOS, also Homebrew's and MacPorts'
+  directories).  A library yb can't find fails only the operations that
+  need it, naming the places tried and how to install it; the legacy
+  store and listing devices work without libfido2.  macOS keeps linking
+  the PCSC framework.  The nixpkgs recipe is unchanged.
+- No dependency compiles C code any more: the store key's certificate is
+  built with x509-cert instead of rcgen, which removes `ring`; the PC/SC
+  wrapper (the `pcsc` crate's, by Ran Benita) is carried in yb-core as
+  `yb_core::pcsc`.
+- libyubiblob's `yubiblob.pc` no longer names libfido2 or libpcsclite.
+
 ## [0.9.0] — 2026-12-23
 
 yb and yb-core 0.9.0; libyubiblob (`yubiblob`) 0.7.3 (ABI version 3,
