@@ -10,7 +10,6 @@ rust-version = "1.86"
 license     = "MIT"
 description = "Secure blob storage on a YubiKey — core library"
 repository  = "https://github.com/douzebis/yb"
-homepage    = "https://github.com/douzebis/yb"
 readme      = "README.md"
 keywords    = ["yubikey", "piv", "encryption", "security"]
 categories  = ["cryptography", "hardware-support"]
@@ -63,15 +62,17 @@ hex        = "0.4"
 serde      = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 
-# PC/SC (smartcard)
-pcsc = "2"
+# PC/SC: the `pcsc` crate's code, vendored in src/pcsc/ (spec 0066 S2.1),
+# with libpcsclite loaded at run time; and libfido2, also loaded at run
+# time (src/sys/).
+bitflags   = "2"
+libloading = "0.8"
 
 # Error handling
 anyhow    = "1"
 thiserror = "1"
 
 # Glob pattern matching (list_blobs filter)
-globset = "0.4"
 
 # X.509 certificates: parsing, and the store key's self-signed one
 # (spec 0066 S1.1; rcgen, and with it ring's C code, are gone)

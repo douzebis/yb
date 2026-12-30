@@ -11,7 +11,6 @@ rust-version = "1.86"
 license      = "MIT"
 description  = "libyubiblob: a blob store on a YubiKey, for C and C++ programs (yb's C API)"
 repository   = "https://github.com/douzebis/yb"
-homepage     = "https://github.com/douzebis/yb"
 keywords     = ["yubikey", "piv", "ffi", "storage"]
 categories   = ["api-bindings", "cryptography", "hardware-support"]
 readme       = "README.md"

@@ -5,6 +5,7 @@
 //! PC/SC session struct and low-level APDU transport helpers.
 
 use crate::errors::{CardError, CardOp, ErrCtx, PcscOp};
+use crate::pcsc;
 use anyhow::Result;
 use std::ffi::CString;
 

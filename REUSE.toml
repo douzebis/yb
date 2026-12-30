@@ -32,3 +32,12 @@ path = "mirror/piv-authenticator/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = ["Nicolas Stalder <n@stalder.io>", "Nitrokey GmbH"]
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# Vendored from the pcsc and pcsc-sys crates (pcsc 2.9.0, pcsc-sys 1.3.0,
+# https://github.com/bluetech/pcsc-rust), changed for run-time loading
+# (spec 0066 S2.1); the changes are marked `// yb:`.
+[[annotations]]
+path = ["rust/yb-core/src/pcsc/mod.rs", "rust/yb-core/src/pcsc/ffi.rs"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["Ran Benita <ran@unusedvar.com>", "Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)"]
+SPDX-License-Identifier = "MIT"

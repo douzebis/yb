@@ -45,6 +45,7 @@ test named there exists.
 | [0029](0029-a-working-or-busy-etoken-is-never-reset.md) | A Working or Busy eToken Is Never Reset |
 | [0030](0030-a-mount-s-plaintext-stays-in-its-locked-memory.md) | A Mount's Plaintext Stays in Its Locked Memory |
 | [0031](0031-a-mount-asks-one-touch-per-encrypted-blob-for-reading.md) | A Mount Asks at Most One Touch per Encrypted Blob for Reading |
+| [0032](0032-yb-loads-only-the-libraries-it-names.md) | yb Loads Only the Libraries It Names, from the Places It Documents |
 
 ## Not guaranteed
 

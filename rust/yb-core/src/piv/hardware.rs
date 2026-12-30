@@ -12,6 +12,7 @@ use super::{
 };
 use crate::auxiliaries::ProtectionMode;
 use crate::errors::{CardError, CardOp, PcscOp};
+use crate::pcsc;
 use anyhow::{bail, Context, Result};
 use session::{PcscSession, SELECT_PIV};
 use std::collections::HashMap;

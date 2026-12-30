@@ -10,7 +10,6 @@ rust-version = "1.86"
 license     = "MIT"
 description = "Secure blob storage on a YubiKey"
 repository  = "https://github.com/douzebis/yb"
-homepage    = "https://github.com/douzebis/yb"
 readme      = "README.md"
 keywords    = ["yubikey", "piv", "encryption", "security"]
 categories  = ["command-line-utilities", "cryptography"]
@@ -34,6 +33,11 @@ required-features = ["test-fixture"]
 
 # yb mount on the simulated devices and the FIDO2 emulator (spec 0062),
 # which the published crate doesn't include.
+# yb without libfido2 at run time (spec 0066 S2.5).
+[[test]]
+name = "missing_library_tests"
+required-features = ["test-fixture"]
+
 [[test]]
 name = "mount_fs_tests"
 required-features = ["test-fixture"]
@@ -63,7 +67,6 @@ indicatif     = "0.18"
 anyhow        = "1"
 chrono        = "0.4"
 globset       = "0.4"
-tempfile      = "3"
 rpassword     = "7"
 atty          = "0.2"
 clap_mangen   = "0.2"

@@ -24,8 +24,10 @@ mod inner {
         thread::{self, sleep},
         time::{Duration, Instant},
     };
+    // PC/SC through yb-core, loaded at run time (spec 0066 S2.1).
     use stoppable_thread::{spawn, StoppableHandle};
     use vpicc::VSmartCard;
+    use yb_core::pcsc;
 
     /// How long pcscd may take to report a card inserted or removed.
     const PCSCD_DELAY: Duration = Duration::from_secs(5);

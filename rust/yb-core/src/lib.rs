@@ -45,6 +45,9 @@ pub mod errors;
 pub mod fido2;
 pub mod nvm;
 pub mod orchestrator;
+/// PC/SC, vendored from the `pcsc` crate, with libpcsclite loaded at run
+/// time on Linux and the BSDs (spec 0066 S2.1).
+pub mod pcsc;
 pub mod piv;
 pub mod policy;
 pub mod report;
@@ -52,6 +55,7 @@ pub mod report;
 #[cfg(unix)]
 pub mod runtime;
 pub mod store;
+pub(crate) mod sys;
 
 pub use context::{
     parse_ec_public_key_from_cert_der, Context, ContextOptions, DevicePicker, KeySource,
@@ -69,6 +73,10 @@ pub use piv::{fixture_path, open_backend, DeviceInfo, FlashHandle, MgmtAlgo, Pin
 #[cfg(any(feature = "virtual-piv", feature = "test-utils"))]
 pub use piv::{Fault, VirtualPiv};
 pub use policy::SecretOp;
+pub use sys::LibraryMissing;
+/// Test builds: look for libraries only where the environment says.
+#[cfg(feature = "test-fixture")]
+pub use sys::ENV_ONLY_ENV as LIBRARY_ENV_ONLY_ENV;
 /// Secrets (management key, PIN) are held in `Zeroizing` buffers.
 pub use zeroize::Zeroizing;
 

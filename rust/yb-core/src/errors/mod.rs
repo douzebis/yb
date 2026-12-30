@@ -16,6 +16,7 @@ mod catalog;
 
 pub use catalog::{explain_pcsc, render, Explanation, RenderEnv};
 
+use crate::pcsc;
 use crate::piv::MgmtAlgo;
 use std::fmt;
 
@@ -101,6 +102,9 @@ impl PcscOp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PcscCode {
     NoService,
+    /// libpcsclite could not be loaded (spec 0066 S2.2): where it was
+    /// looked for, and how to install it.
+    NoLibrary(crate::sys::LibraryMissing),
     NoReaders,
     SharingViolation,
     RemovedCard,
@@ -112,7 +116,12 @@ pub enum PcscCode {
 impl From<pcsc::Error> for PcscCode {
     fn from(e: pcsc::Error) -> Self {
         match e {
-            pcsc::Error::NoService | pcsc::Error::ServiceStopped => Self::NoService,
+            // Without libpcsclite, every PC/SC call says "no service".
+            pcsc::Error::NoService => match pcsc::ffi::library_missing() {
+                Some(missing) => Self::NoLibrary(missing.clone()),
+                None => Self::NoService,
+            },
+            pcsc::Error::ServiceStopped => Self::NoService,
             pcsc::Error::NoReadersAvailable | pcsc::Error::UnknownReader => Self::NoReaders,
             pcsc::Error::SharingViolation => Self::SharingViolation,
             pcsc::Error::RemovedCard | pcsc::Error::NoSmartcard => Self::RemovedCard,
@@ -126,6 +135,7 @@ impl fmt::Display for PcscCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoService => f.write_str("SCARD_E_NO_SERVICE"),
+            Self::NoLibrary(_) => f.write_str("libpcsclite not loaded"),
             Self::NoReaders => f.write_str("SCARD_E_NO_READERS_AVAILABLE"),
             Self::SharingViolation => f.write_str("SCARD_E_SHARING_VIOLATION"),
             Self::RemovedCard => f.write_str("SCARD_W_REMOVED_CARD"),

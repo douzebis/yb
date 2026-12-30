@@ -8,6 +8,7 @@
 //! never depends on the firmware version.
 
 use super::{CardError, CardOp, PcscCode, YbError};
+use crate::sys::LibraryMissing;
 use std::error::Error as StdError;
 
 const ISSUES_URL: &str = "https://github.com/douzebis/yb/issues";
@@ -228,6 +229,12 @@ pub fn explain_pcsc(code: &PcscCode) -> Option<Explanation> {
             "the security key was removed or reset during the operation",
             "reconnect it; after a write command, run `yb fsck` to check the store",
         ),
+        PcscCode::NoLibrary(missing) => {
+            return Some(Explanation {
+                what: "the PC/SC library (libpcsclite) could not be loaded".to_owned(),
+                ..library_missing(missing)
+            })
+        }
         PcscCode::Other(_) => return None,
     };
     Some(Explanation {
@@ -328,6 +335,17 @@ fn unexpected(err: &CardError, env: &RenderEnv) -> Explanation {
     }
 }
 
+/// A library loaded at run time that could not be (spec 0066 S2.2): the
+/// places tried, and how to install it or name it.
+fn library_missing(missing: &LibraryMissing) -> Explanation {
+    Explanation {
+        what: format!("{} could not be loaded", missing.library),
+        why: Some(format!("tried {}", missing.tried())),
+        fix: Some(missing.remedy()),
+        details: None,
+    }
+}
+
 fn sentence(s: &str) -> String {
     let mut chars = s.chars();
     let mut out: String = match chars.next() {
@@ -358,6 +376,8 @@ pub fn render(err: &anyhow::Error, env: &RenderEnv) -> String {
     let typed = chain.iter().enumerate().find_map(|(i, e)| {
         if let Some(c) = e.downcast_ref::<CardError>() {
             Some((i, explain_card(c).unwrap_or_else(|| unexpected(c, env))))
+        } else if let Some(missing) = e.downcast_ref::<LibraryMissing>() {
+            Some((i, library_missing(missing)))
         } else {
             e.downcast_ref::<YbError>().map(|y| {
                 (
@@ -541,6 +561,47 @@ mod tests {
                 "(details: connecting to the security key → {code})"
             )));
         }
+    }
+
+    fn missing(library: &'static str, env: &'static str) -> LibraryMissing {
+        LibraryMissing {
+            library,
+            env,
+            tried: vec![(
+                format!("{library}.so.1"),
+                "No such file or directory".to_owned(),
+            )],
+            install: "install it from your distribution",
+        }
+    }
+
+    /// Without libpcsclite (spec 0066 S2.2): what failed once, where it was
+    /// looked for, and how to install it or name it.
+    #[test]
+    fn a_missing_pcsc_library_is_named_with_how_to_install_it() {
+        let e = anyhow::Error::new(CardError::Pcsc {
+            op: PcscOp::Connect,
+            code: PcscCode::NoLibrary(missing("libpcsclite", "YB_LIBPCSCLITE")),
+        });
+        assert_eq!(
+            render(&e, &env()),
+            "Error: the PC/SC library (libpcsclite) could not be loaded.\n  \
+             Tried libpcsclite.so.1: No such file or directory.\n  \
+             Try: install it from your distribution; or set YB_LIBPCSCLITE to its full path.\n  \
+             (details: connecting to the security key → libpcsclite not loaded)"
+        );
+    }
+
+    /// Without libfido2 (spec 0066 S2.2), under the command's context.
+    #[test]
+    fn a_missing_fido2_library_is_named_with_how_to_install_it() {
+        let e = anyhow::Error::new(missing("libfido2", "YB_LIBFIDO2")).context("fetching blob a");
+        assert_eq!(
+            render(&e, &env()),
+            "Error: fetching blob a\n  \
+             Cause: libfido2 could not be loaded (tried libfido2.so.1: No such file or directory).\n  \
+             Try: install it from your distribution; or set YB_LIBFIDO2 to its full path."
+        );
     }
 
     #[test]

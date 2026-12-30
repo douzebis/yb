@@ -130,10 +130,14 @@ fn c_pin(pin: &str) -> Result<Zeroizing<Vec<u8>>> {
     Ok(c)
 }
 
-fn init() {
+/// Load libfido2 (spec 0066 S2.1) and initialize it, once.  Every entry
+/// point calls this before any other libfido2 function.
+fn init() -> Result<()> {
+    ffi::load().map_err(|missing| anyhow::Error::new(missing.clone()))?;
     static INIT: Once = Once::new();
     // SAFETY: fido_init is called once, before any other libfido2 call.
     INIT.call_once(|| unsafe { ffi::fido_init(0) });
+    Ok(())
 }
 
 /// A FIDO device as libfido2 lists it.
@@ -147,7 +151,7 @@ pub struct DeviceInfo {
 
 /// The FIDO devices connected.
 pub fn list_devices() -> Result<Vec<DeviceInfo>> {
-    init();
+    init()?;
     const MAX: usize = 64;
     let mut devices = Vec::new();
     // SAFETY: the list is allocated for MAX entries, read for the `n`
@@ -214,7 +218,7 @@ impl Device {
     }
 
     fn open_with(path: &str, io: Option<&ffi::FidoDevIo>) -> Result<Self> {
-        init();
+        init()?;
         let path = CString::new(path)?;
         // SAFETY: the device is allocated, configured before it is opened,
         // and freed on failure (or by Drop).

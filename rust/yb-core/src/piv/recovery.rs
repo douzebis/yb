@@ -513,14 +513,14 @@ pub(crate) mod real {
         }
 
         fn pcsc_view(&self, t: &UsbToken) -> PcscView {
-            use pcsc::{Context, Protocols, ReaderState, Scope, ShareMode, State};
+            use crate::pcsc::{Context, Protocols, ReaderState, Scope, ShareMode, State};
             let Ok(ctx) = Context::establish(Scope::User) else {
                 return PcscView::NoService;
             };
             let mut buf = vec![0u8; 65536];
             let readers: Vec<std::ffi::CString> = match ctx.list_readers(&mut buf) {
                 Ok(r) => r.map(|c| c.to_owned()).collect(),
-                Err(pcsc::Error::NoReadersAvailable) => Vec::new(),
+                Err(crate::pcsc::Error::NoReadersAvailable) => Vec::new(),
                 Err(_) => return PcscView::NoService,
             };
             let Some(reader) = readers
@@ -543,14 +543,14 @@ pub(crate) mod real {
             // A connect that fails the way a locked-up card does.
             match ctx.connect(&reader, ShareMode::Shared, Protocols::ANY) {
                 Ok(card) => {
-                    let _ = card.disconnect(pcsc::Disposition::LeaveCard);
+                    let _ = card.disconnect(crate::pcsc::Disposition::LeaveCard);
                     PcscView::Working
                 }
                 Err(
-                    pcsc::Error::ReaderUnavailable
-                    | pcsc::Error::UnpoweredCard
-                    | pcsc::Error::UnresponsiveCard
-                    | pcsc::Error::NotTransacted,
+                    crate::pcsc::Error::ReaderUnavailable
+                    | crate::pcsc::Error::UnpoweredCard
+                    | crate::pcsc::Error::UnresponsiveCard
+                    | crate::pcsc::Error::NotTransacted,
                 ) => PcscView::Unavailable,
                 Err(_) => PcscView::Working,
             }

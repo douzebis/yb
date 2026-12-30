@@ -36,6 +36,15 @@ module that reads `YB_FIDO2_SOCKET` (`yb_core::fido2::socket`), and
 `Device::open_with_io` exists only in test builds; any other build talks
 to real FIDO2 devices.
 
+## Libraries loaded at run time (spec 0066)
+
+The same for `YB_TEST_LIBRARY_ENV_ONLY`, which makes yb look for
+libfido2 and libpcsclite only where `YB_LIBFIDO2` and `YB_LIBPCSCLITE`
+say: only a `test-fixture` build honors it
+(`yb_core::sys::restrict_for_tests`); any other build ignores it, so a
+stray variable can't make yb miss a library it would find.
+
 ## Regression tests
 
 - `rust/yb-core/src/piv/mod.rs`: `fixture_path_follows_the_feature`
+- `rust/yb-core/src/sys/mod.rs`: `env_only_follows_the_feature`

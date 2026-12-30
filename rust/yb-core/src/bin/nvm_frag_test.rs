@@ -43,6 +43,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::ffi::CString;
+use yb_core::pcsc;
 
 // ---------------------------------------------------------------------------
 // Constants
