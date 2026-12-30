@@ -4,6 +4,7 @@
 
 //! PIV backend trait and implementations.
 
+pub(crate) mod certificate;
 pub mod emulated;
 pub mod family;
 pub mod hardware;

@@ -151,6 +151,10 @@ jobs:
       - name: Check libyubiblob from C
         run: nix-shell default.nix -A dev-shell --run scripts/check-libyubiblob
 
+      # No dependency compiles C code on Linux or macOS (spec 0066 S1.2).
+      - name: Check that no dependency compiles C code
+        run: nix-shell default.nix -A dev-shell --run scripts/check-no-c-code
+
       # Outside the Nix sandbox: cargo needs the network to package crates
       # that depend on each other (spec 0029 §9).
       - name: Package and test the crates.io crates

@@ -167,23 +167,6 @@ pub fn read_printed_keys(reader: &str, piv: &dyn PivBackend, pin: &str) -> Resul
     }
 }
 
-/// Parse a `/`-separated subject string like `"CN=foo/O=bar"` into an rcgen `DistinguishedName`.
-pub(crate) fn parse_subject_dn(subject: &str) -> rcgen::DistinguishedName {
-    use rcgen::{DistinguishedName, DnType};
-    let mut dn = DistinguishedName::new();
-    for part in subject.split('/').filter(|s| !s.is_empty()) {
-        if let Some((k, v)) = part.split_once('=') {
-            match k.trim() {
-                "CN" => dn.push(DnType::CommonName, v.trim()),
-                "O" => dn.push(DnType::OrganizationName, v.trim()),
-                "OU" => dn.push(DnType::OrganizationalUnitName, v.trim()),
-                _ => {}
-            }
-        }
-    }
-    dn
-}
-
 // ---------------------------------------------------------------------------
 // Default-credential check
 // ---------------------------------------------------------------------------

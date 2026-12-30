@@ -567,12 +567,7 @@ impl PivBackend for HardwarePiv {
         management_key: &str,
         pin: Option<&str>,
     ) -> Result<Vec<u8>> {
-        use crate::auxiliaries::parse_subject_dn;
-        use rcgen::{
-            CertificateParams, KeyPair, RemoteKeyPair, SignatureAlgorithm, PKCS_ECDSA_P256_SHA256,
-        };
         use sha2::{Digest, Sha256};
-        use std::sync::Mutex;
 
         // ---- Step 1: authenticate, generate key ----
         let mut session = self.open(reader)?;
@@ -581,56 +576,16 @@ impl PivBackend for HardwarePiv {
         let pubkey_point = session.generate_key(slot)?;
         drop(session);
 
-        // ---- Step 2: self-signed certificate via rcgen + YubiKey SIGN ----
+        // ---- Step 2: self-signed certificate, signed by the device ----
         let reader_owned = reader.to_owned();
-        let pin_owned = pin.map(|p| p.to_owned());
-
-        struct YubikeyRemotePair {
-            slot: u8,
-            pubkey_point: Vec<u8>,
-            session: Mutex<PcscSession>,
-        }
-
-        impl RemoteKeyPair for YubikeyRemotePair {
-            fn public_key(&self) -> &[u8] {
-                &self.pubkey_point
-            }
-
-            fn sign(&self, msg: &[u8]) -> std::result::Result<Vec<u8>, rcgen::Error> {
-                let digest = Sha256::digest(msg);
-                let mut s = self.session.lock().unwrap();
-                s.general_authenticate_sign(self.slot, &digest)
-                    .map_err(|_| rcgen::Error::RemoteKeyError)
-            }
-
-            fn algorithm(&self) -> &'static SignatureAlgorithm {
-                &PKCS_ECDSA_P256_SHA256
-            }
-        }
-
         let mut sign_session = self.open(&reader_owned)?;
-        if let Some(ref p) = pin_owned {
+        if let Some(p) = pin {
             sign_session.verify_pin(p)?;
         }
-        let remote = YubikeyRemotePair {
-            slot,
-            pubkey_point: pubkey_point.clone(),
-            session: Mutex::new(sign_session),
-        };
-        let key_pair = KeyPair::from_remote(Box::new(remote))
-            .map_err(|e| anyhow::anyhow!("rcgen KeyPair: {e}"))?;
-
-        let mut params = CertificateParams::new(vec![])
-            .map_err(|e| anyhow::anyhow!("CertificateParams: {e}"))?;
-        params.distinguished_name = parse_subject_dn(subject);
-        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
-        params.not_after = rcgen::date_time_ymd(9999, 12, 31);
-
-        let cert = params
-            .self_signed(&key_pair)
-            .map_err(|e| anyhow::anyhow!("self_signed: {e}"))?;
-        let cert_der = cert.der().to_vec();
-        drop(key_pair); // releases sign_session before opening write_session
+        let cert_der = super::certificate::self_signed_p256(subject, &pubkey_point, |tbs| {
+            sign_session.general_authenticate_sign(slot, &Sha256::digest(tbs))
+        })?;
+        drop(sign_session); // released before opening write_session
 
         // ---- Step 3: import certificate ----
         let object_id = slot_to_object_id(slot)?;

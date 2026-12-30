@@ -73,13 +73,11 @@ thiserror = "1"
 # Glob pattern matching (list_blobs filter)
 globset = "0.4"
 
-# X.509 certificate parsing (replaces openssl subprocess)
+# X.509 certificates: parsing, and the store key's self-signed one
+# (spec 0066 S1.1; rcgen, and with it ring's C code, are gone)
 x509-cert = "0.2"
 der        = "0.7"
 spki       = "0.7"
-
-# Self-signed cert generation (replaces yubico-piv-tool selfsign)
-rcgen = "0.13"
 
 # Compression
 brotli  = "6"

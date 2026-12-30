@@ -723,8 +723,6 @@ impl PivBackend for VirtualPiv {
         pin: Option<&str>,
     ) -> Result<Vec<u8>> {
         let _card = self.card.command()?;
-        use crate::auxiliaries::parse_subject_dn;
-        use rcgen::{CertificateParams, KeyPair};
 
         let mut s = self.state.lock().unwrap();
         check_reader(&s, reader)?;
@@ -748,28 +746,14 @@ impl PivBackend for VirtualPiv {
             s.writes += 1;
             bail!("virtual: injected failure writing the certificate for slot 0x{slot:02x}");
         }
-        // Export as PKCS#8 DER so rcgen can build a KeyPair from it.
-        use p256::pkcs8::EncodePrivateKey;
-        // pkcs8_der must remain alive until key_pair is built; it is zeroed on drop.
-        let pkcs8_der = slot_key
-            .secret
-            .to_pkcs8_der()
-            .map_err(|e| anyhow!("virtual: secret to PKCS8: {e}"))?;
-
-        // KeyPair::try_from accepts raw PKCS#8 DER bytes.
-        let key_pair = KeyPair::try_from(pkcs8_der.as_bytes())
-            .map_err(|e| anyhow!("virtual: rcgen KeyPair: {e}"))?;
-
-        let mut params = CertificateParams::new(vec![])
-            .map_err(|e| anyhow!("virtual: CertificateParams: {e}"))?;
-        params.distinguished_name = parse_subject_dn(subject);
-        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
-        params.not_after = rcgen::date_time_ymd(9999, 12, 31);
-
-        let cert = params
-            .self_signed(&key_pair)
-            .map_err(|e| anyhow!("virtual: self_signed: {e}"))?;
-        let cert_der = cert.der().to_vec();
+        let signing_key = p256::ecdsa::SigningKey::from(&slot_key.secret);
+        let cert_der =
+            super::certificate::self_signed_p256(subject, &slot_key.public_point, |tbs| {
+                use p256::ecdsa::signature::Signer;
+                let signature: p256::ecdsa::DerSignature = signing_key.sign(tbs);
+                Ok(signature.as_bytes().to_vec())
+            })
+            .map_err(|e| anyhow!("virtual: {e:#}"))?;
 
         // Store key + cert in the slot.
         let mut stored_key = slot_key;

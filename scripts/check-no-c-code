@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+# No crate in the published crates' dependencies compiles C code on Linux
+# or macOS (spec 0066 S1.2): `cc`, the crate build scripts use to compile
+# C, must not be in their dependency graph, with every feature on.
+#
+# Run from the repository root, in the dev shell:
+#   nix-shell default.nix -A dev-shell --run scripts/check-no-c-code
+
+set -euo pipefail
+
+manifest=rust/Cargo.toml
+if [ ! -f "$manifest" ]; then
+    echo "check-no-c-code: run from the repository root" >&2
+    exit 1
+fi
+
+targets=(
+    x86_64-unknown-linux-gnu
+    aarch64-unknown-linux-gnu
+    x86_64-apple-darwin
+    aarch64-apple-darwin
+)
+crates=(yb-core yb yubiblob)
+
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+
+status=0
+for crate in "${crates[@]}"; do
+    for target in "${targets[@]}"; do
+        # `cargo tree -i cc` fails when `cc` isn't in the crate's graph at
+        # all, and prints nothing (exiting 0) when it's in the graph only
+        # for other targets.  Any other failure fails the check.
+        if ! tree=$(cargo tree --manifest-path "$manifest" --locked \
+            -p "$crate" --all-features --target "$target" \
+            -e normal,build -i cc 2>"$errors"); then
+            # Not in the graph at all: the best case.
+            if grep -q "did not match any packages" "$errors"; then
+                echo "ok: $crate on $target"
+                continue
+            fi
+            echo "check-no-c-code: cargo tree failed for $crate on $target:" >&2
+            cat "$errors" >&2
+            exit 1
+        fi
+        if [ -n "$tree" ]; then
+            echo "check-no-c-code: $crate on $target compiles C code through:" >&2
+            echo "$tree" >&2
+            status=1
+        else
+            echo "ok: $crate on $target"
+        fi
+    done
+done
+exit "$status"
