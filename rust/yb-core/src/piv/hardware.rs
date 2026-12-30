@@ -179,20 +179,34 @@ impl HardwarePiv {
     /// Open a session on `reader` with its family set: the cached one, or
     /// detected on this very session.
     fn open_session(&self, reader: &str) -> Result<PcscSession> {
-        let mut session = self.connect(reader)?;
-        let known = self.families.lock().unwrap().get(reader).copied();
-        session.family = match known {
-            Some(family) => family,
-            None => {
-                let family = detect_family(&mut session)?;
-                self.families
-                    .lock()
-                    .unwrap()
-                    .insert(reader.to_owned(), family);
-                family
-            }
-        };
-        Ok(session)
+        // As for SELECT (`PcscSession::open`): a program resetting the card
+        // as it closes may do so just as this connection takes the lock,
+        // and detection's first command then fails.  Nothing was done yet:
+        // connect again.
+        let mut attempts = 0;
+        loop {
+            let mut session = self.connect(reader)?;
+            let known = self.families.lock().unwrap().get(reader).copied();
+            let family = match known {
+                Some(family) => family,
+                None => match detect_family(&mut session) {
+                    Ok(family) => {
+                        self.families
+                            .lock()
+                            .unwrap()
+                            .insert(reader.to_owned(), family);
+                        family
+                    }
+                    Err(e) if attempts < session::RESET_RETRIES && session::is_reset(&e) => {
+                        attempts += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                },
+            };
+            session.family = family;
+            return Ok(session);
+        }
     }
 
     /// Run `f` on the calling thread's held connection to `reader`, or on
@@ -632,15 +646,29 @@ impl PivBackend for HardwarePiv {
 
 /// The family of the token on `session`: a YubiKey answers GET SERIAL; an
 /// eToken Fusion's admin applet answers on channel 1.  Only SELECT and GET
-/// DATA-class commands, no try spent, nothing written (S1).
+/// DATA-class commands, no try spent, nothing written (S1).  A card's
+/// refusal rules a family out; a PC/SC error (the card reset by another
+/// program's connection as it closed) is returned as it is, not taken for
+/// an unsupported token.
 fn detect_family(session: &mut PcscSession) -> Result<DeviceFamily> {
-    if session.yubikey_serial().is_some() {
-        return Ok(DeviceFamily::YubiKey);
+    match session.transmit_raw(&[0x00, 0xF8, 0x00, 0x00, 0x00]) {
+        Ok(resp) if matches!(resp.as_slice(), [_, _, _, _, 0x90, 0x00]) => {
+            return Ok(DeviceFamily::YubiKey)
+        }
+        Ok(_) => {}
+        Err(e) => return Err(e),
     }
-    if session.detect_etoken().is_some() {
-        return Ok(DeviceFamily::ETokenFusion);
+    match session.admin_version() {
+        Ok(_) => return Ok(DeviceFamily::ETokenFusion),
+        Err(e) if is_pcsc_error(&e) => return Err(e),
+        Err(_) => session.admin_selected = false,
     }
     bail!("not a supported security key")
+}
+
+/// Whether `e` comes from PC/SC rather than from the card's answer.
+fn is_pcsc_error(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<CardError>(), Some(CardError::Pcsc { .. }))
 }
 
 /// The device on `session`, as listed.
@@ -948,6 +976,56 @@ pub fn slot_to_object_id(slot: u8) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card that gives the scripted answers in turn, then refuses every
+    /// command (`6D00`).
+    struct Scripted(std::collections::VecDeque<Result<Vec<u8>>>);
+
+    impl session::CardTransport for Scripted {
+        fn transmit(&mut self, _apdu: &[u8]) -> Result<Vec<u8>> {
+            self.0.pop_front().unwrap_or_else(|| Ok(vec![0x6D, 0x00]))
+        }
+        fn close(&mut self, _reset: bool) {}
+    }
+
+    /// A session whose SELECT PIV succeeds, then `answers`.
+    fn scripted(answers: Vec<Result<Vec<u8>>>) -> PcscSession {
+        let mut script: std::collections::VecDeque<_> = answers.into();
+        script.push_front(Ok(vec![0x90, 0x00]));
+        PcscSession::with_transport(Box::new(Scripted(script))).unwrap()
+    }
+
+    fn reset_card() -> Result<Vec<u8>> {
+        Err(CardError::Pcsc {
+            op: PcscOp::Transmit,
+            code: crate::errors::PcscCode::ResetCard,
+        }
+        .into())
+    }
+
+    #[test]
+    fn a_yubikey_answers_get_serial() {
+        let mut session = scripted(vec![Ok(vec![0, 0, 0, 1, 0x90, 0x00])]);
+        assert_eq!(detect_family(&mut session).unwrap(), DeviceFamily::YubiKey);
+    }
+
+    /// The card reset by another connection as detection starts: a reset,
+    /// which `open_session` retries, not an unsupported token.
+    #[test]
+    fn a_reset_during_detection_is_not_an_unsupported_token() {
+        let e = detect_family(&mut scripted(vec![reset_card()])).unwrap_err();
+        assert!(session::is_reset(&e), "{e:#}");
+
+        // On the eToken's path too.
+        let e = detect_family(&mut scripted(vec![Ok(vec![0x6D, 0x00]), reset_card()])).unwrap_err();
+        assert!(session::is_reset(&e), "{e:#}");
+    }
+
+    #[test]
+    fn a_token_that_refuses_both_is_unsupported() {
+        let e = detect_family(&mut scripted(vec![])).unwrap_err();
+        assert_eq!(e.to_string(), "not a supported security key");
+    }
 
     #[test]
     fn usb_serial_from_the_reader_name() {

@@ -19,4 +19,6 @@ mod transport;
 
 pub(crate) use admin::{pin_refusal_reason, ObjectState, PinPolicy, TAG_MGMT, TAG_PIN, TAG_PUK};
 pub(crate) use crypto::tlv_get;
-pub(crate) use transport::{is_status, CardTransport, PcscSession, SELECT_PIV};
+pub(crate) use transport::{
+    is_reset, is_status, CardTransport, PcscSession, RESET_RETRIES, SELECT_PIV,
+};

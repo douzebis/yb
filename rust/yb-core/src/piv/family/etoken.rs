@@ -360,16 +360,6 @@ impl PcscSession {
             mgmt: tries(TAG_MGMT)?,
         })
     }
-
-    /// Whether the token answers as an eToken Fusion: its admin applet
-    /// reports a version (only SELECT and GET DATA-class commands).
-    pub(crate) fn detect_etoken(&mut self) -> Option<String> {
-        let version = self.admin_version().ok();
-        if version.is_none() {
-            self.admin_selected = false;
-        }
-        version
-    }
 }
 
 impl PcscSession {
