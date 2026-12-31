@@ -213,27 +213,33 @@ impl Status {
 }
 
 /// How a reader connection is shared.
-#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShareMode {
-    Exclusive = ffi::SCARD_SHARE_EXCLUSIVE as u32,
-    Shared = ffi::SCARD_SHARE_SHARED as u32,
-    Direct = ffi::SCARD_SHARE_DIRECT as u32,
+    // yb: no discriminants (they were `ffi::X as u32`, a no-op cast on
+    // macOS, where `DWORD` is `u32`); `into_raw` maps to the constants.
+    Exclusive,
+    Shared,
+    Direct,
 }
 
 impl ShareMode {
     fn into_raw(self) -> DWORD {
-        DWORD::from(self as u32)
+        match self {
+            ShareMode::Exclusive => ffi::SCARD_SHARE_EXCLUSIVE,
+            ShareMode::Shared => ffi::SCARD_SHARE_SHARED,
+            ShareMode::Direct => ffi::SCARD_SHARE_DIRECT,
+        }
     }
 }
 
 /// A smart card communication protocol.
-#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Protocol {
-    T0 = ffi::SCARD_PROTOCOL_T0 as u32,
-    T1 = ffi::SCARD_PROTOCOL_T1 as u32,
-    RAW = ffi::SCARD_PROTOCOL_RAW as u32,
+    // yb: no discriminants (they were `ffi::X as u32`, a no-op cast on
+    // macOS, where `DWORD` is `u32`); `from_raw` maps from the constants.
+    T0,
+    T1,
+    RAW,
 }
 
 impl Protocol {
@@ -266,18 +272,24 @@ bitflags! {
 // yb: bitflags 1's `from_bits_unchecked` dropped; `from_bits_retain` does the same.
 
 /// Disposition method when disconnecting from a card reader.
-#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Disposition {
-    LeaveCard = ffi::SCARD_LEAVE_CARD as u32,
-    ResetCard = ffi::SCARD_RESET_CARD as u32,
-    UnpowerCard = ffi::SCARD_UNPOWER_CARD as u32,
-    EjectCard = ffi::SCARD_EJECT_CARD as u32,
+    // yb: no discriminants (they were `ffi::X as u32`, a no-op cast on
+    // macOS, where `DWORD` is `u32`); `into_raw` maps to the constants.
+    LeaveCard,
+    ResetCard,
+    UnpowerCard,
+    EjectCard,
 }
 
 impl Disposition {
     fn into_raw(self) -> DWORD {
-        DWORD::from(self as u32)
+        match self {
+            Disposition::LeaveCard => ffi::SCARD_LEAVE_CARD,
+            Disposition::ResetCard => ffi::SCARD_RESET_CARD,
+            Disposition::UnpowerCard => ffi::SCARD_UNPOWER_CARD,
+            Disposition::EjectCard => ffi::SCARD_EJECT_CARD,
+        }
     }
 }
 
@@ -485,92 +497,129 @@ macro_rules! try_pcsc {
 }
 
 /// Scope of a context.
-#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
-    User = ffi::SCARD_SCOPE_USER as u32,
-    Terminal = ffi::SCARD_SCOPE_TERMINAL as u32,
-    System = ffi::SCARD_SCOPE_SYSTEM as u32,
-    Global = ffi::SCARD_SCOPE_GLOBAL as u32,
+    // yb: no discriminants (they were `ffi::X as u32`, a no-op cast on
+    // macOS, where `DWORD` is `u32`); `into_raw` maps to the constants.
+    User,
+    Terminal,
+    System,
+    Global,
 }
 
 impl Scope {
     fn into_raw(self) -> DWORD {
-        DWORD::from(self as u32)
+        match self {
+            Scope::User => ffi::SCARD_SCOPE_USER,
+            Scope::Terminal => ffi::SCARD_SCOPE_TERMINAL,
+            Scope::System => ffi::SCARD_SCOPE_SYSTEM,
+            Scope::Global => ffi::SCARD_SCOPE_GLOBAL,
+        }
     }
 }
 
-/// A class of Attributes.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AttributeClass {
-    VendorInfo = ffi::SCARD_CLASS_VENDOR_INFO as u32,
-    Communications = ffi::SCARD_CLASS_COMMUNICATIONS as u32,
-    Protocol = ffi::SCARD_CLASS_PROTOCOL as u32,
-    PowerMgmt = ffi::SCARD_CLASS_POWER_MGMT as u32,
-    Security = ffi::SCARD_CLASS_SECURITY as u32,
-    Mechanical = ffi::SCARD_CLASS_MECHANICAL as u32,
-    VendorDefined = ffi::SCARD_CLASS_VENDOR_DEFINED as u32,
-    IfdProtocol = ffi::SCARD_CLASS_IFD_PROTOCOL as u32,
-    IccState = ffi::SCARD_CLASS_ICC_STATE as u32,
-    System = ffi::SCARD_CLASS_SYSTEM as u32,
-}
+// yb: `AttributeClass` dropped: unused, and its values were no-op casts on
+// macOS (see `ShareMode`).
 
 /// Card reader attribute types.
-#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Attribute {
-    VendorName = ffi::SCARD_ATTR_VENDOR_NAME as u32,
-    VendorIfdType = ffi::SCARD_ATTR_VENDOR_IFD_TYPE as u32,
-    VendorIfdVersion = ffi::SCARD_ATTR_VENDOR_IFD_VERSION as u32,
-    VendorIfdSerialNo = ffi::SCARD_ATTR_VENDOR_IFD_SERIAL_NO as u32,
-    ChannelId = ffi::SCARD_ATTR_CHANNEL_ID as u32,
-    AsyncProtocolTypes = ffi::SCARD_ATTR_ASYNC_PROTOCOL_TYPES as u32,
-    DefaultClk = ffi::SCARD_ATTR_DEFAULT_CLK as u32,
-    MaxClk = ffi::SCARD_ATTR_MAX_CLK as u32,
-    DefaultDataRate = ffi::SCARD_ATTR_DEFAULT_DATA_RATE as u32,
-    MaxDataRate = ffi::SCARD_ATTR_MAX_DATA_RATE as u32,
-    MaxIfsd = ffi::SCARD_ATTR_MAX_IFSD as u32,
-    SyncProtocolTypes = ffi::SCARD_ATTR_SYNC_PROTOCOL_TYPES as u32,
-    PowerMgmtSupport = ffi::SCARD_ATTR_POWER_MGMT_SUPPORT as u32,
-    UserToCardAuthDevice = ffi::SCARD_ATTR_USER_TO_CARD_AUTH_DEVICE as u32,
-    UserAuthInputDevice = ffi::SCARD_ATTR_USER_AUTH_INPUT_DEVICE as u32,
-    Characteristics = ffi::SCARD_ATTR_CHARACTERISTICS as u32,
+    // yb: no discriminants (they were `ffi::X as u32`, a no-op cast on
+    // macOS, where `DWORD` is `u32`); `into_raw` maps to the constants.
+    VendorName,
+    VendorIfdType,
+    VendorIfdVersion,
+    VendorIfdSerialNo,
+    ChannelId,
+    AsyncProtocolTypes,
+    DefaultClk,
+    MaxClk,
+    DefaultDataRate,
+    MaxDataRate,
+    MaxIfsd,
+    SyncProtocolTypes,
+    PowerMgmtSupport,
+    UserToCardAuthDevice,
+    UserAuthInputDevice,
+    Characteristics,
 
-    CurrentProtocolType = ffi::SCARD_ATTR_CURRENT_PROTOCOL_TYPE as u32,
-    CurrentClk = ffi::SCARD_ATTR_CURRENT_CLK as u32,
-    CurrentF = ffi::SCARD_ATTR_CURRENT_F as u32,
-    CurrentD = ffi::SCARD_ATTR_CURRENT_D as u32,
-    CurrentN = ffi::SCARD_ATTR_CURRENT_N as u32,
-    CurrentW = ffi::SCARD_ATTR_CURRENT_W as u32,
-    CurrentIfsc = ffi::SCARD_ATTR_CURRENT_IFSC as u32,
-    CurrentIfsd = ffi::SCARD_ATTR_CURRENT_IFSD as u32,
-    CurrentBwt = ffi::SCARD_ATTR_CURRENT_BWT as u32,
-    CurrentCwt = ffi::SCARD_ATTR_CURRENT_CWT as u32,
-    CurrentEbcEncoding = ffi::SCARD_ATTR_CURRENT_EBC_ENCODING as u32,
-    ExtendedBwt = ffi::SCARD_ATTR_EXTENDED_BWT as u32,
+    CurrentProtocolType,
+    CurrentClk,
+    CurrentF,
+    CurrentD,
+    CurrentN,
+    CurrentW,
+    CurrentIfsc,
+    CurrentIfsd,
+    CurrentBwt,
+    CurrentCwt,
+    CurrentEbcEncoding,
+    ExtendedBwt,
 
-    IccPresence = ffi::SCARD_ATTR_ICC_PRESENCE as u32,
-    IccInterfaceStatus = ffi::SCARD_ATTR_ICC_INTERFACE_STATUS as u32,
-    CurrentIoState = ffi::SCARD_ATTR_CURRENT_IO_STATE as u32,
-    AtrString = ffi::SCARD_ATTR_ATR_STRING as u32,
-    IccTypePerAtr = ffi::SCARD_ATTR_ICC_TYPE_PER_ATR as u32,
+    IccPresence,
+    IccInterfaceStatus,
+    CurrentIoState,
+    AtrString,
+    IccTypePerAtr,
 
-    EscReset = ffi::SCARD_ATTR_ESC_RESET as u32,
-    EscCancel = ffi::SCARD_ATTR_ESC_CANCEL as u32,
-    EscAuthrequest = ffi::SCARD_ATTR_ESC_AUTHREQUEST as u32,
-    Maxinput = ffi::SCARD_ATTR_MAXINPUT as u32,
+    EscReset,
+    EscCancel,
+    EscAuthrequest,
+    Maxinput,
 
-    DeviceUnit = ffi::SCARD_ATTR_DEVICE_UNIT as u32,
-    DeviceInUse = ffi::SCARD_ATTR_DEVICE_IN_USE as u32,
-    DeviceFriendlyName = ffi::SCARD_ATTR_DEVICE_FRIENDLY_NAME as u32,
-    DeviceSystemName = ffi::SCARD_ATTR_DEVICE_SYSTEM_NAME as u32,
-    SupressT1IfsRequest = ffi::SCARD_ATTR_SUPRESS_T1_IFS_REQUEST as u32,
+    DeviceUnit,
+    DeviceInUse,
+    DeviceFriendlyName,
+    DeviceSystemName,
+    SupressT1IfsRequest,
 }
 
 impl Attribute {
     fn into_raw(self) -> DWORD {
-        DWORD::from(self as u32)
+        match self {
+            Attribute::VendorName => ffi::SCARD_ATTR_VENDOR_NAME,
+            Attribute::VendorIfdType => ffi::SCARD_ATTR_VENDOR_IFD_TYPE,
+            Attribute::VendorIfdVersion => ffi::SCARD_ATTR_VENDOR_IFD_VERSION,
+            Attribute::VendorIfdSerialNo => ffi::SCARD_ATTR_VENDOR_IFD_SERIAL_NO,
+            Attribute::ChannelId => ffi::SCARD_ATTR_CHANNEL_ID,
+            Attribute::AsyncProtocolTypes => ffi::SCARD_ATTR_ASYNC_PROTOCOL_TYPES,
+            Attribute::DefaultClk => ffi::SCARD_ATTR_DEFAULT_CLK,
+            Attribute::MaxClk => ffi::SCARD_ATTR_MAX_CLK,
+            Attribute::DefaultDataRate => ffi::SCARD_ATTR_DEFAULT_DATA_RATE,
+            Attribute::MaxDataRate => ffi::SCARD_ATTR_MAX_DATA_RATE,
+            Attribute::MaxIfsd => ffi::SCARD_ATTR_MAX_IFSD,
+            Attribute::SyncProtocolTypes => ffi::SCARD_ATTR_SYNC_PROTOCOL_TYPES,
+            Attribute::PowerMgmtSupport => ffi::SCARD_ATTR_POWER_MGMT_SUPPORT,
+            Attribute::UserToCardAuthDevice => ffi::SCARD_ATTR_USER_TO_CARD_AUTH_DEVICE,
+            Attribute::UserAuthInputDevice => ffi::SCARD_ATTR_USER_AUTH_INPUT_DEVICE,
+            Attribute::Characteristics => ffi::SCARD_ATTR_CHARACTERISTICS,
+            Attribute::CurrentProtocolType => ffi::SCARD_ATTR_CURRENT_PROTOCOL_TYPE,
+            Attribute::CurrentClk => ffi::SCARD_ATTR_CURRENT_CLK,
+            Attribute::CurrentF => ffi::SCARD_ATTR_CURRENT_F,
+            Attribute::CurrentD => ffi::SCARD_ATTR_CURRENT_D,
+            Attribute::CurrentN => ffi::SCARD_ATTR_CURRENT_N,
+            Attribute::CurrentW => ffi::SCARD_ATTR_CURRENT_W,
+            Attribute::CurrentIfsc => ffi::SCARD_ATTR_CURRENT_IFSC,
+            Attribute::CurrentIfsd => ffi::SCARD_ATTR_CURRENT_IFSD,
+            Attribute::CurrentBwt => ffi::SCARD_ATTR_CURRENT_BWT,
+            Attribute::CurrentCwt => ffi::SCARD_ATTR_CURRENT_CWT,
+            Attribute::CurrentEbcEncoding => ffi::SCARD_ATTR_CURRENT_EBC_ENCODING,
+            Attribute::ExtendedBwt => ffi::SCARD_ATTR_EXTENDED_BWT,
+            Attribute::IccPresence => ffi::SCARD_ATTR_ICC_PRESENCE,
+            Attribute::IccInterfaceStatus => ffi::SCARD_ATTR_ICC_INTERFACE_STATUS,
+            Attribute::CurrentIoState => ffi::SCARD_ATTR_CURRENT_IO_STATE,
+            Attribute::AtrString => ffi::SCARD_ATTR_ATR_STRING,
+            Attribute::IccTypePerAtr => ffi::SCARD_ATTR_ICC_TYPE_PER_ATR,
+            Attribute::EscReset => ffi::SCARD_ATTR_ESC_RESET,
+            Attribute::EscCancel => ffi::SCARD_ATTR_ESC_CANCEL,
+            Attribute::EscAuthrequest => ffi::SCARD_ATTR_ESC_AUTHREQUEST,
+            Attribute::Maxinput => ffi::SCARD_ATTR_MAXINPUT,
+            Attribute::DeviceUnit => ffi::SCARD_ATTR_DEVICE_UNIT,
+            Attribute::DeviceInUse => ffi::SCARD_ATTR_DEVICE_IN_USE,
+            Attribute::DeviceFriendlyName => ffi::SCARD_ATTR_DEVICE_FRIENDLY_NAME,
+            Attribute::DeviceSystemName => ffi::SCARD_ATTR_DEVICE_SYSTEM_NAME,
+            Attribute::SupressT1IfsRequest => ffi::SCARD_ATTR_SUPRESS_T1_IFS_REQUEST,
+        }
     }
 }
 
@@ -1037,7 +1086,9 @@ impl ReaderState {
     /// reader. This can be used to detect a card removal/insertion
     /// between two calls to `Context::get_status_change()`.
     pub fn event_count(&self) -> u32 {
-        ((self.inner.dwEventState & 0xFFFF_0000) >> 16) as u32
+        // yb: was `((dwEventState & 0xFFFF_0000) >> 16) as u32`, a no-op cast on
+        // macOS; the count is the 16 bits above the low 16.
+        u32::from((self.inner.dwEventState >> 16) as u16)
     }
 
     /// Sync the currently-known state to the last reported state.

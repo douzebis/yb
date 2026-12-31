@@ -16,11 +16,17 @@
 //!
 //! The first that opens and has every symbol is used (invariant 0032).
 
+#[cfg(unix)]
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(unix)]
 use std::path::PathBuf;
 
+// The loader is Unix only: on Windows nothing is loaded at run time (no
+// libfido2, and WinSCard is linked); `LibraryMissing` is on every platform.
+
 /// A C library and where to look for it.
+#[cfg(unix)]
 pub(crate) struct LibrarySpec {
     /// Its name for people: "libfido2".
     pub name: &'static str,
@@ -80,6 +86,7 @@ impl std::error::Error for LibraryMissing {}
 
 /// A place to look for a library: a path, or a name for the dynamic
 /// loader to find.
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Candidate {
     Environment(OsString),
@@ -88,6 +95,7 @@ pub(crate) enum Candidate {
     Directory(PathBuf),
 }
 
+#[cfg(unix)]
 impl Candidate {
     fn target(&self) -> OsString {
         match self {
@@ -109,6 +117,7 @@ impl Candidate {
 
 /// Where to look, in order (S2.2): `env` is the environment variable's
 /// value, ignored when `secure`.
+#[cfg(unix)]
 pub(crate) fn candidates(
     spec: &LibrarySpec,
     env: Option<OsString>,
@@ -141,6 +150,7 @@ pub const ENV_ONLY_ENV: &str = "YB_TEST_LIBRARY_ENV_ONLY";
 /// `candidates`, reduced to the environment's when `env_only` (the value
 /// of `YB_TEST_LIBRARY_ENV_ONLY`) is set, in a test build; as they are in
 /// any other build (invariant 0012).
+#[cfg(unix)]
 pub(crate) fn restrict_for_tests(
     candidates: Vec<Candidate>,
     env_only: Option<OsString>,
@@ -158,6 +168,7 @@ pub(crate) fn restrict_for_tests(
 
 /// Secure-execution mode (setuid, setgid, capabilities): the environment
 /// isn't trusted, as glibc ignores `LD_LIBRARY_PATH` then.
+#[cfg(unix)]
 pub(crate) fn secure_execution() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -177,6 +188,7 @@ pub(crate) fn secure_execution() -> bool {
 
 /// Open the first candidate that loads and that `resolve` accepts (it
 /// looks up every symbol, and names the first missing one).
+#[cfg(unix)]
 pub(crate) fn load<T>(
     spec: &LibrarySpec,
     candidates: &[Candidate],
@@ -208,6 +220,7 @@ pub(crate) fn load<T>(
 }
 
 /// The loader's reason, without the path it repeats.
+#[cfg(unix)]
 fn short_reason(e: &libloading::Error) -> String {
     let text = e.to_string();
     match text.rsplit_once(": ") {
@@ -221,6 +234,7 @@ fn short_reason(e: &libloading::Error) -> String {
 /// and keeps the outcome), `loaded()`, and one wrapper per function with
 /// the C function's name and signature, which calls through the table.
 /// A wrapper called before a successful load evaluates `$missing`.
+#[cfg(unix)]
 macro_rules! dynamic_library {
     (
         spec: $spec:expr;
@@ -303,9 +317,10 @@ macro_rules! dynamic_library {
     };
 }
 
+#[cfg(unix)]
 pub(crate) use dynamic_library;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -387,6 +402,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_library_lacking_a_symbol_is_skipped() {
         // libc is loadable everywhere yb runs; it lacks the symbol asked.
