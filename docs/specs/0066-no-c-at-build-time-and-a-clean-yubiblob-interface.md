@@ -230,7 +230,7 @@ Fedora, Arch, Homebrew, NixOS) or how to point `YB_LIBFIDO2` at it.
 
 New error variants:
 - in yb-core: `LibraryMissing { library, tried }`;
-- in yubiblob: `ErrorKind::LibraryMissing`, `YUBIBLOB_ERR_LIBRARY = 22`
+- in yubiblob: `ErrorKind::Library`, `YUBIBLOB_ERR_LIBRARY = 22`
   in C;
 - in the yb CLI: the same text, in the error catalog (spec 0059's style).
 
@@ -343,38 +343,61 @@ the C ABI changes, once, to the one meant to last.
 - **The Rust API is the library;** C is a thin layer.  The `extern "C"`
   functions only convert arguments, call the Rust API and map errors.
   They live in `yubiblob::capi`, built only with the `capi` feature
-  (cargo-c turns it on), so a Rust program gets no C symbols.
-- **No yb-core type in the Rust API,** so that yb-core can change without
-  breaking `yubiblob`'s semver.
-- **Room to grow:** Rust structs and enums are `#[non_exhaustive]` and
-  read through methods; C types are opaque, read through functions.
-  Adding information is a new function, never an ABI break.
+  (cargo-c turns it on), so a Rust program gets no C symbols; the module
+  is `#[doc(hidden)]`, outside the Rust API and its semver.
+- **No foreign type in the Rust API:** no yb-core type, so that yb-core
+  can change without breaking `yubiblob`'s semver, and no type of another
+  crate (`zeroize`, `anyhow`, `p256`), so that their major versions can
+  change too.  Secrets have yubiblob's own types (`Pin`, `Secret`), and
+  `Error::source()` is `None`, so no yb-core error is reachable through a
+  downcast.
+- **Room to grow:** fields are private and read through methods; enums
+  are `#[non_exhaustive]`; results are structs, not tuples; C types are
+  opaque, read through functions.  Adding information is a new function,
+  never an ABI break.
+- **One naming rule:** C names are `yubiblob_<type>_<method>`, mirroring
+  the Rust API (`Session::fetch` is `yubiblob_session_fetch`).
 - **The same words everywhere:** "store" and "legacy store" (no other
   names); a serial is text.
+- **Thread rules the compiler checks:** `Session` is `Send` (it can move
+  to a worker thread), not `Sync` (one thread uses it at a time); every
+  other public type is `Send + Sync`.  C states the same rules in words
+  (S3.3).
+- **Calls block.**  A `Session` call may wait for another call on the
+  same device (S3.2, "Threads"), for the card lock, for the touch gate,
+  and up to 30 s for each touch it asks (a selection touch, then a
+  confirmation).  A GUI makes its calls on a worker thread.  A
+  `CancelToken` ends the waits of `fetch`, `store` and `remove` at the
+  points S3.2 lists; the other calls take no token, and their wait for
+  the device can't be ended (a later `*_with(options)` can add a token
+  without a break).  Reads in a snapshot session wait for nothing.
 
 #### S3.2 Rust API (crate root)
 
 ```rust
 pub fn devices() -> Result<Vec<Device>>;
+pub fn touch_cancel_supported() -> bool;   // Linux: true
 
-#[non_exhaustive] pub struct Device { .. }
+pub struct Device { .. }                   // Clone, Debug, PartialEq, Eq
 impl Device {
-    pub fn serial(&self) -> &str;        // "32283437", "433RFL61"
-    pub fn family(&self) -> Family;      // YubiKey, ETokenFusion (non_exhaustive)
+    pub fn id(&self) -> &str;              // "yubikey/32283437", "etoken/433RFL61"
+    pub fn serial(&self) -> &str;          // "32283437", "433RFL61"
+    pub fn family(&self) -> Family;
     pub fn label(&self) -> Option<&str>;
     pub fn firmware(&self) -> &str;
     pub fn has_store(&self) -> bool;
 }
 
-pub struct Session { .. }                // Send, not Sync
+pub struct Session { .. }                  // Send, not Sync; Debug: its device's id only
 impl Session {
-    pub fn open(serial: Option<&str>, options: OpenOptions) -> Result<Session>;
+    pub fn open(device: Option<&str>, options: OpenOptions) -> Result<Session>;
     pub fn device(&self) -> &Device;
     pub fn store_info(&self) -> Result<StoreInfo>;
     pub fn list(&self) -> Result<Vec<BlobInfo>>;
     pub fn stat(&self, name: &str) -> Result<BlobInfo>;
-    pub fn fetch(&self, name: &str, pin: Option<&Pin>) -> Result<Zeroizing<Vec<u8>>>;
-    pub fn fetch_unencrypted(&self, name: &str) -> Result<(Vec<u8>, Signature)>;
+    pub fn fetch_unencrypted(&self, name: &str) -> Result<Unencrypted>;
+    pub fn fetch(&mut self, name: &str, pin: Option<&Pin>,
+                 options: FetchOptions) -> Result<Secret>;
     pub fn store(&mut self, name: &str, data: &[u8], pin: Option<&Pin>,
                  options: StoreOptions) -> Result<()>;
     pub fn remove(&mut self, name: &str, pin: Option<&Pin>,
@@ -382,134 +405,421 @@ impl Session {
     pub fn refresh(&mut self) -> Result<()>;
     pub fn forget_management_key(&mut self);
     pub fn set_touch_observer(&mut self, observer: Option<Box<dyn TouchObserver + Send>>);
-    pub fn touch_canceler(&self) -> TouchCanceler;
 }
 
-pub trait TouchObserver { fn waiting(&mut self); fn done(&mut self); }
-#[derive(Clone)] pub struct TouchCanceler { .. }   // Send + Sync
-impl TouchCanceler { pub fn cancel(&self); }
+pub trait TouchObserver {
+    fn waiting(&mut self, reason: TouchReason);
+    fn done(&mut self);
+}
 
-pub struct Pin(Zeroizing<String>);       // no Debug, no Display
-impl Pin { pub fn new(pin: String) -> Pin; }
+#[derive(Clone, Debug, Default)] pub struct CancelToken { .. }
+impl CancelToken {
+    pub fn new() -> CancelToken;
+    pub fn cancel(&self);
+    pub fn is_canceled(&self) -> bool;
+}
+
+pub struct Pin { .. }       // zeroized on drop; no Clone, no Display; Debug: "Pin(..)"
+impl Pin { pub fn new(pin: impl Into<String>) -> Pin; }
+
+pub struct Secret { .. }    // zeroized on drop; no Clone, no Display; Debug: "Secret(..)"
+impl Deref for Secret { type Target = [u8]; }      // and AsRef<[u8]>
+
+pub struct Unencrypted { .. }              // Debug
+impl Unencrypted {
+    pub fn data(&self) -> &[u8];
+    pub fn into_data(self) -> Vec<u8>;
+    pub fn verdict(&self) -> Verdict;
+}
+
+// #[non_exhaustive], Clone, Copy, Debug, PartialEq, Eq, Hash:
+pub enum Family      { YubiKey, ETokenFusion }
+pub enum StoreKind   { Store, Legacy }
+pub enum PinKind     { Fido2, Piv }
+pub enum Verdict     { Verified, Unsigned, Unverifiable, Corrupted, ChecksumOk }
+pub enum TouchReason { Select, Confirm }
+pub enum ErrorKind   { .. }                // one variant per C status
 ```
 
-- **Options:** `OpenOptions`, `StoreOptions` and `RemoveOptions` are
-  `#[non_exhaustive]` structs with `Default`, set through builder methods:
+- **Opening:** `open(None, …)` opens the only device (two or more:
+  `ErrorKind::SeveralDevices`); `open(Some(s), …)` takes a `Device::id()`
+  or a bare serial, as KeePassYB's locations do (`yubikey/32283437`).  An
+  application keeps `id()`, so a new family needs no change in it.  The
+  session starts with no PIN: the factory PIN yb-core's `Context`
+  preloads (`initial_pin`) is cleared at open.
+- **Devices in use:** the library keeps a process-wide table of the
+  devices its open sessions use (reader, `Device`).  `devices()` and
+  `open()` send nothing to a device in the table: `devices()` reports it
+  as its session last read it, and `open()` of a device already in use
+  shares its entry.  They list and probe only the other readers, and take
+  no device lock, so they never wait for a touch.
+- **`&self` and `&mut self`:** `&mut self` for every call that may ask
+  for a touch or changes the session's state (the management key cache,
+  the snapshot, the observer); `&self` for the others.
+- **Options:** `OpenOptions`, `FetchOptions`, `StoreOptions` and
+  `RemoveOptions` are `Clone + Debug + Default`, with private fields and
+  builder methods:
   - `OpenOptions`: `snapshot`, `cache_management_key`,
     `allow_default_credentials`, `allow_low_pin_attempts`;
-  - `StoreOptions`: `encrypt`, `compress`, `if_unchanged`;
-  - `RemoveOptions`: `if_unchanged`.
-- **The PIN comes with each call that may need it.**  `None` where one is
-  needed fails with `ErrorKind::Encrypted` (fetch) or `PinRequired` (a
-  write), and nothing happens.  The application asks for the PIN when it
-  wants to; no callback asks from inside the library.  The
-  `store_info().kind()` (`StoreKind::Store`: the FIDO2 PIN;
-  `StoreKind::Legacy`: the PIV PIN) says which PIN to ask for.
-- **`StoreInfo`:** `kind()`, `object_count()` and `free_objects()`.
-- **`BlobInfo`:** `name()`, `size()`, `stored_size()`, `mtime()`,
-  `generation()`, `encrypted()` and `signature()`.
-- **Errors:** `Error` (`std::error::Error`) with `kind() -> ErrorKind`
-  (`#[non_exhaustive]`: one variant per C status), `message()` and
-  `pin_tries() -> Option<u8>`.  `ErrorKind::status()` gives the C code.
-  The codes keep today's numbers, so the two can't drift.
-- **Touch:** `TouchObserver` replaces the two callbacks.  `waiting()` and
-  `done()` run on the session's thread, during the call.  `TouchCanceler`
-  can be used from any thread (the UI's Cancel button); it ends the
-  pending touch through `CTAPHID_CANCEL` (spec 0063), and the call fails
-  with `ErrorKind::NoTouch` (nothing written).
-- **Threads:** `Session: Send`, so it can move to a worker thread.  Where
-  yb-core's device handle isn't `Send` today, the session runs its
-  device work on a thread it owns.  Different sessions may be used
-  concurrently.
+  - `FetchOptions`: `cancel(CancelToken)`;
+  - `StoreOptions`: `encrypt`, `compress`, `if_unchanged`,
+    `cancel(CancelToken)`;
+  - `RemoveOptions`: `if_unchanged`, `cancel(CancelToken)`.
+- **`StoreInfo`** (`Clone + Debug`): `kind()`, `pin_kind()` (which PIN to
+  ask for: `Fido2` for a store, `Piv` for a legacy store),
+  `object_count()` and `free_objects()` (`u32`).
+- **`BlobInfo`** (`Clone + Debug`): `name()`, `size()` and
+  `stored_size()` (`u64`), `mtime()` (`SystemTime`), `generation()`
+  (`u64`), `encrypted()` and `verdict()`.  The API is 64-bit even where
+  today's store format holds 32 bits, so the format can grow without a
+  break.
+- **`Verdict`:** a blob's signature (legacy store) or checksum (store)
+  check, as `yb list` shows it; each variant keeps the number of ABI 3's
+  `YUBIBLOB_SIGNATURE_*`.
+- **Secrets:** `Secret` holds a fetched blob and `Pin` a PIN; both are
+  zeroized on drop, can't be cloned, have no `Display`, and their `Debug`
+  shows no content.  `Secret` derefs to `[u8]`: what the application then
+  does with the bytes is its own.  (`yubiblob::Pin` is not
+  `std::pin::Pin`; import it under another name if both are needed.)
+
+**The PIN.**  It comes with each call that may need it; the application
+asks for it when it wants to, and no callback asks from inside the
+library.
+
+| Call | Store | Legacy store |
+|---|---|---|
+| `fetch`, encrypted blob | PIN | PIN |
+| `fetch`, unencrypted blob sealed with the management-key salt | PIN, unless the session holds the management key | none |
+| `fetch`, unencrypted blob sealed with its own salt (written by yb before 0.9.0) | PIN | none |
+| `store`, encrypted | PIN | PIN |
+| `store`, unencrypted | PIN, unless the session holds the management key | PIN |
+| `remove` | PIN, unless the session holds the management key | PIN |
+
+- **The legacy store** needs the PIV PIN for every write: each blob is
+  signed with the slot key (spec 0033), and a YubiKey asks the PIN for
+  it; the management key is read with the PIN too (which also repairs an
+  interrupted `--protect`, spec 0024).  Reads of unencrypted blobs check
+  the signature with the public key, without the PIN.
+- **"The session holds the management key":** opened with
+  `cache_management_key`, and its cache filled for this store (it
+  matches the store's descriptor: yb-core makes that check public).  The
+  cache is filled by the session's first call that makes an assertion.
+- **Where the table says "none",** the call makes no FIDO2 traffic at
+  all: yb-core opens the FIDO2 device (and asks a selection touch, checks
+  the PIN attempts) only when an assertion is needed.  So a write with
+  the management key held asks no touch and can't fail on FIDO2.  A PIN
+  given there is not used, nor checked.
+- **Order of checks:** arguments first (an empty PIN, a PIN with a NUL
+  byte, a NULL where a value is needed: `InvalidArgument`, no try spent);
+  then a token already canceled (`Canceled`); then the store (the
+  snapshot, or a read); then `NotFound`, `Corrupted` (a fetch) and
+  `DefaultCredentials`; then, where the table says PIN and none was
+  given, `PinRequired`.  No PIN try and no touch come before
+  `PinRequired`.  `Changed` (`if_unchanged`) is found where spec 0049
+  finds it, on the read under the card lock, so after the PIN and the
+  touch: checking it earlier would cost a second whole read of the store
+  per save.  A store formatted again since the session read it ends the
+  write with `Changed` too (today `Internal`), nothing written.
+- **The library uses only the PIN given to the call:** none is kept after
+  it, and none is used that the caller didn't give.  A card still on its
+  factory PIN gets it from the application like any other PIN
+  (`allow_default_credentials` only lifts the refusal of factory
+  credentials).
+- **What `fetch` checks:** the seal (store) or the signature (legacy
+  store); a `Corrupted` blob is refused.  A legacy blob that is
+  `Unsigned` or `Unverifiable` is returned, as today; its verdict is in
+  `stat()`.  `fetch_unencrypted` is the only call with spec 0044's weaker
+  check (no PIN, no touch, checksum only in a store), and the only one
+  that fails with `ErrorKind::Encrypted`.
+
+**Errors.**  `Error` (`std::error::Error + Send + Sync + 'static`;
+`Debug`; `Display` is the message; `source()` is `None`) with
+`kind() -> ErrorKind`, `message()` and `pin_tries() -> Option<u8>`.
+`ErrorKind::status()` gives the C code; the codes keep ABI 3's numbers.
+New: `Library` (22: libfido2 or libpcsclite missing, S2.2),
+`PinRequired` (23), `Canceled` (24), `Unsupported` (25: a store on
+Windows, where there is no FIDO2).
+
+**Touch.**  `TouchObserver` replaces ABI 3's two callbacks:
+
+- `waiting(reason)` is called when the call starts waiting for a touch:
+  `TouchReason::Select` for the selection touch (several keys that can't
+  be told apart, spec 0028), `Confirm` for an assertion.  `done()`
+  follows every `waiting()`, whatever the outcome: touched, refused,
+  timed out, canceled, or failed.  A call whose token is canceled before
+  it reaches a touch (at the gate, or earlier) gets neither.
+- Both run on the thread making the call, during it, with the gate held
+  (below): an observer must not call the library (a call from inside an
+  observer fails with `InvalidArgument`: a thread-local flag marks a
+  thread that is in a call), and must not wait for a thread that may be
+  inside the library.  Showing a prompt, even modally on the GUI thread
+  while the call runs on a worker, is fine.
+- A panic in an observer is caught (with `panic = "unwind"`, the
+  default): after a panic in `waiting()`, `done()` is not called; the
+  call fails with `ErrorKind::Internal`, and nothing is written if the
+  panic came before the write.  In C, a callback must not let a C++
+  exception or a `longjmp` out: that is undefined behavior.
+
+**The gate** (spec 0063 S2, Linux).  One touch request at a time per
+process: yb-core's gate is taken by every touch request, the selection
+touch included, which therefore also sets the process-wide state that
+`cancel_touch()` (yb's signal handlers) acts on.  yb-core changes for
+this:
+
+- `touch_request` and `touch_select` take the observer's two calls and
+  the call's `CancelToken`; `waiting()` is called once the gate is held,
+  never while queuing behind another session's touch;
+- a call holds the gate from its first touch to its last: across a
+  selection touch and the confirmation that follows, so no other
+  session's prompt comes in between; pairing takes it before it opens
+  the candidate FIDO2 devices, so no other session opens a key that is
+  waiting for a touch;
+- the gate, like the device lock (below), is a `Mutex<bool>` with a
+  `Condvar`: a waiter is woken when it is released (no thread that
+  releases and retakes it at once can starve a waiter), and waits with a
+  timeout of 10 ms to look at its token; both tolerate poison (a
+  panicking observer unwinds while holding them);
+- drop guards set the timer's `done` flag and reset the process-wide
+  state on every exit, panics included, so a panic neither hangs the
+  timer's join nor leaves the state at "pending";
+- `touch_select` has no timer thread and blocks no signal: its 50 ms loop
+  looks at the token and at the process-wide state, so yb's signal
+  handlers end it, and an interrupted poll is read as an interrupt.
+
+**Cancel.**  A `CancelToken` belongs to one operation: the application
+makes one (`CancelToken::new()`), passes it in the call's options, and
+keeps a clone for its Cancel button, on any thread.  A canceled token
+stays canceled.
+
+- The call ends with `ErrorKind::Canceled`, nothing written, at the first
+  point where it can stop safely: at its start, while it waits for
+  another call on the same device or at the gate, or at a touch.  A
+  token canceled before the call starts ends it at its start, so a click
+  can't be lost, and a token can't reach another call.
+- **When a touch request returns** (the same rule on every platform): an
+  error from the device is returned as it is (a wrong PIN stays
+  `WrongPin`, with its tries, though the token was canceled); otherwise a
+  canceled token gives `Canceled`, nothing written, even if the key was
+  touched meanwhile; otherwise the call goes on.  So a canceled `remove`
+  never removes, on any platform.  The process-wide interrupt
+  (`TouchInterrupted`, yb's signal handlers) maps to `Canceled` too
+  (today `NoTouch`).
+- **Ending the prompt early:** a pending assertion is ended at once
+  (after spec 0063's 500 ms hold) by libfido2's `fido_dev_cancel`,
+  driven by spec 0063's timer, which yb has on Linux only;
+  `touch_cancel_supported()` says whether the prompt ends early (`false`
+  elsewhere: the call then ends with `Canceled` when the touch request
+  returns, touched or timed out).  The selection touch is yb's own loop,
+  so its cancel works on every platform.  macOS needs the timer and a
+  hand check on a Mac with a YubiKey (the FIDO2 emulator bypasses
+  libfido2's macOS backend), which isn't available; there is no FIDO2
+  on Windows.
+- A call that asks no touch (a legacy store, a write with the management
+  key held) is stopped only before it starts its work.
+- A token never affects another call.  The process-wide `cancel_touch()`
+  still ends whatever touch is pending, as yb's signal handlers need.
+
+**Threads.**
+
+- `Session: Send`, with no thread of its own: yb-core's `Context` becomes
+  `Send`, its four callbacks (`pin_fn`, `fido2_pin_fn`, `on_touch`,
+  `on_touched`) gaining `+ Send`.
+- **Calls on one device are serialized by the library:** each call holds
+  its device's lock (one per device, process-wide, keyed by `id()`) from
+  start to end, so a second session's call on the same device waits for
+  the first (and, with a token, can be canceled while it waits).  A call
+  takes no other device's lock, so two calls can't deadlock; the order
+  is always the device lock, then the card lock or the gate.
+- **No call sends anything to another device:** a snapshot session's
+  check that its device is still there reads its own reader only, and
+  pairing counts the devices of a family from the table of devices in use
+  plus a listing of the other readers.  Reads in a snapshot session send
+  nothing and take no lock: the session keeps the slot's public key with
+  its snapshot (today `list`, `stat` and a legacy `fetch_unencrypted`
+  read it each time).
+- So invariant 0027 holds for the whole process: no card traffic on a
+  device while a touch on it is pending, from any session or from
+  `devices()`/`open()`.  Calls on different devices run concurrently;
+  their touches take turns at the gate on Linux.
 
 #### S3.3 C ABI 4
 
 The header is generated by cbindgen from `yubiblob::capi`, as today.
 
 ```c
+#define YUBIBLOB_ABI_VERSION 4
+#define YUBIBLOB_ABI_MINOR   0
 uint32_t    yubiblob_abi_version(void);           /* 4 */
-const char *yubiblob_version(void);
+uint32_t    yubiblob_abi_minor(void);             /* functions added since 4.0 */
+const char *yubiblob_version(void);               /* static */
 const char *yubiblob_last_error_message(void);    /* calling thread's */
 int32_t     yubiblob_last_error_pin_tries(void);  /* -1: unknown */
+bool        yubiblob_touch_cancel_supported(void);
 
 /* Devices */
 yubiblob_status_t yubiblob_devices_list(yubiblob_devices_t **out);
 size_t            yubiblob_devices_count(const yubiblob_devices_t *);
 const yubiblob_device_t *yubiblob_devices_get(const yubiblob_devices_t *, size_t i);
 void              yubiblob_devices_free(yubiblob_devices_t *);
+const char *yubiblob_device_id(const yubiblob_device_t *);
 const char *yubiblob_device_serial(const yubiblob_device_t *);
 uint32_t    yubiblob_device_family(const yubiblob_device_t *);
 const char *yubiblob_device_label(const yubiblob_device_t *);    /* or NULL */
 const char *yubiblob_device_firmware(const yubiblob_device_t *);
 bool        yubiblob_device_has_store(const yubiblob_device_t *);
 
+/* Cancel tokens */
+yubiblob_status_t yubiblob_cancel_token_new(yubiblob_cancel_token_t **out);
+void              yubiblob_cancel_token_cancel(const yubiblob_cancel_token_t *);
+bool              yubiblob_cancel_token_is_canceled(const yubiblob_cancel_token_t *);
+void              yubiblob_cancel_token_free(yubiblob_cancel_token_t *);
+
 /* Sessions */
-yubiblob_status_t yubiblob_session_open(const char *serial /* NULL: the only one */,
+typedef void (*yubiblob_touch_waiting_t)(uint32_t reason, void *user);
+typedef void (*yubiblob_touch_done_t)(void *user);
+yubiblob_status_t yubiblob_session_open(const char *device /* NULL: the only one */,
                                         uint32_t flags, yubiblob_session_t **out);
 void              yubiblob_session_close(yubiblob_session_t *);
 const yubiblob_device_t *yubiblob_session_device(const yubiblob_session_t *);
 yubiblob_status_t yubiblob_session_refresh(yubiblob_session_t *);
 void              yubiblob_session_forget_management_key(yubiblob_session_t *);
-yubiblob_status_t yubiblob_session_set_touch_callbacks(yubiblob_session_t *,
-                      yubiblob_touch_callback_t waiting,
-                      yubiblob_touch_callback_t done, void *user);
-void              yubiblob_session_cancel_touch(yubiblob_session_t *); /* any thread */
+yubiblob_status_t yubiblob_session_set_touch_observer(yubiblob_session_t *,
+                      yubiblob_touch_waiting_t waiting,
+                      yubiblob_touch_done_t done, void *user);
 
 /* The store */
-yubiblob_status_t yubiblob_store_info(yubiblob_session_t *, uint32_t *kind,
-                                      uint32_t *object_count, uint32_t *free_objects);
-yubiblob_status_t yubiblob_list(yubiblob_session_t *, yubiblob_blobs_t **out);
-yubiblob_status_t yubiblob_stat(yubiblob_session_t *, const char *name,
-                                yubiblob_blobs_t **out);           /* a list of one */
+yubiblob_status_t yubiblob_session_store_info(const yubiblob_session_t *,
+                                              yubiblob_store_info_t **out);
+uint32_t    yubiblob_store_info_kind(const yubiblob_store_info_t *);
+uint32_t    yubiblob_store_info_pin_kind(const yubiblob_store_info_t *);
+uint32_t    yubiblob_store_info_object_count(const yubiblob_store_info_t *);
+uint32_t    yubiblob_store_info_free_objects(const yubiblob_store_info_t *);
+void        yubiblob_store_info_free(yubiblob_store_info_t *);
+yubiblob_status_t yubiblob_session_list(const yubiblob_session_t *, yubiblob_blobs_t **out);
+yubiblob_status_t yubiblob_session_stat(const yubiblob_session_t *, const char *name,
+                                        yubiblob_blobs_t **out);   /* a list of one */
 size_t      yubiblob_blobs_count(const yubiblob_blobs_t *);
-const char *yubiblob_blobs_name(const yubiblob_blobs_t *, size_t i);
-/* …_size, _stored_size, _mtime, _generation, _encrypted, _signature */
+const yubiblob_blob_t *yubiblob_blobs_get(const yubiblob_blobs_t *, size_t i);
 void        yubiblob_blobs_free(yubiblob_blobs_t *);
+const char *yubiblob_blob_name(const yubiblob_blob_t *);
+uint64_t    yubiblob_blob_size(const yubiblob_blob_t *);
+uint64_t    yubiblob_blob_stored_size(const yubiblob_blob_t *);
+int64_t     yubiblob_blob_mtime(const yubiblob_blob_t *);       /* Unix seconds */
+uint64_t    yubiblob_blob_generation(const yubiblob_blob_t *);
+bool        yubiblob_blob_encrypted(const yubiblob_blob_t *);
+uint32_t    yubiblob_blob_verdict(const yubiblob_blob_t *);
 
 /* Blobs */
-yubiblob_status_t yubiblob_fetch(yubiblob_session_t *, const char *name,
-                                 const uint8_t *pin, size_t pin_len,
-                                 uint8_t **data, size_t *len);
-yubiblob_status_t yubiblob_fetch_unencrypted(yubiblob_session_t *, const char *name,
-                                 uint8_t **data, size_t *len, yubiblob_signature_t *);
-yubiblob_status_t yubiblob_store(yubiblob_session_t *, const char *name,
-                                 const uint8_t *data, size_t len, uint32_t flags,
-                                 const uint8_t *pin, size_t pin_len);
-yubiblob_status_t yubiblob_remove(yubiblob_session_t *, const char *name, uint32_t flags,
-                                  const uint8_t *pin, size_t pin_len);
-void              yubiblob_buffer_free(uint8_t *data, size_t len);  /* zeroizes */
+yubiblob_status_t yubiblob_session_fetch_unencrypted(const yubiblob_session_t *,
+                      const char *name, yubiblob_unencrypted_t **out);
+const yubiblob_buffer_t *yubiblob_unencrypted_data(const yubiblob_unencrypted_t *);
+uint32_t    yubiblob_unencrypted_verdict(const yubiblob_unencrypted_t *);
+void        yubiblob_unencrypted_free(yubiblob_unencrypted_t *);
+yubiblob_status_t yubiblob_session_fetch(yubiblob_session_t *, const char *name,
+                      uint32_t flags /* none yet: 0 */,
+                      const uint8_t *pin, size_t pin_len,
+                      const yubiblob_cancel_token_t *cancel,   /* or NULL */
+                      yubiblob_buffer_t **out);
+yubiblob_status_t yubiblob_session_store(yubiblob_session_t *, const char *name,
+                      const uint8_t *data, size_t len, uint32_t flags,
+                      const uint8_t *pin, size_t pin_len,
+                      const yubiblob_cancel_token_t *cancel);  /* or NULL */
+yubiblob_status_t yubiblob_session_remove(yubiblob_session_t *, const char *name,
+                      uint32_t flags, const uint8_t *pin, size_t pin_len,
+                      const yubiblob_cancel_token_t *cancel);  /* or NULL */
+const uint8_t *yubiblob_buffer_data(const yubiblob_buffer_t *);
+size_t         yubiblob_buffer_len(const yubiblob_buffer_t *);
+void           yubiblob_buffer_free(yubiblob_buffer_t *);           /* zeroizes */
 ```
 
-- **Conventions kept from ABI 3:**
-  - each function returns a status, and writes its out parameters only on
-    success;
+- **Conventions:**
+  - a function that can fail returns a status, writes its out parameters
+    only on success, and sets the calling thread's last error on
+    failure; no other function touches the last error, and a success
+    doesn't clear it;
+  - getters and `void` functions return no status: on a NULL object, or
+    an index out of range, getters return NULL, 0, false, or
+    `YUBIBLOB_INVALID` (`UINT32_MAX`) for the enum-valued ones (family,
+    kinds, verdict), so a NULL never reads as a valid value; `void`
+    functions do nothing;
+  - out pointers may not be NULL (`YUBIBLOB_ERR_INVALID_ARGUMENT`);
   - each `*_free` accepts NULL;
   - strings are UTF-8 and NUL-terminated;
+  - `yubiblob_buffer_data` is non-NULL for any buffer, even an empty one;
   - unknown flag bits fail with `YUBIBLOB_ERR_INVALID_ARGUMENT`;
   - a panic becomes `YUBIBLOB_ERR_INTERNAL`.
-- **The status and flag values keep their numbers.**  New:
-  `YUBIBLOB_ERR_LIBRARY` (22) and `YUBIBLOB_ERR_PIN_REQUIRED` (23).
-- **Store kinds:** `YUBIBLOB_KIND_STORE` (1: the FIDO2 PIN) and
-  `YUBIBLOB_KIND_LEGACY` (0: the PIV PIN).  Kind 1's old constant name is
-  gone.
+- **Values:** the status and flag values keep ABI 3's numbers; new
+  statuses as in S3.2 (22–25).  `YUBIBLOB_FAMILY_YUBIKEY` (0) and
+  `_ETOKEN_FUSION` (1); `YUBIBLOB_KIND_LEGACY` (0) and `_STORE` (1);
+  `YUBIBLOB_PIN_PIV` (0) and `_FIDO2` (1); `YUBIBLOB_VERDICT_*` with the
+  numbers of `YUBIBLOB_SIGNATURE_*` (0–4); `YUBIBLOB_TOUCH_SELECT` (0)
+  and `_CONFIRM` (1).  Kind 1's old constant name is gone.
+- **The PIN:** `pin` NULL with `pin_len` 0 is the Rust API's `None`; NULL
+  with `pin_len` > 0, or a PIN with a NUL byte, is
+  `YUBIBLOB_ERR_INVALID_ARGUMENT`; a PIN is UTF-8, not NUL-terminated.
+  The table of S3.2 applies.
+- **Cancel tokens:** as `CancelToken`.  Any thread may cancel a token
+  while another thread's call uses it; a call keeps its own reference,
+  so the application may free its token during the call, but not while
+  another of its threads may still cancel it.
+- **Touch callbacks:** as `TouchObserver` (`reason` is
+  `YUBIBLOB_TOUCH_*`); `done` follows every `waiting`; NULL for both
+  removes the observer.
+- **`stat`** returns a list of one, so that every blob object is owned by
+  a list and freed one way.
 - **Removed:** `yubiblob_open` (the `uint32_t` serial), the public
   structs, `yubiblob_set_touch_callback` and
-  `yubiblob_set_touched_callback`, `yubiblob_blob_info_clear` and
-  `yubiblob_last_pin_tries` (renamed).
-- **Lifetimes:** strings and the `yubiblob_device_t *` returned by a
-  getter live as long as the list or the session they came from.
-- **Threads:** one session is used from one thread at a time, except for
-  `yubiblob_session_cancel_touch`, which any thread may call while the
-  session is open.  Different sessions may be used from different
-  threads.
+  `yubiblob_set_touched_callback`, `yubiblob_blob_info_clear`; renamed
+  under the naming rule: `yubiblob_last_error`, `yubiblob_last_pin_tries`,
+  `yubiblob_list_devices`, `yubiblob_open_serial`, `yubiblob_close`,
+  `yubiblob_refresh`, `yubiblob_forget_management_key`, `yubiblob_list`,
+  `yubiblob_stat`, `yubiblob_store_info`, `yubiblob_fetch`,
+  `yubiblob_fetch_unencrypted`, `yubiblob_store`, `yubiblob_remove`.
+- **Lifetimes:** strings, and the `yubiblob_device_t *`,
+  `yubiblob_blob_t *` and `yubiblob_buffer_t *` returned by a getter,
+  live as long as the object they came from; `yubiblob_version()`'s
+  string is static; `yubiblob_last_error_message()`'s lives until the
+  thread's next failing call.
+- **Threads:** one session is used from one thread at a time; a cancel
+  token from any thread.  Sessions may be used from different threads;
+  their calls on one device take turns (S3.2).
+- **No quantum wording** in the header, nor in the doc comments it is
+  generated from.
 
 #### S3.4 Versions and the move
 
-- **Versions:** `yubiblob` 0.8.0 (C ABI 4, soname `libyubiblob.so.0.8`,
-  given by cargo-c); yb-core 0.10.0 (its public types lose `pcsc::Error`,
-  which a 0.x minor version may do); yb 0.10.0.  The header has
-  `#define YUBIBLOB_ABI_VERSION 4`; a program should compare it with
-  `yubiblob_abi_version()` at startup, as KeePassYB does.
+- **Three versions, each with its own role:**
+  - **the ABI**, `YUBIBLOB_ABI_VERSION` 4 and `YUBIBLOB_ABI_MINOR`, the
+    numbers a C program checks: at startup, `yubiblob_abi_version()`
+    must equal the header's, and `yubiblob_abi_minor()` be at least the
+    header's (a library older than the header lacks functions), as
+    KeePassYB does for the major today;
+  - **the shared library's version** follows the ABI (decided
+    2026-12-31): `version = "4.0.0"` in
+    `[package.metadata.capi.library]` gives the soname
+    `libyubiblob.so.4` (checked with cargo-c on Linux, 2026-12-31;
+    macOS: `libyubiblob.4.dylib`), whatever the crate's version.  An
+    added function makes it 4.1.0 and `YUBIBLOB_ABI_MINOR` 1; the next
+    break, ABI 5, `5.0.0`.  `scripts/check-libyubiblob` checks that its
+    major and minor equal the ABI's.  Windows has no versioned name
+    (`yubiblob.dll`);
+  - **the crate's version**, 0.8.0 (`0.8.0-dev` until the release, like
+    the workspace), the Rust API's semver; it is also the pkg-config
+    version and cargo-c's `YUBIBLOB_MAJOR`/`MINOR`/`PATCH` in the header,
+    so the committed header (S3.5) is regenerated at each version change,
+    a release step.
+- **yb-core 0.10.0:** its public types lose `pcsc::Error`; `Context`'s
+  callbacks gain `+ Send`; touch requests and the selection touch take
+  the observer's calls and a cancel token, behind drop guards; the FIDO2
+  device is opened only for an assertion; the management key cache's
+  match with a store is public; the gate becomes a `Mutex` and `Condvar`
+  held across a call's touches; pairing reads the table of devices in
+  use instead of listing them; the simulated PIV device asks the PIN for
+  signing and ECDH, as a YubiKey does.  A 0.x minor version may do
+  all of this.
+- **yb 0.10.0:** its callbacks become `Send` (e.g. `count_touches` in
+  `cli/wizard.rs` takes a `Box<dyn Fn(&str) + Send>`; a test's `Rc<Cell>`
+  becomes an atomic).
 - **KeePassYB:** its wrapper moves to ABI 4 in one keepassyb commit, and
   its CI's `YB_REV` moves to the yb commit that has it.  The two land
   together: the yb commit first, then keepassyb.
@@ -519,25 +829,106 @@ void              yubiblob_buffer_free(uint8_t *data, size_t len);  /* zeroizes 
   - the install docs and crate READMEs drop the `-dev` packages from
     the build prerequisites, and keep the run-time ones (libfido2 for
     stores, pcscd);
-  - the yubiblob README gets "Packaging" (S2.3) and a Rust example;
+  - the yubiblob README gets "Packaging" (S2.3) and a Rust example; the
+    crate's description and keywords cover Rust as well as C;
   - CHANGELOG.
 
 #### S3.5 Tests
 
-- Every existing C-interface test, ported to ABI 4, passes.
-- **Rust tests of the API on the simulated device:**
-  - a snapshot session;
-  - `if_unchanged` giving `ErrorKind::Changed` and writing nothing;
-  - `fetch_unencrypted` without a PIN;
-  - `fetch` with `None` on an encrypted blob giving `Encrypted`;
-  - a write with `None` giving `PinRequired`, nothing written;
+- Every existing C-interface test, ported to ABI 4, passes.  The Rust
+  tests that call the C functions need the `capi` feature
+  (`required-features`); CI's `rust-tests` and `rust-clippy` turn it on
+  (`--features yubiblob/capi` beside `yb/self-test,yb/test-fixture`), so
+  none is skipped silently, and `yb-fido2-emulator`'s yubiblob tests get
+  it through their dev-dependency.
+- **The PIN, on the simulated device (which asks the PIN for signing and
+  ECDH), with the FIDO2 emulator for the store column:**
+  - every row of the table, both columns: `None` where a PIN is needed
+    gives `PinRequired` with no PIN try and no touch; `None` where none
+    is needed succeeds with no FIDO2 traffic (no touch, not even a
+    selection touch); a PIN given there is not used;
+  - an unencrypted blob sealed with its own salt, with the management key
+    held: `PinRequired` without a PIN;
+  - a card on its factory PIN, opened with `allow_default_credentials`:
+    a write with `None` gives `PinRequired`; a PIN given to one call and
+    `None` to the next: the second gives `PinRequired`;
+  - the order of checks: an empty PIN or one with a NUL byte gives
+    `InvalidArgument` with no try spent; a canceled token, `NotFound` and
+    `Corrupted` come before `PinRequired`.
+- **Other API tests on the simulated device:**
+  - a snapshot session; `if_unchanged` giving `Changed`, nothing written;
+  - `fetch_unencrypted` without a PIN, and `Encrypted` on an encrypted
+    blob;
   - `forget_management_key`;
-  - `TouchCanceler` from another thread ending a pending touch with
-    `NoTouch`, nothing written (with the FIDO2 emulator).
-- **An ABI test:** `scripts/check-libyubiblob` checks that the library
-  exports exactly the functions in the header (`nm -D`), so that one
-  can't appear in one without the other.
-- `cargo semver-checks` from here on against `yubiblob` 0.8.0.
+  - a session opened on one thread and used on another;
+  - a call from inside an observer fails with `InvalidArgument`;
+  - snapshot reads send nothing (the APDU log);
+  - `LibraryMissing` mapped to `ErrorKind::Library` (22);
+  - after a failure with status 22–25, a snapshot session's store is the
+    one before the call (no re-read).
+- **Touch and cancel, with the FIDO2 emulator (Linux).**  A test holds a
+  call just before its touch by holding the card lock or the gate.
+  - a token canceled from another thread while the call waits for its
+    touch: `Canceled`, nothing written;
+  - a token canceled before the call starts, and one canceled while the
+    call is held before its touch: `Canceled`, nothing written;
+  - a token canceled after the last touch: the call succeeds, and the
+    next call (another token) is untouched;
+  - a call asking no touch (management key held) with a token canceled
+    during it: it completes;
+  - two sessions on one device: while A waits for its touch, B's read
+    sends nothing to the device until A's touch is over (the emulator and
+    the APDU log, as `etoken_touch_path_tests.rs` does), and B's call
+    with a canceled token ends with `Canceled`; `devices()` meanwhile
+    sends nothing to A's device;
+  - the gate, in yb-core with two emulator devices: A waiting for its
+    touch, B queued at the gate; canceling B's token ends B with
+    `Canceled` and no observer call; A completes on its touch; the gate
+    is held across a selection touch and its confirmation;
+  - a wrong PIN with a canceled token gives `WrongPin`; a touch made
+    after the token was canceled gives `Canceled`, nothing written;
+  - the observer: `done()` after every `waiting()`, on success, wrong
+    PIN, timeout and cancel, with the right `TouchReason`; a panicking
+    observer gives `Internal`, and the device lock, the gate and the
+    process-wide state are free afterwards;
+  - the selection touch (`touch_select` with emulator devices):
+    `waiting(Select)`/`done()` pairing, and a cancel ending it;
+  - the process-wide interrupt gives `Canceled`;
+  - off Linux: `touch_cancel_supported()` is `false`, and a token
+    canceled before the call still ends it.
+- **C tests:**
+  - a cancel token canceled from a second thread (on the emulator, in
+    `yb-fido2-emulator`'s yubiblob tests; `scripts/check-libyubiblob`,
+    on a legacy store, shows only that the call is safe);
+  - every getter on NULL and on an index out of range (enum getters give
+    `YUBIBLOB_INVALID`); `_free(NULL)`;
+  - out parameters untouched on failure; the last error set on failure
+    only, and kept across a success;
+  - the PIN convention (NULL with a length, a NUL byte).
+- **Mappings:** every `ErrorKind`'s `status()` equals its C constant, and
+  every `Verdict`, kind, PIN kind, family and touch reason its C value,
+  exhaustively, so the two can't drift.
+- **Compile-time:** `Session: Send`; the other public types `Send + Sync`;
+  `Error: 'static`.  `Pin` and `Secret`: no `Display` and no `Clone` (doc
+  tests that must fail to compile), and `Debug` shows no content.
+- **Interface checks (G6):**
+  - the generated `yubiblob.h` is kept in the repository
+    (`rust/yubiblob/include/yubiblob.h`, signatures and values), and CI
+    fails if the generated one differs, so that any ABI change shows in
+    review; `scripts/check-libyubiblob` checks that the library exports
+    exactly the functions it declares (`nm -D`), and that the library's
+    version matches the ABI's;
+  - a build without `capi` exports no `yubiblob_` symbol;
+  - the public Rust API names no type of yb-core, `zeroize`, `anyhow` or
+    `p256` (a check of the crate's public items, e.g. with
+    `cargo public-api` or rustdoc's JSON);
+  - `grep -i quantum` finds nothing in `yubiblob.h`.
+- `cargo semver-checks` against `yubiblob` 0.8.0, in CI once 0.8.0 is
+  on crates.io.
+- **By hand,** with the user's go, on the YubiKey 32283437 on Linux:
+  the premise of the legacy column, that the key refuses a signature
+  with its slot key without the PIN; and a fetch and a store canceled
+  during their touch.  Not on the eToken.
 
 ### Order of work
 
@@ -561,8 +952,11 @@ green before the next part is pushed.  One release takes all three: yb
    change other than version and hashes.
 7. The built package's references include libfido2 and pcsclite.
 8. All yb tests, integration tests and the NixOS VM test pass as before.
-9. The hardware runs of S2.5 behave as before.
-10. Every test of S3.5 passes; the ABI test passes.
+9. The hardware runs of S2.5 behave as before; the hand checks of S3.5
+   pass on the YubiKey 32283437.
+10. Every test of S3.5 passes; the interface checks pass; the soname is
+    `libyubiblob.so.4`, and the committed `yubiblob.h` is the generated
+    one.
 11. KeePassYB's CI passes on Linux and macOS against ABI 4.
 12. GitHub CI is green, the Windows check of yb-core and libyubiblob
     included.
@@ -573,23 +967,34 @@ green before the next part is pushed.  One release takes all three: yb
 - **New, 0032 — "yb loads only the libraries it names, from the places
   it documents":** libfido2 and libpcsclite, in S2.2's order; the
   environment is ignored in secure-execution mode.  Regression tests:
-  the search-order tests of S2.5.
+  the search-order tests of S2.5.  (Done with Part 2.)
+- **New, 0033 — "A cancel token ends only the call it was given to,
+  and a canceled call writes nothing."**  Regression tests: S3.5's
+  cancel tests (another thread, before the call, held before the touch,
+  at the gate, after the last touch).
+- **New, 0034 — "libyubiblob uses a PIN only in the call it was given
+  to":** none is kept after the call, and none is used that the caller
+  didn't give (the factory PIN included).  Regression tests: S3.5's PIN
+  table and factory-PIN tests.
+- **New, 0035 — "yubiblob's types never print a PIN or a fetched
+  secret":** `Pin` and `Secret` have no `Display` and no `Clone`, and
+  their `Debug` shows no content (the bytes a `Secret` derefs to are the
+  application's).  Regression tests: S3.5's compile-time and `Debug`
+  tests.
+- **Reworded, 0027 — "No card connection during a touch":** in
+  libyubiblob it holds for the whole process: no session's call and no
+  `devices()`/`open()` sends anything to a device while a touch on it is
+  pending (calls serialized per device, no call talks to another device,
+  devices in use not probed; S3.2, "Threads").  Regression tests: today's,
+  plus S3.5's two-sessions test.
 - Existing invariants (0001 write ordering, 0002 reads never write, the
   store's and mount's ones) are unchanged: their tests run on the new
   layers.
 
 ## Open questions
 
-1. **1.0 now?**  ABI 4 is meant to last.  Release it as 0.8.0 and go to
-   1.0 once KeePassYB and RustPass have used it for a release, or make
-   this release 1.0 (soname `libyubiblob.so.1`)?  Proposed: 0.8.0, then
-   1.0.
-2. **The variable names:** `YB_LIBFIDO2` and `YB_LIBPCSCLITE` at run time,
-   `YB_LIBFIDO2_PATH` and `YB_LIBPCSCLITE_PATH` at build time.  Something
-   else?
-3. **The PIN per call** (S3.2) instead of the `PinSource` callback spec 0065 first drafted.
-   Proposed: per call, simpler for both languages, and the application
-   keeps control of its dialogs.
+None left.
+
 Decided 2026-12-30:
 - spec 0065's former Parts A and C are this spec's Parts 3 and 2; 0065
   refers to it;
@@ -598,7 +1003,39 @@ Decided 2026-12-30:
   built with the feature would no longer start without libfido2 and
   libpcsclite;
 - PC/SC: the `pcsc` crate's wrapper, vendored, over our loader (S2.1);
-- no change may need an edit of the nixpkgs recipe (G3, S2.6).
+- no change may need an edit of the nixpkgs recipe (G3, S2.6);
+- the variable names `YB_LIBFIDO2`, `YB_LIBPCSCLITE` (run time) and
+  `YB_LIBFIDO2_PATH`, `YB_LIBPCSCLITE_PATH` (build time), as implemented
+  in Part 2.
+
+Decided 2026-12-31:
+- the PIN comes with each call (S3.2's table), not through a callback as
+  spec 0065 first drafted: simpler for both languages, and the
+  application keeps control of its dialogs;
+- `Session` is `Send` through yb-core's `Context` (its callbacks gain
+  `+ Send`), with no thread of its own;
+- cancel is a token per operation (`CancelToken`, in the call's
+  options; in C, an argument): a canceled token stays canceled, so a
+  click before the call isn't lost and can't reach another call; it has
+  its own error kind (`Canceled`);
+- ending a pending touch is Linux-only for now (`touch_cancel_supported`):
+  no Mac is available for the hand check that macOS needs;
+- the library serializes calls per device, no call talks to another
+  device, and `devices()`/`open()` don't probe devices in use, so
+  invariant 0027 holds for the whole process;
+- `Changed` stays where spec 0049 finds it (after the PIN and the touch),
+  rather than a second read per save;
+- when a touch request returns, a device error wins over a canceled
+  token, and a canceled token wins over a touch, on every platform;
+- the legacy store needs the PIV PIN for every write (each blob is
+  signed); the FIDO2 device is opened only for an assertion;
+- the shared library's version follows the ABI (soname
+  `libyubiblob.so.4`), independent of the crate's version; the crate is
+  0.8.0, and 1.0 waits until KeePassYB and RustPass have used ABI 4 for
+  a release;
+- since ABI 4 is the break meant to last, it is made as good as
+  possible, after independent reviews (Fable, 2026-12-31), all
+  applied.
 
 ## References
 

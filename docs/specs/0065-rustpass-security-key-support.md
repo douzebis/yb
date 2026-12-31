@@ -224,7 +224,7 @@ impl VaultLocation {
   when the save succeeds.  If it fails, the vault stays unlocked, with the
   error and Retry / Save As a file.
 - The `yubiblob::Session` lives on the worker side (it is `Send`); the UI
-  keeps a `TouchCanceler` (B6).
+  keeps a clone of the operation's `CancelToken` (B6).
 
 ### B5. Saving
 
@@ -261,7 +261,7 @@ impl VaultLocation {
 
 - **The PIN** is asked when first needed (usually the first save), named
   ("FIDO2 PIN of eToken Fusion 433RFL61", "PIV PIN of YubiKey
-  32283437"; `store_info().kind()` says which).  It is kept in memory as
+  32283437"; `store_info().pin_kind()` says which).  It is kept in memory as
   a `yubiblob::Pin` while the vault is unlocked, and passed with each call
   that needs it.  It is forgotten at lock, after a wrong PIN, or when the
   device goes away.  It is never written to settings, sessions or logs.
@@ -273,7 +273,9 @@ impl VaultLocation {
   spec 0056 S2).  On an eToken it adds "If your touch isn't taken, touch
   again." (spec 0063).
 - **Cancel:** the modal has a Cancel button, which calls
-  `TouchCanceler::cancel()`.  The operation then fails with "Cancelled:
+  `CancelToken::cancel()` on the token given to the operation (spec 0066
+  S3.2; a pending touch is ended on Linux only,
+  `touch_cancel_supported()`).  The operation then fails with "Canceled:
   nothing was changed."
 - **The cached management key:** with `cache_management_key`, saves of
   unencrypted vaults take no touch while the device's session lives (spec
