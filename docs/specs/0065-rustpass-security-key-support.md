@@ -117,7 +117,10 @@ once the validation contract (B13) passes locally.
 - **Without the libraries at run time** (G3), the security key entries
   are shown disabled, with yubiblob's message (which library is missing,
   how to install it) as their tooltip and in the status bar.  Vault
-  files work as usual.
+  files work as usual.  `devices()` reports a missing libpcsclite or
+  PC/SC service; with libfido2 alone missing, the entries stay enabled
+  (KDBX 4 vaults read without FIDO2), and the first operation that needs
+  FIDO2 shows the same message (spec 0066 S3.4).
 - The README's build section gains the feature, the run-time needs
   (libfido2 for stores, pcscd on Linux), and the Linux udev note for the
   eToken (yb's `contrib/udev/70-yb-etoken.rules`).  A sandboxed package

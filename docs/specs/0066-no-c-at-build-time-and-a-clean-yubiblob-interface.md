@@ -103,8 +103,10 @@ ordered.**
 - **G7. Several programs at once, defined:** when one security key is
   used at the same time by yb (several processes), by applications on
   the libraries and by a `yb mount`, every combination has a defined
-  outcome (proceeds, waits with a bound, or a named error), and so does
-  each program outside yb (S3.9).  Proved by tests in the style of yb's
+  outcome, and so does each program outside yb (S3.9).  An outcome is:
+  proceeds; waits, at most 90 s for a library call or a mount's
+  operation, and for a yb command until the other program is done or a
+  signal ends it; or a named error.  Proved by tests in the style of yb's
   concurrency tests, end to end included (S3.13).
 
 ## Non-goals
@@ -252,8 +254,8 @@ Fedora, Arch, Homebrew, NixOS) or how to point `YB_LIBFIDO2` at it.
 
 New error variants:
 - in yb-core: `LibraryMissing { library, tried }`;
-- in yubiblob: `ErrorKind::Library`, `YUBIBLOB_ERR_LIBRARY = 22`
-  in C;
+- in yubiblob: `ErrorKind::Unavailable`, `YUBIBLOB_ERR_UNAVAILABLE =
+  22` in C (S3.10), with ABI 4;
 - in the yb CLI: the same text, in the error catalog (spec 0059's style).
 
 #### S2.3 The path recorded at build time
@@ -393,9 +395,10 @@ RustPassYB) after three independent reviews of an earlier design
   to a worker thread), not `Sync` (one thread uses it at a time); every
   other public type is `Send + Sync`.  C states the same rules in words
   (S3.7).
-- **Calls block, with a bound.**  A device call may wait for another
-  program's device call (S3.8), at most 90 s, then `Busy`; a
-  `CancelToken` ends that wait, and the waits for a touch (S3.8).
+- **Calls block, with a bound.**  A library device call may wait for
+  another program (S3.8), at most 90 s, then `Busy`; a `CancelToken`
+  ends that wait, and the waits for a touch.  A yb command waits until
+  the other program is done, with its notice, or until a signal.
   Answers from the session's copy wait for nothing.  A GUI makes its
   device calls on a worker thread.
 - **Every combination of programs has a defined outcome** (S3.9): it
@@ -513,6 +516,8 @@ not depend on `yubiblob`.**
   `PIN_REQUIRED`); a Cancel button (a token; NULL where it has none).
 - Its own mutex stays.  It then never waits for itself; it can wait for
   another program (a mount at a touch), up to 90 s, then `BUSY`.
+- At quit, it cancels the token of a call still waiting, so it doesn't
+  wait up to 90 s; its enum gains statuses 22 to 26.
 - While KeePassYB has a session on a key, `yb format` and the key
   commands refuse to run on that key (S3.9.4).
 
@@ -520,7 +525,7 @@ not depend on `yubiblob`.**
 
 | Spec 0065 | Rust API |
 |---|---|
-| B1: entries disabled when a library is missing | `devices()` fails with `ErrorKind::Unavailable`; its message says what to install |
+| B1: entries disabled when a library is missing | `devices()` fails with `ErrorKind::Unavailable` without libpcsclite or the PC/SC service; its message says what to install.  With libfido2 alone missing, the entries stay enabled (KDBX 4 reads need no FIDO2), and the first call that needs FIDO2 gives `Unavailable` |
 | B3: device picker, vault list | `devices()`, `Session::open(Some(id), …)`, `list()` |
 | B3: KDBX 4 with no PIN; KDBX 3.1 with PIN and touch | `fetch_unencrypted()`; `fetch()` |
 | B3: a locked key | `PinBlocked`, `Replug`, `FewPinAttempts`, `NoCredential`, `NoFido2Access`, then `fetch_unencrypted()` |
@@ -553,6 +558,8 @@ Spec 0065 changes accordingly:
 | `yb fsck`, `yb mount` | yb-core below the session layer, as today | shared |
 | `yb format`, `rotate-management-key`, `management-key set`, `self-test` | yb-core below the session layer, as today | alone |
 | `yb list-readers`, `yb select` | yb-core | none (turns only) |
+| the device picker's blinks | yb-core | none; a blink tries the turn and is skipped when it is busy |
+| shell completion | yb-core | none; it tries the turn and offers nothing when it is busy |
 
 #### S3.5 Sessions and the PIN
 
@@ -570,11 +577,18 @@ Spec 0065 changes accordingly:
   current.
 - **After a failed call:** the copy is unchanged when nothing was
   written; it is read again after a write that failed midway, and after
-  `Changed`.
+  `Changed`.  This changes today's `after_write` (`yubiblob/src/lib.rs:
+  286-305`), which keeps the fresh read for a `NotFound` or `StoreFull`
+  found under the card lock: keeping the old copy is what makes
+  `if_unchanged` exact.
 - **Identity:** each device call first checks that the session's reader
   still holds its device (family and serial), reading that reader only;
   if not, `NoDevice`, and no PIN is sent.  (Today only snapshot sessions
   check, before writes, by listing every device: lib.rs:261-277.)
+- **The paired FIDO2 node:** a store-kind session remembers the device
+  node it paired at its first assertion, as the mount does, and reopens
+  it after checking the serial: a selection touch is asked at most once
+  per session, and `yb fetch` of several blobs asks one, as today.
 - **Use of the device:** from `open` to close, a session holds the
   device's use lock, shared (S3.9).  `open` fails with `Busy` while `yb
   format` or a key command runs on that device.
@@ -612,10 +626,15 @@ Spec 0065 changes accordingly:
 - The library uses only the PIN given to the call, and keeps none.  The
   factory PIN is never used unless the application gives it.
 - **Nothing is held while a program waits for typing:** the PIN is in
-  hand before a device call starts.
+  hand before a device call starts.  So yb prompts before the FIDO2
+  PIN-attempts check, where today the check comes first
+  (`yb-core/src/context.rs:435-438`); the check still comes before any
+  try.
 
-**Room.**  `room_for(name, options)` is the largest content, in bytes
-before compression, that `store(name, …, options)` would fit now:
+**Room.**  `room_for(name, options)` is the largest content that
+`store(name, …, options)` would fit now, stored as is: it uses the
+options' `encrypt` and ignores `compress` (compressed content may fit
+more) and `if_unchanged`:
 
 - it counts the free objects, the device family's object sizes, the
   trailer and the encryption overhead;
@@ -731,8 +750,7 @@ pub type Result<T> = std::result::Result<T, Error>;
   call or a change of the session's settings; `&self` reads the copy.
 - **The cancel token is the last argument of the six device calls,** in
   Rust as in C: each of the six can wait for another program, so each
-  needs it; and `StoreOptions`, which `room_for` also takes, carries
-  nothing that `room_for` ignores.
+  needs it, and the options stay what `room_for` also reads.
 - **`open`:** `None` opens the only device (`NoDevice`, or
   `SeveralDevices`); `Some(s)` takes a `Device::id()` or a bare serial (a
   bare serial matching two families: `SeveralDevices`; an unknown
@@ -849,15 +867,21 @@ void           yubiblob_buffer_free(yubiblob_buffer_t *);         /* zeroizes */
   accepts NULL.  A `yubiblob_device_t *` or `yubiblob_blob_t *` and
   every string are borrowed, and live as long as the object they came
   from.  A buffer is always owned.
-- **Statuses:** a function that can fail returns a status, writes its out
-  parameters only on success, and sets the calling thread's last error
-  on failure.  A success doesn't clear the last error.
+- **Statuses:** `yubiblob_status_t` is an `int32_t`, its values
+  `#define`d (0 is success), so a caller may store it in an `int`.  A
+  function that can fail returns a status, writes its out parameters
+  only on success, and sets the calling thread's last error on failure.
+  A success doesn't clear the last error.  The pointer that
+  `yubiblob_last_error_message()` returns stays valid until the next
+  failing call on that thread.
 - **Getters** return no status.  On NULL or an index out of range:
   NULL, 0, false, or `YUBIBLOB_INVALID` (`UINT32_MAX`) for the
   enum-valued ones.
 - **The PIN:** `pin_len` 0 is "no PIN", whatever `pin` is; NULL with a
   length, or a NUL byte in the PIN, is
-  `YUBIBLOB_ERR_INVALID_ARGUMENT`.  UTF-8, not NUL-terminated.
+  `YUBIBLOB_ERR_INVALID_ARGUMENT`.  UTF-8, not NUL-terminated.  In Rust,
+  "no PIN" is `None`; a call given an empty `Pin` fails with
+  `InvalidArgument`.
 - **Touch callbacks:** NULL for both removes the observer; one NULL is
   simply not called.
 - **Flags and values:**
@@ -896,15 +920,21 @@ void           yubiblob_buffer_free(yubiblob_buffer_t *);         /* zeroizes */
   `DefaultCredentials`, `PinRequired` (S3.10).  So a call that would fail
   for one of these never waits, and a `fetch` that needs no device (an
   unencrypted blob of a legacy store) doesn't either.
-- **Waiting for the turn** ends in one of three ways:
-  - the turn comes: the call goes on;
-  - the call's token is canceled: `Canceled`, nothing done (the token is
-    looked at every 10 ms);
-  - 90 s pass: `Busy`, nothing done.  The longest lawful hold is a
-    selection touch, an assertion and a write: under 90 s.  A longer one
-    means a program that hangs, or one outside the boundary that holds
-    the card (S3.9.6).
-- No fairness is promised among waiters.
+- **Two contracts for waiting:**
+  - **a library call or a mount's operation** waits for the turn and the
+    card at most 90 s in all.  The wait ends in one of three ways: the
+    turn (and the card) come, and the call goes on; the call's token is
+    canceled: `Canceled`, nothing done (the token is looked at every
+    10 ms); or 90 s pass: `Busy`, nothing done.  The longest lawful hold
+    is a selection touch, an assertion and a write: under 90 s.  A longer
+    one means a program that is stopped or hangs, or one outside the
+    boundary that holds the card (S3.9.6);
+  - **a yb command** waits without bound, with its "waiting for another
+    program…" notice (`yb/src/main.rs:97-99`), until the holder is done
+    or a signal ends yb.  A script bounds it with `timeout`.
+- No strict fairness is promised among waiters; the hand-over of S3.9.2
+  keeps a program that takes the turn again and again from starving
+  them.
 - **How it is built** is in S3.9.2: one lock file per user.  On Windows it
   is a mutex inside the process (S3.9.8).
 
@@ -941,7 +971,7 @@ void           yubiblob_buffer_free(yubiblob_buffer_t *);         /* zeroizes */
 
 **What a later version may change without a break.**  The contract is
 only this: device calls block and may wait for one another, at most
-90 s; while a touch request is pending, the user's coordinating programs
+90 s (a library call); while a touch request is pending, the user's coordinating programs
 send nothing else to that device; one session, one thread at a time.  A
 turn per key, later, shortens waits and breaks none of it.
 
@@ -988,47 +1018,94 @@ turn per key, later, shortens waits and breaks none of it.
 
 Every combination of these has a defined outcome: several `yb`
 commands; several applications on libyubiblob or `yubiblob`; one `yb
-mount` per key; one key or two.  "Defined" means one of: proceeds; waits,
-with a bound; a named error.  It also means saying what each program sees
+mount` per key; one key or two.  "Defined" means one of: proceeds; waits
+(at most 90 s for a library call or a mount's operation; for a yb
+command, until the other program is done or a signal ends it); a named
+error.  It also means saying what each program sees
 afterwards.
 
 ##### S3.9.2 The mechanism
 
-**yb's runtime directory,** one per user, mode 0700:
+**yb's runtime directory,** one per user, mode 0700.  It is resolved
+only when a real lock is taken (simulated devices take none unless a
+test opts in, S3.11):
 
-1. `$XDG_RUNTIME_DIR/yb`, when the variable is set (as today);
+1. `$XDG_RUNTIME_DIR/yb`, when the variable is set.  Except in a strict
+   or devmode snap, whose `XDG_RUNTIME_DIR` is its own
+   (`…/snap.$SNAP_INSTANCE_NAME`): there yb uses the parent's,
+   `/run/user/<uid>/yb`, and if the snap's confinement refuses it, every
+   device call fails with `Unavailable` ("security keys aren't supported
+   in this snap");
 2. else `/run/user/<uid>/yb`, when `/run/user/<uid>` exists and belongs
-   to the user (so a cron job or a bare shell joins the user's session);
-3. else `/tmp/yb-<uid>` (macOS; a machine without logind).
+   to the user (a cron job or a bare shell joins the user's session);
+3. else under the home directory from the password database (not
+   `$HOME`, which snaps and builds override):
+   `~/Library/Application Support/yb/run` on macOS,
+   `~/.local/state/yb/run` elsewhere;
+4. else `/tmp/yb-<uid>`, for an account with no usable home (a service).
 
 It must be a directory owned by the user, with no access for others, and
-not a symbolic link.  If it can't be made so, every device call fails
-with `Unavailable`, naming the path: yb doesn't run uncoordinated.
+not a symbolic link.  If it can't be made so, every device call that
+needs a real lock fails with `Unavailable`, naming the path: yb doesn't
+run uncoordinated.  Its files are opened with `O_CLOEXEC`, so an
+application's child process doesn't inherit its locks.
 
-**The locks.**  All are `flock`s on files there, except the card lock:
+**The locks.**  All are `flock`s on files there, except the card lock.
+"Admin" is `yb format`, `rotate-management-key`, `management-key set`,
+and `yb self-test`'s own device work.
 
 | Lock | File | Shared by | Alone for | Waits? | Job |
 |---|---|---|---|---|---|
-| **The turn** | `turn` | nobody | whoever talks to a key, any key, for one device call | yes: 90 s at most, cancelable | no traffic during a touch; one prompt at a time |
-| **Use** (new) | `<family>-<serial>.use` | sessions and a mount, for their whole life | `yb format`, `rotate-management-key`, `management-key set`, `self-test`, for their whole run | no: refused at once | nobody's store or keys change under an open session |
+| **The turn** | `turn` | nobody | whoever talks to a key, any key, for one device call | a library call or a mount's operation: 90 s at most, cancelable; a yb command: until the holder is done, or a signal | no traffic during a touch; one prompt at a time |
+| **Waiters' mark** (new) | `turn.next` | the waiters for the turn, while they wait | a taker's check that nobody waits, without waiting | never | hand-over of the turn (below) |
+| **Use** (new) | `<family>-<serial>.use` | sessions, a mount, yb's data commands and `yb fsck`, for their life | admin, for its device work | no: refused at once | nobody's store or keys change under an open session |
 | **Mount** (today's) | `<family>-<serial>.mount` | nobody | one `yb mount`, for its life | no | one mount per key; names the mount in messages |
 | **Changes** (today's) | `<family>-<serial>.changes` | readers of the counter | each increment, briefly | briefly | a mount learns of others' writes |
-| **The card lock** (today's, spec 0048) | PC/SC, in pcscd | nobody | each command, whole read and write pass | yes, unbounded | serializable writes; the one lock that programs outside honor |
+| **The card lock** (today's, spec 0048) | PC/SC, in pcscd | nobody | each command, whole read and write pass | a library call or a mount's operation: within its 90 s, cancelable (below); a yb command: until the card is free, with its notice | serializable writes; the one lock that programs outside honor |
 
-**Two rules for all of yb-core,** not only the session layer:
+**Rules for all of yb-core,** not only the session layer:
 
-1. **Everything sent to a device is sent inside the turn.**
-   - The session layer's calls and the mount's operations take the turn
-     for their whole device work.
-   - Any other yb-core code takes it at yb-core's two doors to a device:
-     a PIV connection (one command, or one sequence under the card
-     lock) and an open FIDO2 device.  So `yb fsck` and the format
-     commands take turns too, exchange by exchange, with no change to
-     their code.
-   - The turn is reentrant for the thread that holds it.
+1. **Everything sent to a device is sent inside the turn.**  The session
+   layer's calls and the mount's operations take the turn for their whole
+   device work.  Any other code takes it at yb-core's doors to a device:
+   - every PC/SC connection, where it takes the card lock
+     (`piv/session/transport.rs:274-293`).  This covers `HardwarePiv`,
+     the free-memory measure (`nvm.rs:43`) and the eToken's blink;
+   - an open FIDO2 device (`fido2/mod.rs:220-247`);
+   - eToken recovery (`piv/recovery.rs`, run from discovery,
+     `piv/hardware.rs:140-159`, :286);
+   - the raw serial probe on a FIDO2 node (`fido2/pairing.rs:77-88`);
+   - the blink loops (`piv/hardware.rs:845-915`, :919-930), which run on
+     their own threads.
+
+   The turn is reentrant for the thread that holds it, and `Turn` is not
+   `Send`.  Two takers never wait: a blink tries the turn and skips that
+   blink when it is busy, and shell completion (`yb/src/complete.rs`)
+   tries it and offers nothing when it is busy.  PC/SC's reader list is
+   not a door: it sends nothing to a card, and the mount reads it every
+   idle second.  `yb-core/src/bin/nvm_frag_test.rs` is a development
+   tool, outside the boundary.
 2. **No FIDO2 device is open outside the turn,** and none while a program
    waits for typing.  A device is opened for an assertion or a selection
-   touch, and closed before the turn is given up.
+   touch, and closed before the turn is given up.  A session remembers
+   the device node it paired, as the mount does, and reopens it after
+   checking its serial, so a later call asks no selection touch again.
+3. **libfido2's own lock** (Linux).  libfido2 1.17 takes an exclusive
+   `flock` on the device node when it opens it, retrying for about 21 s,
+   and keeps it until it closes the device (read from its binary;
+   checked on hardware first, S3.14):
+   - yb probes that lock before it opens the FIDO2 side, and before PIV
+     work on an eToken (S3.9.6).  It releases its probe before
+     `fido_dev_open`, so libfido2 never waits on yb's own probe;
+   - an open that loses a race after the probe ends with libfido2's
+     error after its retries; yb maps it to `Busy`;
+   - the nodes probed: the session's node when it is known; during
+     pairing, each candidate.  A candidate locked by another program is
+     left out; if no candidate is left, the call gives `Busy`;
+   - if the hardware check shows that the lock doesn't last while the
+     device is open, the probe and that cause of `Busy` go, S3.9.6's two
+     rows read "not detected", and rule 2 still stands: it orders yb's
+     own programs.
 
 **How the turn is built.**
 
@@ -1037,51 +1114,102 @@ with `Unavailable`, naming the path: yb doesn't run uncoordinated.
   another even inside one process, so the same lock orders threads and
   processes: **one mechanism for both.**
 - It is taken without blocking, every 10 ms, so that the taker can look
-  at its token and at its 90 s.
+  at its token and at its bound.
 - After taking it, the taker checks that the path still names the file
   it locked (a cleaner may have removed it), else it starts over.
 - The kernel releases it when its holder dies, however it dies.  A
-  holder that hangs keeps it: the others get `Busy` after 90 s.
+  holder that is stopped or hangs keeps it: a library call or a mount's
+  operation behind it gets `Busy` after 90 s; a yb command waits, with
+  its notice.
+- **Hand-over.**  A waiter holds `turn.next` shared while it polls, and
+  releases it once it has the turn.  A taker that released the turn less
+  than 50 ms ago first tries `turn.next` alone, without waiting.  If that
+  fails, someone waits, and the taker sleeps two poll periods before its
+  first try.  So a program that takes the turn again and again (a door
+  crossed per exchange, a loop of calls) lets waiters in, and a stopped
+  waiter costs it 20 ms and blocks nobody.
+- **A touch in progress is recorded.**  While a holder waits for a touch,
+  the `turn` file says which device and since when (`CLOCK_MONOTONIC`,
+  which processes share); the holder clears it after.  A taker that
+  finds a record left by a dead holder waits until 30 s after its start
+  before any PIV work on that eToken, so the abandoned request has
+  ended; on a YubiKey it goes on at once.
 
-**The order of locks** is always: use (at `open`, never waited for),
-then the turn, then the card lock; the counter's lock inside.  Nothing
-waits while holding a lock that comes later, so nothing can deadlock.
+**The card lock, bounded for the libraries and the mount.**  PC/SC has
+no timed transaction.  A library call or a mount's operation begins its
+transaction on a helper thread, one per reader, and waits for it with
+the rest of its 90 s and its token: then `Busy` or `Canceled`.  The
+helper sends nothing: it connects, begins the transaction, ends it and
+disconnects; a later call on that reader reuses a pending helper.  yb's
+commands wait on their own thread, without bound, with their notice.
+
+**The order of locks** is the turn, then the card lock; the counter's
+lock inside.  The use lock is only tried, never waited for, so it has no
+place in the order.  Nothing waits while holding a lock that comes
+later, and inside the boundary the card's holder always holds the turn:
+nothing can deadlock.
 
 **The use lock.**
 
 - `open` takes it shared, right after it has found its device and before
   it reads the store; the session keeps it to its close.  A mount takes
-  it shared too, beside its mount lock.
-- A format or key command takes it alone, without waiting, before it
-  sends anything, and keeps it for its whole run.
+  it shared beside its mount lock; yb's data commands and `yb fsck` take
+  it shared for their run.
+- Admin takes it alone, without waiting, before it changes anything (yb
+  lists and probes devices first), and keeps it for its device work.
+  `yb self-test` holds it alone only around its own device work (the
+  reset and the credentials, the legacy format, the free-memory
+  measures, the last reset) and holds nothing while its child processes
+  run.  If it can't take it again for the last reset, it stops with its
+  "state preserved" message.
 - So each side excludes the other, and neither waits:
-  - the command finds sessions: it refuses, "YubiKey 32283437 is in use
-    by another program (a yb mount, or an application): close it
-    first", naming the mount when there is one;
-  - `open` finds the command: `Busy`, "yb is setting this security key
-    up (format or key change)".
+  - admin finds a user: it refuses, "this security key is in use by
+    another program (mounted at ~/yb, or an application): close it
+    first".  The message names the mount point when there is one, and
+    no serial (invariant 0011);
+  - `open` finds admin: `Busy`, "yb is setting this security key up
+    (format or key change)", for as long as admin runs.
 - A program that dies releases it.  An application that keeps a session
   on a key it no longer sees keeps the lock until it closes the session;
   the message says to close the application.
 
+**A protocol for ABI 4's life.**  The directory's rules, the files'
+names and the lock modes above are a protocol between programs released
+at different times: yb, the libyubiblob inside KeePassYB, the crate
+inside RustPassYB.  They don't change within ABI 4.  Growth keeps
+today's takers excluded: a turn per key, for instance, becomes `turn`
+taken shared plus `<family>-<serial>.turn` alone, which a taker of `turn`
+alone still excludes.  A change that breaks the protocol is a new ABI.
+
 ##### S3.9.3 The boundary
 
-**Programs coordinate when they use this release of yb-core and see the
-same runtime directory.**
+**Programs coordinate when they follow the protocol of S3.9.2 (this
+release of yb-core or later, within ABI 4) and see the same runtime
+directory.**
 
 | Program | Coordinates? | Why |
 |---|---|---|
 | yb, KeePassYB, RustPassYB, a mount, of one user | yes | same directory |
-| The same user's cron job or bare shell | yes | rule 2 or 3 of the directory |
+| The same user's cron job or bare shell | yes | rules 2 to 4 of the directory |
 | Another user (`sudo yb …` included) | no | another directory |
-| A sandboxed application (Flatpak, Snap, a container) | only if the sandbox shares the directory: for Flatpak, `--filesystem=xdg-run/yb:create` | else it sees a private, empty one |
+| A Flatpak | only if it shares the directory (`--filesystem=xdg-run/yb:create`) | detected: see below |
+| A strict or devmode snap | if the confinement lets it use `/run/user/<uid>/yb`; else `Unavailable` | rule 1 of the directory |
+| A classic snap | yes | it keeps the user's `XDG_RUNTIME_DIR` |
+| Another container | not detected | a private directory looks like the shared one |
 | An older yb or libyubiblob | no | it takes no turn and no use lock |
 | ykman, SafeNet Authentication Client, OpenSC, gpg, a browser, ssh | no | not yb |
 
-- **A sandbox without the directory is not detected:** the application
-  can't tell a private directory from the shared one.  It is a packaging
-  rule, like the udev rule, written in the README's "Packaging" and
-  checked in the Flatpak manifests of the two applications.
+- **A Flatpak is detected** by `/.flatpak-info`, which flatpak writes
+  from the sandbox's context.  Whether that file also tells that the
+  directory is shared is confirmed during the implementation, by one run
+  of `flatpak run --filesystem=xdg-run/yb:create APP cat /.flatpak-info`
+  recorded in this spec.  If it does, a Flatpak without the grant gets
+  `Unavailable` with the packaging hint; if it doesn't, the row reads
+  "not detected", like another container's.
+- **Today's packages:** KeePassYB's `snap/snapcraft.yaml` is strict with
+  no PC/SC plug, so security keys don't work in that snap anyway; neither
+  application has a Flatpak manifest.  The packaging rule goes into the
+  yubiblob README.
 - `sudo yb` is documented as "run yb as yourself".
 - Programs outside the boundary get the outcomes of S3.9.6.
 
@@ -1091,22 +1219,32 @@ A and B are programs inside the boundary: any mix of yb commands,
 applications and a mount.  The cell is what happens to B.
 
 "A device call" is any of the six, a yb data command's, or a mount's
-operation that reaches the key.  "Admin" is `yb format`,
-`rotate-management-key`, `management-key set` or `self-test`.
+operation that reaches the key.  "Admin" is as in S3.9.2.  "Waits"
+means: a library call or a mount's operation waits at most 90 s in all
+(then `Busy`, or `EBUSY` for a mount) and its token ends the wait; a yb
+command waits until A is done, with its notice, or until a signal ends
+it.
 
 | A is… | B asks its copy (or a mount serves from memory) | B makes a device call | B starts admin on A's key |
 |---|---|---|---|
 | **idle, a session open** (answering from its copy) | proceeds | proceeds | refused at once: "in use" |
+| **at yb's device picker** (blinking the keys, before any lock) | proceeds | proceeds: a blink holds the turn for one blink, under a second, and is skipped while the turn is busy | proceeds, taking turns |
 | **in a whole read** (`devices`, `open`, `refresh`, a mount's re-read) | proceeds | waits, one or two seconds per device read; cancelable | refused at once if A has a session or a mount on that key; else proceeds, taking turns |
 | **waiting for the user's PIN** | proceeds | proceeds: A holds no lock but use | refused at once if A has a session or a mount |
-| **waiting for a touch** | proceeds | waits for the touch to end: 30 s at most, 60 s if A also asked a selection touch; cancelable; then proceeds | refused at once (A has a session or a mount) |
-| **writing** | proceeds | waits, seconds; cancelable; then proceeds on the new state (S3.9.5) | refused at once |
-| **running admin on the key** | can't happen: A runs only when the key has no session | `open` on that key: `Busy` at once.  `devices`: proceeds between A's exchanges, and may show the key without a store meanwhile | refused at once |
+| **waiting for a touch** | proceeds | waits for the touch to end: 30 s at most, 60 s if A also asked a selection touch; then proceeds | refused at once (A has a session or a mount) |
+| **writing** | proceeds | waits, seconds; then proceeds on the new state (S3.9.5) | refused at once |
+| **running admin on the key** | can't happen: A runs only when the key has no session | `open` on that key: `Busy` at once, for as long as A runs.  `devices`: proceeds between A's exchanges (the hand-over, S3.9.2), and may show the key without a store meanwhile | refused at once |
 
 Rules that complete the table:
 
-- **Every wait ends within 90 s,** with `Busy` if the turn didn't come.
-  For a mount, the request fails with `EBUSY`.
+- **Every wait of a library call or a mount's operation ends within
+  90 s,** with `Busy` (`EBUSY`) if the turn or the card didn't come.  A
+  yb command's wait ends when the holder is done or a signal ends it;
+  without a terminal (cron, a script), the script bounds yb with
+  `timeout`, as it already must for the card lock (spec 0048).
+- **Ctrl-C during a yb command's wait** takes the signal's default
+  action, as during the card wait today (`yb/src/main.rs:61-79`): yb
+  ends, having changed nothing, without its "interrupted" line.
 - **Two keys:** the first two columns are the same when B works on
   another key, since the turn is one for all keys: B waits for A's touch
   on the other key.  Admin on another key proceeds, taking turns.
@@ -1114,7 +1252,7 @@ Rules that complete the table:
   keys wait for that exchange, as for any holder of the turn.
 - **Two threads of one process** are two programs of this table.
 - **Nobody waits while holding the turn,** except for the card lock when
-  a program outside the boundary holds it (S3.9.6).
+  a program outside the boundary holds it (S3.9.6), or for a touch.
 
 ##### S3.9.5 What a program sees afterwards
 
@@ -1137,18 +1275,19 @@ named error, or documented with its consequence.
 
 | Outside program, and what it does | What yb does | Outcome |
 |---|---|---|
-| **Holds the card** (a PC/SC transaction: any PC/SC program, another user's yb) | Waits for the card lock, holding the turn.  yb says so after 1 s; a library is silent. | Proceeds when the card is free; no bound.  Coordinating programs behind it get `Busy` after 90 s. |
-| **Holds the reader exclusively** (gpg's scdaemon without sharing) | Detected: PC/SC refuses the connection. | `Busy`, at once, nothing sent. |
+| **Holds the card** (a PC/SC transaction: any PC/SC program, another user's yb, OpenSC with a held login) | Waits for the card lock, holding the turn: a library call or a mount's operation on a helper thread (S3.9.2); a yb command on its own thread, saying so after 1 s. | A library call or a mount's operation: proceeds when the card is free, else `Busy` (`EBUSY`) within its 90 s, or `Canceled`.  A yb command: proceeds when the card is free.  Coordinating programs behind the holder of the turn wait as the matrix says. |
+| **Holds the reader exclusively** (gpg's scdaemon without sharing) | Detected: PC/SC refuses the connection. | A session's call: `Busy`, nothing written.  `devices()` doesn't list the key (its serial can't be read), and `open` of its id gives `NoDevice`, as today. |
 | **Writes store objects** (another user's yb, an older yb, `ykman piv objects import`) | Its writes and yb's are ordered by the card lock.  yb's writes plan from a read under that lock. | A session: as S3.9.5's first row.  A mount: at its next whole read (its own commit, a counted write, or SIGUSR1), since such a writer may not count its writes. |
 | **Formats the store** (another user's yb, an older yb) | Detected at the next write, under the card lock. | A session: `Changed`, the copy read again, or `NoStore` if there is none now.  A mount: its commits fail with `EIO`. |
 | **Changes the management key** (ykman; another user's `yb management-key set`) | Detected: the card refuses the key the session holds. | A session: `Tampered`, the key dropped.  After `refresh`, a call with the PIN works if the store was rewrapped by yb, and gives `Tampered` again otherwise (a reset, or a key changed without yb).  A mount: writes refused until unmount (spec 0062 S8a). |
 | **Changes the PIN** (ykman, SafeNet Authentication Client) | Not preventable. | `WrongPin` for the old PIN, a try spent on a value the user gave.  A mount drops its PIN and asks again (spec 0062 S8a). |
-| **Has the FIDO2 side open through libfido2** (ssh, pam-u2f, an older yb for a whole command, an older `yb mount` for its whole life) | Detected on Linux: before it opens the FIDO2 side, yb tries libfido2's lock on the device node.  On an eToken it does so before any PIV exchange too. | `Busy`, at once, nothing sent.  On an eToken this designs the lock-up out for such programs: yb sends no PIV command while one of them may be waiting for a touch. |
-| **Waits for a touch without that lock** (a browser's WebAuthn) on a **YubiKey** | Not detected.  PIV traffic is harmless there.  A FIDO2 request of yb's collides with it. | yb's PIV work proceeds.  yb's assertion fails (`NoFido2Access` or `NoTouch`), nothing written; the browser's request may fail instead. |
+| **Has the FIDO2 side open through libfido2** (ssh, pam-u2f, an older yb for a whole command, an older `yb mount` for its whole life) | Detected on Linux, if the hardware check confirms libfido2's lock (S3.9.2 rule 3): before it opens the FIDO2 side, yb probes that lock on the device node; on an eToken it does so before any PIV exchange too.  If the check doesn't confirm it: not detected. | Confirmed: `Busy`, nothing written; on an eToken yb then sends no PIV command while such a program may be waiting for a touch.  Not confirmed: as the next two rows. |
+| **Waits for a touch without that lock** (a browser's WebAuthn) on a **YubiKey** | Not detected.  PIV traffic is harmless there.  A FIDO2 request of yb's collides with it. | yb's PIV work proceeds.  yb's assertion fails (`NoFido2Access`, `NoTouch`, or `Internal` for a libfido2 code yb doesn't know), nothing written; the browser's request may fail instead. |
 | The same on an **eToken** | Not detectable, and not yb's doing: pcscd's own poll locks the token up after a few seconds (spec 0063), with or without yb. | The token is locked up.  yb's next listing recovers it with yb's udev rule, or says `Replug` (spec 0064). |
 | **Sends PIV commands during yb's touch** on an eToken (pcscd's poll, SafeNet, another user's yb) | yb's cycles (Linux): each such command is answered within 2.0 s. | No lock-up.  That program is slow for the length of the touch.  Off Linux there are no cycles: unverified, as spec 0063 says. |
 | **A yb before 0.8.2 waits for a touch** on an eToken | It has no cycles. | As the browser case: locked up, then spec 0064. |
-| **A process killed during a touch** (any program) | The kernel frees its locks.  On an eToken the abandoned request ends at the token's 30 s. | yb's next listing waits for it or recovers the token (spec 0064); a YubiKey just goes on. |
+| **A coordinating process killed during a touch** | The kernel frees its locks; the `turn` file still records the touch (S3.9.2). | The next taker waits until 30 s after the touch began before PIV work on that eToken, then goes on; a YubiKey goes on at once. |
+| **Another process killed during a touch** (outside the boundary) | Not detected: the abandoned request ends at the token's 30 s. | On an eToken, a PIV command sent meanwhile can lock the token up; yb's next listing recovers it or says `Replug` (spec 0064).  A YubiKey just goes on. |
 
 ##### S3.9.7 `yb mount`
 
@@ -1156,10 +1295,12 @@ named error, or documented with its consequence.
   life.  So the four admin commands refuse while it runs, as today, and
   the message still names its mount point and process.
 - **Serving from memory** takes no turn and waits for nothing.
+- **Its start-up** (`yb mount` pairing, asking the PIN, the first whole
+  read) is a yb command: it waits without bound, with its notice.
 - **Each operation that reaches the key** (a whole read after the counter
   moved, a first read with its touch, a commit) takes the turn for its
-  device work.  If the turn doesn't come in 90 s the request fails with
-  `EBUSY`.  The mount serves one request at a time, so its other
+  device work.  If the turn or the card doesn't come in 90 s the request
+  fails with `EBUSY`.  The mount serves one request at a time, so its other
   requests wait behind that one, as they do behind a touch today.
 - **Its PIN prompt** (after a refused PIN, spec 0062 S8a) holds no turn:
   the operation gives its turn up before the mount asks, and takes a new
@@ -1219,14 +1360,21 @@ named error, or documented with its consequence.
 | 23 | `PinRequired` | the table of S3.5 says PIN and none was given |
 | 24 | `Canceled` | the call's token; nothing written |
 | 25 | `Unsupported` | a store (not a legacy one) on Windows |
-| 26 | `Busy` | another program is in the way; nothing was sent or written; try again when it is done |
+| 26 | `Busy` | another program is in the way; nothing was written; try again when it is done |
 
-**`Busy` has four causes,** told apart by the message:
+**`Busy` has five causes,** told apart by the message:
 
 - the turn didn't come in 90 s;
+- the card didn't come in what was left of the 90 s (a program outside
+  holds it);
 - `open`: yb is formatting the key or changing its keys;
 - a program outside the boundary holds the reader exclusively;
-- a program outside the boundary has the key's FIDO2 side open (Linux).
+- a program outside the boundary has the key's FIDO2 side open (Linux,
+  if the hardware check confirms libfido2's lock), found by the probe or
+  by an open that lost the race.
+
+"Nothing was written": a `Busy` met after the identity check or a touch
+comes after traffic, never after a write.
 
 **Order of checks** for `fetch`, `store` and `remove`:
 
@@ -1234,8 +1382,10 @@ named error, or documented with its consequence.
 2. a token already canceled: `Canceled`;
 3. from the copy, at once: `Unsupported`; `NotFound`; `Corrupted` (a
    fetch); `StoreFull` (a store); `DefaultCredentials`; `PinRequired`;
-4. the turn: `Canceled` or `Busy` while waiting;
-5. the device: `NoDevice` or `CardRemoved`; `Busy` (a program outside);
+4. the runtime directory, when the call needs a real lock:
+   `Unavailable`; then the turn: `Canceled` or `Busy` while waiting;
+5. the device: `Unavailable` (no PC/SC library or service); `NoDevice`
+   or `CardRemoved`; `Busy` (a program outside);
    then, for a store that needs an assertion, `Unavailable`,
    `NoFido2Access`, `FewPinAttempts`, the touches, `WrongPin` and the
    like, `Tampered`; then, for a write, under the card lock, `Changed`,
@@ -1264,10 +1414,15 @@ use lock) and `NoStore`.
 **New: the locks,** in `yb_core::runtime` (beside the two files it has).
 
 ```rust
-pub fn runtime_dir() -> Result<PathBuf>;           // S3.9.2's three rules, checked
-pub struct Turn { .. }                             // released on drop; reentrant per thread
+pub fn runtime_dir() -> Result<PathBuf>;           // S3.9.2's four rules, checked
+pub struct Turn { .. }                             // released on drop; reentrant per thread; not Send
 impl Turn {
-    pub fn take(cancel: Option<&Cancel>) -> Result<Turn>;   // Canceled, or Busy after 90 s
+    pub fn take(wait: Wait, cancel: Option<&Cancel>) -> Result<Turn>;
+        // Wait::Bounded(d): Canceled, or Busy after d (90 s; shorter in tests)
+        // Wait::Unbounded: a yb command, with its notice
+        // Wait::Never: a blink, shell completion (Busy at once)
+    pub fn touch_started(&self, device: &str);     // the record of S3.9.2
+    pub fn touch_ended(&self);
 }
 pub struct Use { .. }                              // released on drop
 impl Use {
@@ -1312,8 +1467,15 @@ It holds, once:
 - the identity check; the use lock; the device's registration for the
   change counter;
 - the sequences for both store kinds (today in lib.rs and in yb's
-  commands), each inside one turn;
-- the memory check before writing (today in `yb/src/cli/store.rs`);
+  commands), each inside one turn, with what surrounds a legacy write
+  today: the default-credentials policy (`enforce_default_policy`), the
+  slot key's check (`check_slot_key`), the pending repairs under the card
+  lock (`complete_pending_repairs`) (`yubiblob/src/lib.rs:1451`,
+  :1473-1488);
+- the memory check before writing (today in `yb/src/cli/store.rs`), with
+  a batch form for `yb store`'s all-or-nothing check over several files
+  (`yb/src/cli/store.rs:266-292`);
+- the paired FIDO2 node, remembered (S3.5);
 - the cancel rule;
 - `kind_of`, used for `ErrorKind` and for yb's exit statuses.
 
@@ -1321,9 +1483,12 @@ It holds, once:
 
 | Change | Where | Why |
 |---|---|---|
-| The runtime directory's three rules and its checks | `runtime.rs:54-65` | Coordination without `XDG_RUNTIME_DIR` (macOS, cron). |
-| The two doors take the turn: a PIV connection, an open FIDO2 device | `piv/hardware.rs:181-236`, :252-282; `fido2/mod.rs:220-247` | Rule 1, for code that isn't rewritten.  Simulated devices take it only when a test asks, as for the change counter (`runtime.rs:152-153`), so the tests that interleave clients by hand keep working. |
-| Before opening the FIDO2 side, and before PIV work on an eToken: try libfido2's lock on the device node (Linux) | `fido2/mod.rs`, `piv/hardware.rs`; the node is found as `piv/recovery.rs` finds it | `Busy` for a program outside that holds it (S3.9.6). |
+| The runtime directory's four rules and its checks, resolved only when a real lock is taken; files opened `O_CLOEXEC` | `runtime.rs:54-76` | Coordination without `XDG_RUNTIME_DIR` (macOS, cron, snaps); fixture tests need no directory (nixpkgs runs them without one, `nixpkgs/pkgs/by-name/yb/yb/package.nix:38-43`). |
+| The doors take the turn: every PC/SC connection where it takes the card lock, an open FIDO2 device, eToken recovery, the raw serial probe, the blink loops (`Wait::Never`) | `piv/session/transport.rs:274-293`; `fido2/mod.rs:220-247`; `piv/recovery.rs`, `piv/hardware.rs:140-159`, :286; `fido2/pairing.rs:77-88`; `piv/hardware.rs:845-930` | Rule 1, for code that isn't rewritten. |
+| On simulated devices the turn, the use lock and the counter are off unless the test opts in: in process, by installing the scheduler; across processes, by a variable of `test-fixture` builds with a private `XDG_RUNTIME_DIR` | `runtime.rs`, `piv/lock.rs` | The existing suites run in parallel on one simulated serial, in the developer's own directory: real locks by default would queue them behind the developer's touches. |
+| The card lock taken on a helper thread for library calls and the mount, one per reader, bounded and cancelable (S3.9.2) | `piv/session/transport.rs:274-293` | No unbounded wait in a library call. |
+| Before opening the FIDO2 side, and before PIV work on an eToken: probe libfido2's lock on the device node (Linux), released before `fido_dev_open`; an open that loses the race maps to `Busy` | `fido2/mod.rs:85` (today `Other`, so `Internal`), `piv/hardware.rs`; the node is found as `piv/recovery.rs` finds it | `Busy` for a program outside that holds it (S3.9.6).  Dropped if the hardware check doesn't confirm the lock. |
+| Pairing's rules for several candidates, with locked candidates left out, as a pure function with unit tests, as `decide` has | `fido2/pairing.rs:253-261`, :302-343 | S3.9.2 rule 3. |
 | `Context`'s FIDO2 session asks the PIN before it opens the device | `context.rs:429-440` | Rule 2: nothing open while waiting for typing. |
 | The four callbacks gain `+ Send` | `context.rs:195-208` | `Session: Send`.  The other fields are already `Send` (checked: `PivBackend: Send + Sync`, `piv/mod.rs:139`; `FlashHandle: Send`, :36). |
 | A `Protection` over the cached management key alone | `orchestrator/` | No FIDO2 device is opened where the table says "none".  The existing FIDO2 protection type stays. |
@@ -1333,9 +1498,12 @@ It holds, once:
 | A typed error for "formatted again" | `orchestrator/mod.rs:199-214` | `Changed`, then the copy read again. |
 | PC/SC's sharing violation gets a kind | `errors/mod.rs:109` | `Busy`. |
 | The simulated PIV device asks the PIN for signing and ECDH | `piv/virtual_piv.rs:632-680` | The legacy column can be tested. |
-| The tests' scheduler also sees the turn, the use lock, FIDO2 exchanges and touches: `CardScheduler` gains provided methods, the real locks being the default | `piv/lock.rs:51-67`; `runtime.rs` | The seeded fuzzer, extended (S3.13.1). |
+| The tests' scheduler also sees the turn, the use lock, FIDO2 exchanges and touches: `CardScheduler` gains provided methods; it is installed by a test | `piv/lock.rs:51-67`; `runtime.rs` | The seeded fuzzer, extended (S3.13.1). |
+| A `SimulatedLock` for the virtual eToken, as the virtual YubiKey has | `piv/virtual_etoken.rs`; `piv/lock.rs` | The fuzzer and the shared fixture on both families. |
+| The FIDO2 emulator started without a serial goes through `decide`, so the selection touch can be tested | `fido2/pairing.rs:245-248`, :293-300 | `TouchReason::Select`, its `done()`, cancel during it, the 60 s cell. |
 | `YB_FIXTURE` shared by several processes at once (today: one after another): one file, locked by each connection | `piv/virtual_piv.rs`, `piv/virtual_etoken.rs`; `test-fixture` only | End-to-end tests with several processes (S3.13.3). |
-| An event trace to `YB_TRACE_FILE`: the turn, the use lock, touches, each exchange's kind and time, no content | `runtime.rs`, the two doors; `self-test` feature only | The end-to-end checker, in CI and on a real key (S3.13.3). |
+| An event trace to `YB_TRACE_FILE`: the turn, the use lock, touches, each exchange's kind and time.  No content, serial, reader name or path (devices as ordinals); ignored in secure-execution mode; opened `O_APPEND`, `O_CLOEXEC`, `O_NOFOLLOW`, one write per event; `CLOCK_MONOTONIC` times; "taken" written after taking, "released" before releasing | `runtime.rs`, the doors; a yb-core feature `trace`, turned on by yb's `self-test` (so it ships in yb), off in libyubiblob and `yubiblob` | The end-to-end checker, in CI and on a real key (S3.13.3). |
+| The turn's off-switch for the negative end-to-end run | a variable read only in `test-fixture` builds | Never in a released binary (`scripts/check-release-workflow`). |
 
 **What doesn't change:** the gate; the process-wide `cancel_touch()` and
 yb's signal handlers; pairing's rules; the store's formats; the card
@@ -1348,12 +1516,20 @@ finds no touch state to restore.
 - its callbacks become `Send` (`main.rs:198`, :211; `cli/wizard.rs:500`);
 - `ls`, `fetch`, `store` and `rm` move onto the session layer (S3.3).
   Their flags, messages and exit statuses stay;
-- the four admin commands take the use lock alone (`mount_guard`,
-  `main.rs:261-284`, which today tries the mount lock only); `yb fsck`
-  takes it shared;
-- `yb mount` takes the use lock shared, takes a turn per operation,
-  gives it up before its PIN prompt, and opens its FIDO2 device per
-  assertion (`cli/mount/mod.rs:740`, :771; `cli/mount/fs.rs:53`);
+- the admin commands take the use lock alone (`mount_guard`,
+  `main.rs:261-284`, which today tries the mount lock only), before they
+  change anything; `yb self-test` only around its own device work
+  (S3.9.2); `yb fsck` and the data commands take it shared.  Their
+  refusal names no serial (invariant 0011; `main.rs:276` names one
+  today, and `yb/tests/mount_guard_tests.rs:66` asserts it);
+- `yb self-test`'s 30 s limit per child (`cli/self_test.rs:255`) rises
+  above the longest lawful wait for another stream's touches;
+- `yb mount` takes the use lock shared, starts up as a yb command, takes
+  a turn per operation, gives it up before its PIN prompt, and opens its
+  FIDO2 device per assertion (`cli/mount/mod.rs:740`, :771;
+  `cli/mount/fs.rs:53`, :450);
+- shell completion takes the turn with `Wait::Never` and offers nothing
+  when it is busy (`complete.rs:24`, :128-135);
 - the guided format opens the FIDO2 device per step, not across its
   dialog (`cli/format_pq.rs:192-195`);
 - the "waiting for another program" notice (`main.rs:97-99`) also covers
@@ -1435,10 +1611,24 @@ separate scheme.
 - **Where:** the scheduler and the oracle move to yb-core's test support
   (`test_utils`), so that a second fuzz file, in
   `yb-fido2-emulator/tests/`, runs them with the FIDO2 emulator.
+- **First, a prototype** (step 3.2 of the order of work): a seed must
+  replay with a client blocked inside libfido2 during a touch.  Today's
+  scheduler runs one client at a time and switches at card commands
+  (`yb-core/tests/concurrency_tests.rs:95-206`); the emulator's touch
+  modes are immediate or wall-clock (`yb-fido2-emulator/src/lib.rs:
+  60-73`); yb-core's touch state is process-wide and Linux touch requests
+  start timer threads (`yb-core/src/fido2/touch.rs:39-44`, :260-272).
+  The scheduler needs a "blocked in a touch" state, a touch it ends
+  itself (held, then given), and a wait for the client's next hook.  If
+  that can't be made deterministic, the fuzzer's FIDO2 part drives an
+  in-process simulated FIDO2 device behind yb-core's FIDO2 door instead
+  of libfido2, and libfido2's paths are covered by the end-to-end runs
+  (S3.13.3).  Either way the spec's guarantees are checked; the choice is
+  recorded here.
 - **The scheduler decides more.**  Today it decides at each card command
   and each request for the card lock.  Added, as provided methods of
-  `CardScheduler` (the real locks are the default; a test installs the
-  scheduler, as it does for the card lock):
+  `CardScheduler` (a test installs the scheduler, as it does for the card
+  lock; without it, simulated devices take no lock, S3.11):
   - a request for the turn, and its release;
   - a request for the use lock, shared or alone;
   - each FIDO2 exchange;
@@ -1455,10 +1645,18 @@ separate scheme.
   - a mount (`StoreFs`, as `mount_fs_tests` drives it);
   - an admin command;
   - a client outside the boundary, which takes the card lock only.
-- **Devices:** the simulated YubiKey and the simulated eToken, each with
-  its emulator, and two keys at once.  The simulated eToken already
-  answers nothing during a pending request and can be made to lock up at
-  a second command (`yb-core/src/piv/virtual_etoken.rs`).
+- **Devices,** with one FIDO2 emulator per process:
+  - two sessions on one store-kind key: B's FIDO2 open waits for A's
+    touch;
+  - one store-kind key and one legacy-store key (PIV only): B's PIV work
+    on the other key waits for A's touch, since the turn is one for all
+    keys;
+  - two simulated YubiKeys on the PIV side with the emulator started
+    without a serial: the selection touch (`pairing.rs:63-64`);
+  - the simulated YubiKey and the simulated eToken (with its new
+    `SimulatedLock`).  The eToken's lock-up during live traffic is not
+    simulated: invariant 0027 is checked directly (no exchange during a
+    pending touch).  Spec 0064's discovery simulation stays as it is.
 - **The oracle checks answers,** as today, in lock order, and now also:
   - each session's copy: answers as of its last read; `Changed` exactly
     when the blob changed;
@@ -1468,19 +1666,21 @@ separate scheme.
 - **The scheduler checks the guarantees** at every step, since it sees
   every exchange and every lock:
   - 0027: no exchange by a coordinating client while another's touch is
-    pending; the simulated eToken never locks up;
+    pending;
   - 0036: an exchange only by the turn's holder; no FIDO2 device open
     outside the turn; no turn held by a client that is typing;
   - 0037: an admin client runs only alone on its key;
-  - 0038: every wait ends, and with `Busy` when the holder is a client
-    the seed froze;
+  - 0038: every wait of a library call or a mount's operation ends, and
+    with `Busy` when the holder is a client the seed froze; a yb-style
+    command behind a frozen holder keeps waiting until the seed thaws it;
   - 0033: after `Canceled`, the model is unchanged, and no other client's
     call ended;
   - 0034: the device sees a PIN only in the call it was given to.
 - **Negative tests,** in the style of
   `without_the_lock_the_fuzzer_finds_a_violation`:
-  - the turn off: the fuzzer finds an exchange during a touch, and the
-    eToken's lock-up;
+  - the turn off: the fuzzer finds an exchange during a touch;
+  - the hand-over off: a client that takes the turn again and again
+    starves a waiter until `Busy`;
   - the use lock off: an admin beside a session;
   - the counter off: a mount serving old content after a write;
   - a client outside in play: only the outcomes of S3.9.6, nothing worse.
@@ -1495,13 +1695,23 @@ separate scheme.
   - a holder stopped (SIGSTOP): `Busy` after the bound, shortened for the
     test;
   - the lock file removed under a holder;
-  - the directory's three rules; a directory owned by someone else, or
-    open to others, gives `Unavailable`.
+  - the directory's four rules, the snap rule; a directory owned by
+    someone else, or open to others, gives `Unavailable`; a fixture run
+    without any directory works;
+  - the hand-over: a tight re-taker beside a waiter; a stopped waiter
+    costs the re-taker 20 ms and blocks nobody;
+  - the touch record: a holder killed during a touch on an eToken makes
+    the next taker wait until 30 s after its start;
+  - the lock files not inherited by a child process (`O_CLOEXEC`).
 - **`hardware_piv_tests`,** on the virtual smart card, beside
   `t2_exclusive_makes_others_wait`:
-  - a client outside (no turn) holds the card: yb waits, holding the
-    turn, and a second coordinating client gets `Busy`;
-  - an exclusive connection gives `Busy`.
+  - a client outside (no turn) holds the card: a library call gets
+    `Busy` within its bound, or `Canceled` by its token, and the abandoned
+    helper ends its transaction once it gets it; a yb command waits,
+    with its notice;
+  - an exclusive connection gives `Busy`;
+  - a transaction begun on the helper thread and used on the calling
+    thread, on pcsc-lite (macOS and Windows: by hand, S3.14).
 
 ##### S3.13.3 End to end, several processes
 
@@ -1509,7 +1719,13 @@ separate scheme.
   generator and the same `ToyFilesystem` oracle, with N streams at once:
   - yb streams: `yb` subprocesses, as today;
   - library streams: a small program on `yubiblob` (a session that keeps
-    the management key), and the C program of `yubiblob/tests/c`;
+    the management key), and the C program of `yubiblob/tests/c`.  They
+    are built by the project's scripts, as `scripts/check-libyubiblob`
+    builds the C program, and given to `--jobs` by path
+    (`--client PATH`).  A line protocol joins them to the parent: the
+    parent sends an operation, the client answers; the client keeps its
+    session and its management key between operations, and needs no
+    generator or oracle;
   - a mount stream: files read and written under a `yb mount`;
   - an admin stream, which must be refused while the others run.
 - **The oracle, with streams that overlap:**
@@ -1522,9 +1738,10 @@ separate scheme.
     wrote;
   - `StoreFull` is allowed when streams compete for room, and checked to
     have written nothing.
-- **The guarantees are checked on an event trace.**  In builds with the
-  `self-test` feature only, each process appends to the file named by
-  `YB_TRACE_FILE`: the turn taken and released, the use lock, each
+- **The guarantees are checked on an event trace.**  In builds with
+  yb-core's `trace` feature (yb's `self-test`; test builds of the
+  clients), each process appends to the file named by `YB_TRACE_FILE`
+  (its rules in S3.11): the turn taken and released, the use lock, each
   touch's start and end, each exchange (its kind and time, never its
   content).  A checker merges the traces and verifies 0027, 0036, 0037
   and 0038 across processes: no exchange outside its process's turn,
@@ -1543,12 +1760,24 @@ separate scheme.
     outside".
   - The boundary is `XDG_RUNTIME_DIR`: one directory for the streams; a
     stream given another one is a client outside.
-  - It runs from `yb_cli_tests` (a store, with touches) and from
-    `self_test_tests` (a legacy store).
-  - A negative run, with the turn switched off by a test-only variable:
-    the checker finds a violation.
+  - Inside `yb_cli_tests` and `self_test_tests`, which nixpkgs' VM test
+    runs with the recipe's own build (`nixpkgs/nixos/tests/yb.nix:45-46`),
+    the `--jobs` run has yb streams and the admin stream only: another
+    program there would need a recipe edit (G3).  The client and mount
+    streams run from the project's scripts.
+  - The mount stream needs `/dev/fuse`, which no CI job has today (the
+    FUSE tests skip, `yb/tests/mount_fuse_tests.rs:28-31`).  A new
+    GitHub job on Ubuntu, plain cargo on current Rust, installs `fuse3`
+    and sets a variable that turns "skipped" into a failure, as
+    `YB_REQUIRE_VSC=1` does for the virtual smart card; the mount tests
+    and the mount stream run there.
+  - A negative run, with the turn switched off by a variable read only
+    in `test-fixture` builds: the checker finds a violation.
 - **By hand, on the YubiKey 32283437,** with the user's go, the trace
-  checked the same way:
+  checked the same way.  First of all, libfido2's lock (S3.9.2 rule 3):
+  two processes opening the FIDO2 side at once, and a `yb store -e`
+  beside a running `yb mount` before this change; the outcome is
+  recorded in this spec and decides S3.9.6's rows.  Then:
   - `yb self-test --jobs N` on a legacy store: no touch, so the long
     run;
   - a short run on a store, sized to a handful of touches: a mount, a
@@ -1560,7 +1789,11 @@ separate scheme.
     during their touch.
 - **By hand, on an eToken,** read paths only, and never the last working
   one without the user's say: a second yb command during a touch (it
-  waits; the token keeps working).
+  waits; the token keeps working); whether the lock probe on its FIDO2
+  node ever finds a lock held by SafeNet's client, pcscd or udev (a false
+  `Busy`), and whether the node is readable without yb's udev rule.
+- **Once, in a Flatpak:** the `/.flatpak-info` check of S3.9.3, its
+  output recorded in this spec.
 
 ##### S3.13.4 Each guarantee, and where it is tested
 
@@ -1569,7 +1802,9 @@ separate scheme.
 | 0027: nothing sent during a touch | the scheduler's check; negative test | | the trace checker, in CI and by hand |
 | 0036: all inside the turn; no FIDO2 device open outside; none while typing | the scheduler's check | | the trace checker; a yb stream stopped at its PIN prompt lets the others proceed |
 | 0037: admin alone | the scheduler's check; negative test | the use lock; a killed holder | the admin stream refused; `open` during an admin held at a prompt: `Busy` |
-| 0038: every wait ends | a frozen holder: `Busy` | SIGSTOP: `Busy`; kill: proceeds | a stopped stream |
+| 0038: every wait of a library call or a mount's operation ends | a frozen holder: `Busy` | SIGSTOP: `Busy`; kill: proceeds; an outside holder of the card: `Busy` or `Canceled` | a stopped stream |
+| The hand-over | negative test | a tight re-taker; a stopped waiter | |
+| A touch abandoned by a killed holder | | the touch record | |
 | 0033: cancel | seeded cancels; the model unchanged | a token canceled while another process holds the turn | by hand, during a touch |
 | 0034: the PIN | the PIN table, for each kind of client | | yb streams prompt on `PinRequired` only |
 | 0020, 0021: serializable; snapshots | as today, plus store-kind sessions | the card lock on the virtual smart card | per-stream oracles; the counter blob |
@@ -1578,6 +1813,7 @@ separate scheme.
 | S3.9.6, the rows that need no real device | the client outside | the outside holder | a stream in another directory |
 | 0007: only its device | another device put in the reader | | |
 | 0035: nothing printed | compile-fail doc tests; `Debug` output | | |
+| 0011: no serial in messages | | | the admin refusal and the mount guard's message, each with its regression test |
 
 **Other tests,** in short:
 
@@ -1587,7 +1823,8 @@ separate scheme.
 - **Order of checks:** each check of step 3 comes before the turn (the
   call returns while another thread holds the turn).
 - **Room:** storing exactly `room_for` succeeds and one byte more gives
-  `StoreFull`, for a new blob and for a replacement, both kinds.
+  `StoreFull`, without compression, for a new blob and for a
+  replacement, both kinds.
 - **Cancel rule:** `WrongPin` under a canceled token stays `WrongPin`; a
   touch, a timeout and the keepalive cancel give `Canceled`.
 - **Observer:** `done()` after every `waiting()`, with the right reason; a
@@ -1616,18 +1853,33 @@ Each is a chosen behavior, defined above; none is left open.
   selection touch).  The gain is one rule for both families.
 - **`Busy` after 90 s** can come from a slow but lawful chain of
   waiters; the caller tries again.
+- **A yb command waits without bound** for a stopped holder or an outside
+  program that keeps the card, with its notice; a script bounds it with
+  `timeout` (S3.8).
 - **Format and key commands refuse** while an application or a mount
   has a session on the key (S3.9.2): the user closes it first, as with a
   mount today.
 - **libfido2's lock on the device node** carries two rows of S3.9.6
   (a program outside holding the FIDO2 side) and the claim that a mount
   beside `yb store -e` fails before this change.  It is read from
-  libfido2 1.17's binary (`flock`, "flock timeout") and checked on the
-  YubiKey 32283437 before the implementation relies on it (S3.13.3).
-  If it doesn't hold, those rows become "not detected", like the
-  browser's, and S3.9.6 says so.
-- **A sandboxed application without the shared directory** is not
-  detected (S3.9.3); the packaging rule covers it.
+  libfido2 1.17's binary (`flock(LOCK_EX|LOCK_NB)` at open, about 21 s
+  of retries, nothing at close) and checked on the YubiKey 32283437
+  before the implementation relies on it (S3.13.3).  Both outcomes are
+  defined (S3.9.2 rule 3, S3.9.6).
+- **A container other than a Flatpak or a snap,** without the shared
+  directory, is not detected (S3.9.3); the packaging rule covers it.
+- **Not tested:** two store-kind keys asserting at once, and
+  `touch_select` over several open FIDO2 devices.  Neither is tested
+  today, and neither can be run by hand with one YubiKey; the fuzzer
+  runs one FIDO2 emulator per process (S3.13.1).
+- **Assumptions off Linux, checked by hand when a Mac is at hand:** that
+  PC/SC transactions hold across processes on macOS (spec 0048's
+  assumption); that a YubiKey ends a touch request by itself at 30 s
+  there (yb sets a timeout only for eTokens, `yb-core/src/fido2/mod.rs:
+  251-256`), which the 90 s bound rests on; that a transaction begun on
+  the helper thread can be used on another thread with macOS's PCSC and
+  WinSCard.  Until then these platforms are documented as unverified for
+  several programs at once.
 - **Answers are as of the last read,** by design (S3.5); the
   application chooses when to `refresh`.
 - **Listing reads each device's whole store** to say `has_store`
@@ -1649,15 +1901,21 @@ Each is a chosen behavior, defined above; none is left open.
 1. Part 1 (ring): small, separate.
 2. Part 2 (loading at run time and NixOS), with its CI checks.
 3. Part 3, in this order:
-   1. the hardware check of libfido2's lock (S3.14), with the user's go;
-   2. the test additions of S3.13: the scheduler's hooks, the shared
-      `YB_FIXTURE`, the event trace;
-   3. the locks and the runtime directory (S3.9.2), and the two doors;
+   1. the hardware check of libfido2's lock (S3.13.3), with the user's
+      go, its outcome recorded here;
+   2. the fuzzer prototype with the emulator (S3.13.1), its outcome
+      recorded here; then the test additions of S3.11: the scheduler's
+      hooks, the virtual eToken's lock, the emulator without a serial,
+      the shared `YB_FIXTURE`, the event trace;
+   3. the locks, the runtime directory and the doors (S3.9.2), with the
+      changes they need in the same series: the mount and the guided
+      format stop keeping a FIDO2 device open, and the admin commands
+      take the use lock (otherwise a real mount would hold the turn for
+      its life in between);
    4. the session layer (S3.11), with the fuzzer extended (S3.13.1);
    5. `yubiblob`'s Rust API, then C ABI 4;
-   6. yb: the admin commands' use lock, the mount, the guided format;
-      then `ls`, `fetch`, `store` and `rm` onto the session layer, one
-      at a time;
+   6. yb: `ls`, `fetch`, `store` and `rm` onto the session layer, one at
+      a time;
    7. `yb self-test --jobs N` and the end-to-end runs (S3.13.3);
    8. KeePassYB to ABI 4.
 
@@ -1681,13 +1939,16 @@ green before the next part is pushed.  One release takes all three: yb
    the counter switched off, a violation found); `fuzz_long` covers the
    new runs.
 10. `yb self-test --jobs N` passes in CI on simulated devices, with the
-    trace checker, and by hand on the YubiKey 32283437 (S3.13.3).
-11. The interface checks pass; the soname is `libyubiblob.so.4`, and the
+    trace checker, and by hand on the YubiKey 32283437 (S3.13.3); the
+    mount tests and the mount stream pass in the FUSE job, not skipped.
+11. The outcomes of the libfido2 check, the fuzzer prototype and the
+    Flatpak check are recorded in this spec, and S3.9.6 matches them.
+12. The interface checks pass; the soname is `libyubiblob.so.4`, and the
     committed `yubiblob.h` is the generated one.
-12. KeePassYB's CI passes on Linux and macOS against ABI 4.
-13. GitHub CI is green, the Windows check of yb-core and libyubiblob
+13. KeePassYB's CI passes on Linux and macOS against ABI 4.
+14. GitHub CI is green, the Windows check of yb-core and libyubiblob
     included.
-14. `reuse lint` is clean; the invariants check passes.
+15. `reuse lint` is clean; the invariants check passes.
 
 ## Invariants
 
@@ -1705,10 +1966,12 @@ green before the next part is pushed.  One release takes all three: yb
 - **New, 0036 — "Everything yb sends to a security key is sent inside
   the turn;** no FIDO2 device is open outside it; no turn is held while a
   program waits for typing."
-- **New, 0037 — "A format or key command runs only when no session and
-  no mount uses the device,** and no session opens during it."
-- **New, 0038 — "A wait for the turn ends:** with the turn, with
-  `Canceled`, or with `Busy` after 90 s."
+- **New, 0037 — "Admin device work (a format, a key command,
+  `yb self-test`'s own resets) runs only when no session, no mount and
+  no yb data command uses the device,** and none starts during it."
+- **New, 0038 — "A library call or a mount's operation never waits
+  more than 90 s** for another program: its wait ends with the turn and
+  the card, with `Canceled`, or with `Busy`."
 - **Reworded, 0027 — "No card connection during a touch":** among the
   programs of one user that coordinate (S3.9.3), while a touch request
   is pending, none sends anything else to any security key.  No
@@ -1780,6 +2043,19 @@ Decided 2026-12-31:
   (S3.11), after the hardware check of libfido2's lock;
 - the tests first gain the scheduler's hooks, a `YB_FIXTURE` that
   several processes share, and the event trace (S3.13).
+- after a fourth review (Fable, 2026-12-31) and the challenges to it:
+  two contracts for waiting (a library call or a mount's operation at
+  most 90 s, with a token; a yb command until the holder is done or a
+  signal); the card lock bounded for the libraries by a helper thread;
+  doors on every path to a device (every PC/SC connection, recovery, the
+  serial probe, the blinks); the hand-over of the turn through a
+  waiters' mark; a touch recorded in the `turn` file; the use lock held
+  by `yb self-test` only around its own device work; the runtime
+  directory's fourth rule under the home directory, and the snap and
+  Flatpak rules; one FIDO2 emulator per process in the fuzzer, no
+  simulated eToken lock-up, and a prototype first; the trace shipped in
+  yb (opt-in, no content), the turn's off-switch in test builds only; a
+  FUSE job in CI; the lock files a protocol for ABI 4's life.
 
 ## References
 

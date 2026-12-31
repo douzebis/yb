@@ -414,7 +414,9 @@ again.  The mount never invents files for conflicts (no
 > device's use lock, shared, so the commands refused below are also
 > refused while an application has a session on the key; it takes the
 > turn for each operation that reaches the key, and gives it up before
-> its PIN prompt.
+> its PIN prompt.  An operation that can't get the turn or the card in
+> 90 s fails with `EBUSY`; the mount's start-up waits without bound, as
+> any yb command.
 
 - **The mount's lock:** for its whole life, the mount holds an exclusive
   `flock` on `$XDG_RUNTIME_DIR/yb/<family>-<serial>.mount` (`yubikey-
@@ -452,7 +454,9 @@ again.  The mount never invents files for conflicts (no
 > **Amended by spec 0066 S3.9.7 (yb 0.10.0):** the mount opens its FIDO2
 > device for each assertion instead of keeping it open for its life, and
 > the session layer (so both libraries) registers its devices for the
-> change counter.
+> change counter.  Without `$XDG_RUNTIME_DIR`, the runtime directory
+> falls back as spec 0066 S3.9.2 says, so writers no longer skip the
+> counter and the mount starts.
 
 - The change counter (S4b): the `.changes` file holds a 64-bit
   little-endian integer, read and incremented under a short `flock`; a
