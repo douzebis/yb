@@ -11,6 +11,8 @@
 # loader, and libdl, libpthread, librt and libutil (older glibc).
 # macOS: `otool -L`; allowed are libSystem, libiconv, libresolv, the PCSC
 # framework and the frameworks Rust's std needs, and the binary itself.
+# Built by Nix, std's libiconv is nixpkgs' build of Apple's libiconv,
+# in the store instead of /usr/lib: allowed too, by its package name.
 #
 # Usage: scripts/check-no-c-links FILE...
 # With no FILE, the release builds under rust/target are checked:
@@ -33,7 +35,7 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 linux_allowed='^(libc\.so\.[0-9]+|libm\.so\.[0-9]+|libgcc_s\.so\.[0-9]+|ld-linux[-a-z0-9_.]*\.so\.[0-9]+|libdl\.so\.[0-9]+|libpthread\.so\.[0-9]+|librt\.so\.[0-9]+|libutil\.so\.[0-9]+)$'
-macos_allowed='^(/usr/lib/libSystem\.B\.dylib|/usr/lib/libiconv\.2\.dylib|/usr/lib/libresolv\.9\.dylib|/System/Library/Frameworks/(PCSC|CoreFoundation|Security|SystemConfiguration|IOKit)\.framework/.*)$'
+macos_allowed='^(/usr/lib/libSystem\.B\.dylib|/usr/lib/libiconv\.2\.dylib|/nix/store/[0-9a-z]{32}-libiconv-[0-9.]+/lib/libiconv\.2\.dylib|/usr/lib/libresolv\.9\.dylib|/System/Library/Frameworks/(PCSC|CoreFoundation|Security|SystemConfiguration|IOKit)\.framework/.*)$'
 
 status=0
 for file in "${files[@]}"; do
