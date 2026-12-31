@@ -120,7 +120,10 @@ once the validation contract (B13) passes locally.
   files work as usual.
 - The README's build section gains the feature, the run-time needs
   (libfido2 for stores, pcscd on Linux), and the Linux udev note for the
-  eToken (yb's `contrib/udev/70-yb-etoken.rules`).
+  eToken (yb's `contrib/udev/70-yb-etoken.rules`).  A sandboxed package
+  (a Flatpak) must share yb's runtime directory
+  (`--filesystem=xdg-run/yb:create`), or it doesn't coordinate with yb's
+  other programs (spec 0066 S3.9.3).
 
 ### B2. Locations and their properties
 
@@ -196,9 +199,9 @@ impl VaultLocation {
      their size and date; `.keyx` blobs are hidden;
   2. the usual unlock form (password, optional key file), with the
      location shown.
-- **Reading:** a snapshot session (`OpenOptions` `snapshot`,
-  `cache_management_key`) per device for the whole run, as KeePassYB
-  (spec 0050).
+- **Reading:** a session (`OpenOptions` `cache_management_key`; every
+  session is a snapshot, spec 0066 S3.5) per device for the whole run,
+  as KeePassYB (spec 0050).
   - KDBX 4 vaults are read with `fetch_unencrypted`: no PIN, no touch;
     KDBX 4's per-block HMAC detects any change (spec 0044, spec 0047 S4).
   - KDBX 3.1 vaults and encrypted blobs are read with `fetch`: PIN and
@@ -224,7 +227,14 @@ impl VaultLocation {
   when the save succeeds.  If it fails, the vault stays unlocked, with the
   error and Retry / Save As a file.
 - The `yubiblob::Session` lives on the worker side (it is `Send`); the UI
-  keeps a clone of the operation's `CancelToken` (B6).
+  keeps a clone of the operation's `CancelToken` (B6), given as the last
+  argument of the device call.
+- **Other programs** (spec 0066 S3.9): a device call may wait for another
+  program using the security keys (yb, KeePassYB, a `yb mount`), at most
+  90 s.  The busy indication shows meanwhile, and its Cancel ends the
+  wait.  `Busy` is shown as "Another program is using the security keys;
+  try again when it is done."  While RustPass has a session on a key,
+  `yb format` and the key commands refuse to run on it.
 
 ### B5. Saving
 
@@ -243,8 +253,10 @@ impl VaultLocation {
 
   If it equals the last stored content, no write happens.  This spares
   touches and the key's flash.
-- **Size** (`capacity`): before writing, the vault's size is checked
-  against the store's free room plus the blob's current size.  If it
+- **Size** (`room_for`): before writing, the vault's size is checked
+  against the room a store of it has now.  Replacing a blob doesn't free
+  its old copy first (spec 0066 S3.5), so the blob's current size doesn't
+  count.  If it
   doesn't fit, nothing is written, and RustPass says how much room is
   missing.
 - **Smaller vaults** (`history_limit: Some(0)`, spec 0051 S3): when a
@@ -261,7 +273,7 @@ impl VaultLocation {
 
 - **The PIN** is asked when first needed (usually the first save), named
   ("FIDO2 PIN of eToken Fusion 433RFL61", "PIV PIN of YubiKey
-  32283437"; `store_info().pin_kind()` says which).  It is kept in memory as
+  32283437"; `pin_kind()` says which).  It is kept in memory as
   a `yubiblob::Pin` while the vault is unlocked, and passed with each call
   that needs it.  It is forgotten at lock, after a wrong PIN, or when the
   device goes away.  It is never written to settings, sessions or logs.
@@ -274,7 +286,7 @@ impl VaultLocation {
   again." (spec 0063).
 - **Cancel:** the modal has a Cancel button, which calls
   `CancelToken::cancel()` on the token given to the operation (spec 0066
-  S3.2; a pending touch is ended on Linux only,
+  S3.8; a pending touch is ended on Linux only,
   `touch_cancel_supported()`).  The operation then fails with "Canceled:
   nothing was changed."
 - **The cached management key:** with `cache_management_key`, saves of

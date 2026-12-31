@@ -410,6 +410,12 @@ again.  The mount never invents files for conflicts (no
 
 ### S8a. Other yb commands while mounted
 
+> **Amended by spec 0066 S3.9 (yb 0.10.0):** the mount also holds the
+> device's use lock, shared, so the commands refused below are also
+> refused while an application has a session on the key; it takes the
+> turn for each operation that reaches the key, and gives it up before
+> its PIN prompt.
+
 - **The mount's lock:** for its whole life, the mount holds an exclusive
   `flock` on `$XDG_RUNTIME_DIR/yb/<family>-<serial>.mount` (`yubikey-
   32283437`, `etoken-605NBN60`: the family is part of the name, as a
@@ -442,6 +448,11 @@ again.  The mount never invents files for conflicts (no
   lock file is opened `O_CLOEXEC`, so `fusermount3` doesn't inherit it.
 
 ### S9. Implementation notes
+
+> **Amended by spec 0066 S3.9.7 (yb 0.10.0):** the mount opens its FIDO2
+> device for each assertion instead of keeping it open for its life, and
+> the session layer (so both libraries) registers its devices for the
+> change counter.
 
 - The change counter (S4b): the `.changes` file holds a 64-bit
   little-endian integer, read and incremented under a short `flock`; a
