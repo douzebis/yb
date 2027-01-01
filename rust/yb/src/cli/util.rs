@@ -258,12 +258,11 @@ impl TouchObserver for Announce {
 
 /// Run `call`, a device call of `session`, without a PIN; if it needs one,
 /// again with the PIN given to yb or typed now: nothing is held while the
-/// user types (spec 0066 S3.9.2).  `no_pin`: the error of a legacy store
-/// when there is no PIN at all.
+/// user types (spec 0066 S3.9.2).  With no PIN at all, a legacy store's
+/// call goes as far as the device allows.
 pub fn with_pin<T>(
     ctx: &yb_core::Context,
     session: &mut StoreSession,
-    no_pin: &str,
     mut call: impl FnMut(&mut StoreSession, Option<&str>) -> Result<T>,
 ) -> Result<T> {
     match call(session, None) {
@@ -272,13 +271,15 @@ pub fn with_pin<T>(
     }
     let pin = match session.pin_kind() {
         PinKind::Piv => ctx.require_pin()?.map(yb_core::Zeroizing::new),
-        PinKind::Fido2 => ctx.require_fido2_pin()?,
+        PinKind::Fido2 => match ctx.require_fido2_pin()? {
+            None => bail!("the PIN is required (prompt, --pin-stdin or YB_PIN)"),
+            pin => pin,
+        },
     };
-    match (pin, session.pin_kind()) {
-        (Some(pin), _) => call(session, Some(&pin)),
-        (None, PinKind::Fido2) => bail!("the PIN is required (prompt, --pin-stdin or YB_PIN)"),
-        (None, PinKind::Piv) => bail!("{no_pin}"),
+    if pin.is_none() {
+        session.go_without_pin();
     }
+    call(session, pin.as_ref().map(|p| p.as_str()))
 }
 
 /// Print the legacy-store warning on standard error, once per command.

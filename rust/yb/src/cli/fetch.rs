@@ -135,10 +135,7 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
             );
         }
         // The PIN only for an encrypted blob (spec 0034 G5).
-        let no_pin = format!("blob '{name}' is encrypted but no PIN was provided");
-        let data = with_pin(ctx, &mut session, &no_pin, |s, pin| {
-            s.fetch(name, pin, None)
-        })?;
+        let data = with_pin(ctx, &mut session, |s, pin| s.fetch(name, pin, None))?;
         write_output(ctx, args, name, &data)?;
     }
 
@@ -169,7 +166,7 @@ fn fetch_from_store(
     });
     let mut fetched = Vec::with_capacity(matched.len());
     for name in matched {
-        let data = with_pin(ctx, session, "", |s, pin| s.fetch(name, pin, None)).map_err(|e| {
+        let data = with_pin(ctx, session, |s, pin| s.fetch(name, pin, None)).map_err(|e| {
             let (e, left) = match e.downcast::<PinTries>() {
                 Ok(t) => (t.error, Some(t.left)),
                 Err(e) => (e, None),

@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::{bail, Context as _, Result};
 use p256::PublicKey;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -227,6 +227,8 @@ pub struct Context {
     /// The management key for writes, once resolved (see
     /// [`Context::management_key_for_write`]).
     resolved: RefCell<Option<ResolvedKey>>,
+    /// The warning about `foreign_printed` was given: once per command.
+    warned_foreign: Cell<bool>,
     /// Optional flash handle passed in from the interactive device picker.
     /// Kept alive so the LED continues to flash into the next prompt.
     /// Consumed by [`Context::take_flash`].
@@ -314,6 +316,7 @@ impl Context {
             protection: protection_state.mode,
             foreign_printed: protection_state.foreign_printed,
             resolved: RefCell::new(None),
+            warned_foreign: Cell::new(false),
             flash_handle,
         })
     }
@@ -362,6 +365,7 @@ impl Context {
             protection: protection_state.mode,
             foreign_printed: protection_state.foreign_printed,
             resolved: RefCell::new(None),
+            warned_foreign: Cell::new(false),
             flash_handle: None,
         })
     }
@@ -389,6 +393,7 @@ impl Context {
             protection: self.protection,
             foreign_printed: self.foreign_printed,
             resolved: RefCell::new(None),
+            warned_foreign: Cell::new(false),
             flash_handle: None,
         }
     }
@@ -553,7 +558,7 @@ impl Context {
             return Ok(r.key.clone());
         }
         self.ensure_supported_protection()?;
-        if self.foreign_printed && !self.quiet {
+        if self.foreign_printed && !self.quiet && !self.warned_foreign.replace(true) {
             eprintln!(
                 "yb: warning: PRINTED holds data that isn't a management key (written by \
                  another tool); yb leaves it alone"

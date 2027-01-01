@@ -92,6 +92,15 @@ impl Card {
         Self::session_on(&self.piv)
     }
 
+    /// As the library opens it: no management key given.
+    fn app_session(&self) -> StoreSession {
+        StoreSession::with_backend(
+            self.piv.clone() as Arc<dyn PivBackend>,
+            SessionOptions::default(),
+        )
+        .unwrap()
+    }
+
     fn commands(&self) -> usize {
         self.counting.commands.load(Ordering::SeqCst)
     }
@@ -118,11 +127,20 @@ fn the_pin_table_of_a_legacy_store() {
         kind(s.put("new", b"x", None, PutOptions::default(), None)),
         Kind::PinRequired
     );
+    assert_eq!(card.commands(), before, "no traffic before PinRequired");
+    // A session that wasn't given the management key (an application's)
+    // reads it with the PIN; one that was needs none to remove.
+    let mut app = card.app_session();
+    let opened = card.commands();
     assert_eq!(
-        kind(s.remove(&["plain"], None, RemoveOptions::default(), None)),
+        kind(app.remove(&["plain"], None, RemoveOptions::default(), None)),
         Kind::PinRequired
     );
-    assert_eq!(card.commands(), before, "no traffic before PinRequired");
+    assert_eq!(card.commands(), opened, "no traffic before PinRequired");
+    s.put("gone", b"x", Some(PIN), PutOptions::default(), None)
+        .unwrap();
+    let removed = s.remove(&["gone"], None, RemoveOptions::default(), None);
+    assert_eq!(removed.unwrap(), 1);
     // None where the table says none: an unencrypted blob.
     assert_eq!(&*s.fetch("plain", None, None).unwrap(), b"plain words");
     // With the PIN.
@@ -304,4 +322,19 @@ fn a_missing_or_damaged_store() {
         format!("{damaged:#}"),
         format!("the store is unreadable: {cause:#}")
     );
+}
+
+/// yb with no PIN to give: a legacy store's calls go as far as the device
+/// allows, and nothing is written when it refuses.
+#[test]
+fn without_a_pin_the_device_decides() {
+    let card = Card::new();
+    let mut s = card.session();
+    s.go_without_pin();
+    let writes = card.piv.write_count();
+    let refused = s.put("new", b"x", None, PutOptions::default(), None);
+    assert_ne!(kind(refused), Kind::PinRequired);
+    assert_eq!(card.piv.write_count(), writes, "nothing written");
+    assert!(s.fetch("secret", None, None).is_err());
+    assert!(!s.list().iter().any(|b| b.name == "new"));
 }

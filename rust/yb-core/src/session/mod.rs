@@ -138,6 +138,8 @@ pub struct StoreSession {
     paired: Option<crate::fido2::pairing::Paired>,
     /// Told of this session's touches.
     observer: touch::Observer,
+    /// There is no PIN to give (yb's [`go_without_pin`](Self::go_without_pin)).
+    without_pin: bool,
     wait: Wait,
     /// Whether this session takes the turn (real devices; simulated ones
     /// only when a test asks).
@@ -252,19 +254,28 @@ fn check_identity(ctx: &Context) -> Result<()> {
 }
 
 fn check_name(name: &str) -> Result<()> {
+    const MAX: usize = crate::store::constants::MAX_NAME_LEN;
     if name.is_empty() {
-        return Err(refused(Kind::InvalidArgument, "the name is empty"));
-    }
-    if name.len() > crate::store::constants::MAX_NAME_LEN {
         return Err(refused(
             Kind::InvalidArgument,
-            format!(
-                "the name is longer than {} bytes",
-                crate::store::constants::MAX_NAME_LEN
-            ),
+            "blob name must not be empty",
+        ));
+    }
+    if name.len() > MAX {
+        return Err(refused(
+            Kind::InvalidArgument,
+            format!("blob name too long ({} > {MAX} bytes)", name.len()),
         ));
     }
     Ok(())
+}
+
+/// The default-credential policy (spec 0024), its warnings left to yb,
+/// which prints them once per command.
+fn check_credentials(ctx: &Context, op: SecretOp) -> Result<()> {
+    crate::policy::default_policy(op, &ctx.defaults, ctx.allow_defaults)
+        .map(|_| ())
+        .map_err(|e| refused(Kind::DefaultCredentials, format!("{e:#}")))
 }
 
 /// The kinds of failure after which nothing was written: the copy stays.
@@ -401,6 +412,7 @@ impl StoreSession {
             #[cfg(not(windows))]
             paired: None,
             observer: touch::Observer::default(),
+            without_pin: false,
             wait: options.wait,
             locks,
             _use: use_lock,
@@ -501,6 +513,13 @@ impl StoreSession {
         self.ctx.on_touched = Box::new(move || after.done());
     }
 
+    /// There is no PIN to give, and the user knows (yb): a legacy store's
+    /// calls then go on without one, as far as the device allows, rather
+    /// than fail with [`Kind::PinRequired`].
+    pub fn go_without_pin(&mut self) {
+        self.without_pin = !self.copy.kind.is_post_quantum();
+    }
+
     /// How many touches this session has asked to read or write the store.
     pub fn touches_asked(&self) -> usize {
         self.observer.confirmations()
@@ -590,7 +609,7 @@ impl StoreSession {
         }
         let needs_pin = self.fetch_needs_pin(head);
         let pin = match (needs_pin, pin) {
-            (true, None) => {
+            (true, None) if !self.without_pin => {
                 return Err(refused(
                     Kind::PinRequired,
                     format!("the PIN is required to read {name}"),
@@ -714,13 +733,11 @@ impl StoreSession {
         }
         let legacy = !self.copy.kind.is_post_quantum();
         if legacy {
-            self.ctx
-                .enforce_default_policy(SecretOp::Store)
-                .map_err(|e| refused(Kind::DefaultCredentials, format!("{e:#}")))?;
+            check_credentials(&self.ctx, SecretOp::Store)?;
         }
         let needs_pin = self.write_needs_pin(options.encrypt);
         let pin = match (needs_pin, pin) {
-            (true, None) => {
+            (true, None) if !self.without_pin => {
                 return Err(refused(
                     Kind::PinRequired,
                     format!("the PIN is required to store {name}"),
@@ -769,26 +786,25 @@ impl StoreSession {
             Compression::None
         };
         let stored = if !working.kind.is_post_quantum() {
-            let pin = pin.expect("a legacy store's PIN");
             let ctx = &self.ctx;
             let _scope = PinScope::new(ctx, pin);
             let slot = working.store_key_slot;
-            // New blobs are always decryptable (invariant 0008).
-            if ctx.check_slot_key(slot)? == crate::SlotKeyCheck::Mismatch {
-                return Err(refused(
-                    Kind::Internal,
-                    format!(
-                        "the key in slot 0x{slot:02x} does not match its certificate; nothing \
-                         was stored"
-                    ),
-                ));
-            }
             let peer = if options.encrypt {
                 Some(ctx.get_public_key(slot)?)
             } else {
                 None
             };
+            // First, so that a wrong PIN is reported as such.
             let management_key = ctx.management_key_for_write()?;
+            // New blobs are always decryptable (invariant 0008).
+            if ctx.check_slot_key(slot)? == crate::SlotKeyCheck::Mismatch {
+                return Err(crate::errors::YbError::new(format!(
+                    "the key in slot 0x{slot:02x} does not match its certificate"
+                ))
+                .why("new blobs would be undecryptable; nothing was stored")
+                .fix("`yb format --generate` (this erases the store)")
+                .into());
+            }
             let stored = store_blob_checked(
                 working,
                 ctx.piv.as_ref(),
@@ -802,7 +818,7 @@ impl StoreSession {
                     compression,
                 },
                 &management_key,
-                Some(pin),
+                pin,
                 check,
             )?;
             ctx.complete_pending_repairs();
@@ -959,13 +975,17 @@ impl StoreSession {
         }
         let legacy = !self.copy.kind.is_post_quantum();
         if legacy {
-            self.ctx
-                .enforce_default_policy(SecretOp::Remove)
-                .map_err(|e| refused(Kind::DefaultCredentials, format!("{e:#}")))?;
+            check_credentials(&self.ctx, SecretOp::Remove)?;
         }
-        let needs_pin = legacy || !self.holds_management_key();
+        // A removal needs the management key only: no PIN to read it when it
+        // was given (yb's YB_MANAGEMENT_KEY).
+        let needs_pin = if legacy {
+            self.ctx.management_key.is_none()
+        } else {
+            !self.holds_management_key()
+        };
         let pin = match (needs_pin, pin) {
-            (true, None) => {
+            (true, None) if !self.without_pin => {
                 return Err(refused(Kind::PinRequired, "the PIN is required to remove"))
             }
             (true, pin) => pin,
@@ -1002,7 +1022,7 @@ impl StoreSession {
         check: Option<BeforeWrite<'_>>,
     ) -> Result<usize> {
         let management_key = if !working.kind.is_post_quantum() {
-            let _scope = PinScope::new(&self.ctx, pin.expect("a legacy store's PIN"));
+            let _scope = PinScope::new(&self.ctx, pin);
             self.ctx.management_key_for_write()?
         } else {
             self.store_management_key(working, pin, needs_pin)?
@@ -1094,8 +1114,10 @@ fn with_tries<T>(dev: &crate::fido2::Device, result: Result<T>) -> Result<T> {
 struct PinScope<'a>(&'a Context);
 
 impl<'a> PinScope<'a> {
-    fn new(ctx: &'a Context, pin: &str) -> Self {
-        ctx.set_pin(pin);
+    fn new(ctx: &'a Context, pin: Option<&str>) -> Self {
+        if let Some(pin) = pin {
+            ctx.set_pin(pin);
+        }
         Self(ctx)
     }
 }
@@ -1120,20 +1142,26 @@ pub fn check_room(
     let mut free = store.free_count();
     for &(name, len) in entries {
         let needed = crate::orchestrator::objects_for(store, name, len, encrypt);
-        if needed > free {
-            return Err(refused(
-                Kind::StoreFull,
-                format!(
-                    "not enough room for '{name}' (need {needed} object(s), {free} free); \
-                     nothing was stored"
-                ),
-            ));
-        }
-        let old = occupied.insert(name, needed).unwrap_or_else(|| {
+        let old = occupied.get(name).copied().unwrap_or_else(|| {
             store
                 .find_head(name)
                 .map_or(0, |head| store.chunk_chain(head.index()).len())
         });
+        if needed > free {
+            let replacing = if old > 0 {
+                "; replacing a blob needs room for the new copy before the old one is removed"
+            } else {
+                ""
+            };
+            let need = format!("(need {needed} object(s), {free} free{replacing})");
+            let message = if entries.len() == 1 {
+                format!("store is full — remove some blobs first {need}")
+            } else {
+                format!("store is full — not enough room for '{name}' {need}; nothing was stored")
+            };
+            return Err(refused(Kind::StoreFull, message));
+        }
+        occupied.insert(name, needed);
         free = free - needed + old;
     }
     check_memory(store, free_memory, entries, encrypt)

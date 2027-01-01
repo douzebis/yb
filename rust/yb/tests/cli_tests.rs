@@ -2150,7 +2150,10 @@ mod default_policy_tests {
         ctx.allow_defaults = true;
         assert_eq!(ctx.management_key, None);
         cards::store_one(&ctx, "new").unwrap();
+        // The command's session found it, in a context of its own.
+        ctx.management_key_for_write().unwrap();
         assert_eq!(ctx.management_key_source(), Some(KeySource::FactoryDefault));
+        assert_eq!(ctx.management_key, None);
         remove_run(
             &ctx,
             &RemoveArgs {

@@ -49,6 +49,26 @@ err: Warning: this is a legacy store: less secure, it relies on public-key crypt
 err: Error: store is full — remove some blobs first (need 4 object(s), 1 free; replacing a blob needs room for the new copy before the old one is removed)
 exit Some(3), 0 touches
 
+$ yb store -u ../b ../big ../a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: store is full — not enough room for 'big' (need 3 object(s), 1 free; replacing a blob needs room for the new copy before the old one is removed); nothing was stored
+exit Some(3), 0 touches
+
+$ yb store --no-compress ../big
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: store is full — remove some blobs first (need 4 object(s), 1 free; replacing a blob needs room for the new copy before the old one is removed)
+exit Some(3), 0 touches
+
+$ yb store -n  ../a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob name must not be empty
+exit Some(1), 0 touches
+
+$ yb store -n nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn ../a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob name too long (256 > 255 bytes)
+exit Some(1), 0 touches
+
 $ yb store ../a (wrong PIN)
 err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
 err: Error: signing with the key in slot 0x82
@@ -234,5 +254,94 @@ out: big
 out: c
 out: empty
 err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(0), 0 touches
+
+# a wrong YB_MANAGEMENT_KEY
+$ yb store ../b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: the YubiKey rejected the management key from YB_MANAGEMENT_KEY
+err:   Cause: wrong management key (the key from YB_MANAGEMENT_KEY or from PRINTED is not the security key's management key).
+err:   Try: check YB_MANAGEMENT_KEY; `yb fsck` shows whether the security key keeps its management key.
+err:   (details: management key authentication → SW 6982)
+exit Some(1), 0 touches
+
+$ yb rm a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: the YubiKey rejected the management key from YB_MANAGEMENT_KEY
+err:   Cause: wrong management key (the key from YB_MANAGEMENT_KEY or from PRINTED is not the security key's management key).
+err:   Try: check YB_MANAGEMENT_KEY; `yb fsck` shows whether the security key keeps its management key.
+err:   (details: management key authentication → SW 6982)
+exit Some(1), 0 touches
+
+# no management key given, and none kept on the YubiKey
+$ yb store ../b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: the management key is not in PRINTED and is not the factory default.
+err:   Try: set YB_MANAGEMENT_KEY.
+exit Some(1), 0 touches
+
+$ yb rm a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: the management key is not in PRINTED and is not the factory default.
+err:   Try: set YB_MANAGEMENT_KEY.
+exit Some(1), 0 touches
+
+$ yb rm a (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: the management key is not in PRINTED and is not the factory default.
+err:   Try: set YB_MANAGEMENT_KEY.
+exit Some(1), 0 touches
+
+# the management key kept on the YubiKey
+$ yb store ../b (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: a PIN is needed to read the management key kept on the YubiKey.
+err:   Try: set YB_PIN, use --pin-stdin, or run yb in a terminal.
+exit Some(1), 0 touches
+
+$ yb rm a (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: a PIN is needed to read the management key kept on the YubiKey.
+err:   Try: set YB_PIN, use --pin-stdin, or run yb in a terminal.
+exit Some(1), 0 touches
+
+$ yb store ../b (wrong PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: wrong PIN.
+err:   2 attempts left before the PIN is blocked.
+err:   (details: PIN verification → SW 63C2)
+exit Some(1), 0 touches
+
+$ yb store ../b ../c
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'b' (6 bytes, encrypted)
+err: Stored 'c' (5 bytes, encrypted)
+exit Some(0), 0 touches
+
+$ yb rm a (wrong PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: wrong PIN.
+err:   2 attempts left before the PIN is blocked.
+err:   (details: PIN verification → SW 63C2)
+exit Some(1), 0 touches
+
+$ yb rm a b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Removed 'a'
+err: Removed 'b'
+exit Some(0), 0 touches
+
+# a new key, without its certificate
+$ yb store ../b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: reading the public key of slot 0x82
+err:   Cause: no key in slot 0x82 (this security key has not been set up for yb).
+err:   Try: `yb format --generate`.
+err:   (details: read certificate of slot 0x82 → SW 6A82)
+exit Some(1), 0 touches
+
+$ yb rm c
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Removed 'c'
 exit Some(0), 0 touches
 

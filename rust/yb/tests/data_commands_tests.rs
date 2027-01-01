@@ -14,6 +14,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use yb_core::auxiliaries::{enable_pin_protected_management_key, KeySwitch};
 use yb_core::fido2::socket::{SOCKET_ENV, SOCKET_IO};
 use yb_core::fido2::Device;
 use yb_core::orchestrator::post_quantum::create_post_quantum_store;
@@ -24,6 +25,7 @@ use yb_fido2_emulator::server::Server;
 
 const PIN: &str = "654321";
 const FACTORY: &str = "010203040506070801020304050607080102030405060708";
+const KEPT: &str = "b1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60719";
 const MGMT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718";
 
 /// A simulated YubiKey and the transcript of what yb does with it.
@@ -31,6 +33,8 @@ struct Key {
     dir: tempfile::TempDir,
     server: Server,
     socket: PathBuf,
+    /// `YB_MANAGEMENT_KEY`.
+    management_key: Option<&'static str>,
     transcript: String,
 }
 
@@ -73,6 +77,7 @@ impl Key {
             dir,
             server,
             socket,
+            management_key: Some(MGMT),
             transcript: String::new(),
         }
     }
@@ -89,13 +94,16 @@ impl Key {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_yb"));
         cmd.env("YB_FIXTURE", self.dir.path().join("card.yaml"))
             .env(SOCKET_ENV, &self.socket)
-            .env("YB_MANAGEMENT_KEY", MGMT)
+            .env_remove("YB_MANAGEMENT_KEY")
             .env_remove("YB_PIN")
             .current_dir(&out_dir)
             .args(args.split(' '))
             .stdin(Stdio::null());
         if let Some(pin) = pin {
             cmd.env("YB_PIN", pin);
+        }
+        if let Some(key) = self.management_key {
+            cmd.env("YB_MANAGEMENT_KEY", key);
         }
         let out = cmd.output().unwrap();
         let t = &mut self.transcript;
@@ -126,19 +134,27 @@ impl Key {
         writeln!(t, "exit {:?}, {touches} touches\n", out.status.code()).unwrap();
     }
 
-    /// Flip a byte of the blob `name`'s first object, as no yb would.
-    fn damage(&self, name: &str) {
+    /// Change the key between two commands.
+    fn change(&self, f: impl FnOnce(&VirtualPiv, &str)) {
         let card = self.dir.path().join("card.yaml");
         let piv = VirtualPiv::from_fixture(&card).unwrap();
-        let reader = piv.reader_name();
-        let store = Store::from_device(&reader, &piv).unwrap();
+        f(&piv, &piv.reader_name());
+        piv.save_fixture(&card).unwrap();
+    }
+
+    /// Flip a byte of the blob `name`'s first object, as no yb would.
+    fn damage(&self, name: &str) {
+        self.change(|piv, reader| Self::damage_on(piv, reader, name));
+    }
+
+    fn damage_on(piv: &VirtualPiv, reader: &str, name: &str) {
+        let store = Store::from_device(reader, piv).unwrap();
         let head = store.find_head(name).unwrap();
         let id = store.object_id(head.index());
-        let mut raw = piv.read_object(&reader, id).unwrap();
+        let mut raw = piv.read_object(reader, id).unwrap();
         // The blob's modification time, which both kinds check.
         raw[0x0C] ^= 0x01;
-        piv.write_object(&reader, id, &raw, MGMT).unwrap();
-        piv.save_fixture(&card).unwrap();
+        piv.write_object(reader, id, &raw, MGMT).unwrap();
     }
 
     fn check(self, expected: &str) {
@@ -182,6 +198,10 @@ fn everyday(k: &mut Key) {
     k.yb(Some(PIN), "store -n empty");
     k.yb(Some(PIN), "store ../big ../a");
     k.yb(Some(PIN), "store ../big");
+    k.yb(Some(PIN), "store -u ../b ../big ../a");
+    k.yb(Some(PIN), "store --no-compress ../big");
+    k.yb(Some(PIN), "store -n  ../a");
+    k.yb(Some(PIN), &format!("store -n {} ../a", "n".repeat(256)));
     k.yb(Some("000000"), "store ../a");
     k.yb(None, "ls");
 
@@ -278,5 +298,64 @@ fn on_a_store() {
 fn on_a_legacy_store() {
     let mut k = Key::new(10, true);
     everyday(&mut k);
+
+    k.note("a wrong YB_MANAGEMENT_KEY");
+    k.management_key = Some(FACTORY);
+    k.yb(Some(PIN), "store ../b");
+    k.yb(Some(PIN), "rm a");
+
+    k.note("no management key given, and none kept on the YubiKey");
+    k.management_key = None;
+    k.yb(Some(PIN), "store ../b");
+    k.yb(Some(PIN), "rm a");
+    k.yb(None, "rm a");
+
+    k.note("the management key kept on the YubiKey");
+    k.change(|piv, reader| {
+        piv.verify_pin(reader, PIN).unwrap();
+        let switch = KeySwitch {
+            old_key: MGMT,
+            old_key_in_printed: false,
+            new_key: KEPT,
+            algo: MgmtAlgo::Tdes,
+            clearing_legacy_flag: false,
+        };
+        enable_pin_protected_management_key(reader, piv, &switch).unwrap();
+    });
+    k.yb(None, "store ../b");
+    k.yb(None, "rm a");
+    k.yb(Some("000000"), "store ../b");
+    k.yb(Some(PIN), "store ../b ../c");
+    k.yb(Some("000000"), "rm a");
+    k.yb(Some(PIN), "rm a b");
+
+    k.note("a new key, without its certificate");
+    k.change(|piv, reader| {
+        piv.generate_key(reader, 0x82, Some(KEPT)).unwrap();
+    });
+    k.yb(Some(PIN), "store ../b");
+    k.yb(Some(PIN), "rm c");
     k.check("legacy_store.txt");
+}
+
+#[test]
+fn on_a_legacy_store_with_factory_credentials() {
+    let mut k = Key::new(10, true);
+    let piv = VirtualPiv::from_fixture_yaml(fixtures::DEFAULT).unwrap();
+    let reader = piv.reader_name();
+    piv.generate_key(&reader, 0x82, Some(FACTORY)).unwrap();
+    piv.generate_certificate(&reader, 0x82, "CN=Test", FACTORY, None)
+        .unwrap();
+    Store::format(&reader, &piv, 10, 0x82, FACTORY).unwrap();
+    piv.save_fixture(&k.dir.path().join("card.yaml")).unwrap();
+    k.management_key = None;
+    for pin in [None, Some("123456")] {
+        k.yb(pin, "store ../a");
+        k.yb(pin, "--allow-defaults store ../a ../b");
+        k.yb(pin, "-q --allow-defaults store ../c");
+        k.yb(pin, "fetch a");
+        k.yb(pin, "rm a");
+        k.yb(pin, "--allow-defaults rm a b");
+    }
+    k.check("factory_credentials.txt");
 }

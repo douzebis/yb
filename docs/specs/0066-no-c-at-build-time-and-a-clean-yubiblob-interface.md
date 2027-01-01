@@ -620,6 +620,11 @@ Spec 0065 changes accordingly:
   with no PIN try, no touch and no device traffic.
 - Where it says none: no FIDO2 traffic at all; a PIN given there is not
   used, nor checked.
+- **yb alone** may give a legacy store's management key
+  (`YB_MANAGEMENT_KEY`): `remove` then needs no PIN, as `yb rm` never
+  did.  And when yb has no PIN at all, it tells the session so
+  (`go_without_pin`), and a legacy store's call goes as far as the device
+  allows, with the device's own error.
 - A store asks one touch wherever it uses the PIN (plus a selection
   touch when several YubiKeys can't be told apart); a legacy store asks
   none.

@@ -46,6 +46,22 @@ $ yb store ../big
 err: Error: store is full — remove some blobs first (need 3 object(s), 2 free; replacing a blob needs room for the new copy before the old one is removed)
 exit Some(3), 0 touches
 
+$ yb store -u ../b ../big ../a
+err: Error: store is full — not enough room for 'big' (need 3 object(s), 2 free; replacing a blob needs room for the new copy before the old one is removed); nothing was stored
+exit Some(3), 0 touches
+
+$ yb store --no-compress ../big
+err: Error: store is full — remove some blobs first (need 3 object(s), 2 free; replacing a blob needs room for the new copy before the old one is removed)
+exit Some(3), 0 touches
+
+$ yb store -n  ../a
+err: Error: blob name must not be empty
+exit Some(1), 0 touches
+
+$ yb store -n nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn ../a
+err: Error: blob name too long (256 > 255 bytes)
+exit Some(1), 0 touches
+
 $ yb store ../a (wrong PIN)
 err: Touch your YubiKey…
 err: Error: wrong FIDO2 PIN

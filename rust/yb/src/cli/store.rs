@@ -8,12 +8,11 @@ use clap_complete::engine::{ArgValueCompleter, PathCompleter};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
-use yb_core::orchestrator::{self, Compression, Encryption, StoreOptions};
 pub use yb_core::orchestrator::{bytes_for, objects_for, MEMORY_MARGIN};
-use yb_core::store::Store;
-use yb_core::{errors::YbError, Context, SecretOp, SlotKeyCheck};
+use yb_core::session::PutOptions;
+use yb_core::{Context, SecretOp};
 
-use crate::cli::util::{ExitStatus, StatusError};
+use crate::cli::util::{open_session, with_pin, ExitStatus, StatusError};
 
 #[derive(Args, Debug)]
 pub struct StoreArgs {
@@ -45,18 +44,17 @@ pub struct StoreArgs {
 }
 
 pub fn run(ctx: &Context, args: &StoreArgs) -> Result<()> {
-    let mut store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
-    crate::cli::util::warn_legacy_store(ctx, &store);
-    store.sanitize();
-    let post_quantum = store.kind.is_post_quantum();
+    let mut session = open_session(ctx)?;
+    crate::cli::util::warn_legacy_store(ctx, session.store());
     // The PIV credentials protect legacy stores only (spec 0024, 0028).
-    if !post_quantum {
+    if !session.store().kind.is_post_quantum() {
         ctx.enforce_default_policy(SecretOp::Store)?;
     }
     let encrypted = !args.unencrypted;
-    let compression = match args.no_compress {
-        true => Compression::None,
-        false => Compression::Auto,
+    let options = PutOptions {
+        encrypt: encrypted,
+        compress: !args.no_compress,
+        if_unchanged: false,
     };
 
     // Build list of (blob_name, payload) pairs.
@@ -105,106 +103,24 @@ pub fn run(ctx: &Context, args: &StoreArgs) -> Result<()> {
         entries
     };
 
-    if post_quantum {
-        check_capacity(&store, &entries, encrypted)?;
-        check_memory(ctx, &store, &entries, encrypted)?;
-        return store_post_quantum(ctx, &mut store, &entries, encrypted, compression);
-    }
+    // All or nothing, before the first write (S2).
+    let sizes: Vec<(&str, usize)> = entries
+        .iter()
+        .map(|(name, payload)| (name.as_str(), payload.len()))
+        .collect();
+    session
+        .check_room(&sizes, encrypted)
+        .map_err(|e| StatusError::new(ExitStatus::StoreFull, format!("{e:#}")))?;
 
-    let peer_pk = if encrypted {
-        Some(ctx.get_public_key(store.store_key_slot)?)
-    } else {
-        None
-    };
-
-    let mgmt_key = ctx.management_key_for_write()?;
-
-    check_capacity(&store, &entries, encrypted)?;
-    check_memory(ctx, &store, &entries, encrypted)?;
-
-    // Refuse to write blobs that the slot key could not decrypt or whose
-    // signatures would not verify (spec 0022 §6).
-    let slot = store.store_key_slot;
-    if ctx.check_slot_key(slot)? == SlotKeyCheck::Mismatch {
-        return Err(YbError::new(format!(
-            "the key in slot 0x{slot:02x} does not match its certificate"
-        ))
-        .why("new blobs would be undecryptable; nothing was stored")
-        .fix("`yb format --generate` (this erases the store)")
-        .into());
-    }
-
-    let pin = ctx.require_pin()?;
+    // Each blob is protected before anything of it is written; on a store,
+    // one touch per blob.
     for (name, payload) in &entries {
-        let ok = orchestrator::store_blob(
-            &mut store,
-            ctx.piv.as_ref(),
-            name,
-            payload,
-            StoreOptions {
-                encryption: match peer_pk.as_ref() {
-                    Some(pk) => Encryption::Encrypted(pk),
-                    None => Encryption::None,
-                },
-                compression,
-            },
-            &mgmt_key,
-            pin.as_deref(),
-        )?;
-        if !ok {
-            bail!(
-                "store is full while writing '{}' — this should not happen",
-                name
-            );
-        }
-        report_stored(ctx, name, payload.len(), encrypted);
-    }
-
-    ctx.complete_pending_repairs();
-    Ok(())
-}
-
-/// Store into a post-quantum store (spec 0028): the FIDO2 PIN, one touch
-/// per blob; each blob is protected before anything is written.
-#[cfg(not(windows))]
-fn store_post_quantum(
-    ctx: &Context,
-    store: &mut Store,
-    entries: &[(String, Vec<u8>)],
-    encrypted: bool,
-    compression: Compression,
-) -> Result<()> {
-    let session = ctx.post_quantum_session()?;
-    let descriptor = store.descriptor().cloned().expect("a post-quantum store");
-    let protection = session.protection(ctx, &descriptor);
-    for (name, payload) in entries {
-        let ok = orchestrator::store_blob_with(
-            store,
-            ctx.piv.as_ref(),
-            &protection,
-            name,
-            payload,
-            encrypted,
-            compression,
-            None,
-        )?;
-        if !ok {
-            bail!("store is full while writing '{name}' — this should not happen");
-        }
+        with_pin(ctx, &mut session, |s, pin| {
+            s.put(name, payload, pin, options, None)
+        })?;
         report_stored(ctx, name, payload.len(), encrypted);
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn store_post_quantum(
-    _: &Context,
-    _: &mut Store,
-    _: &[(String, Vec<u8>)],
-    _: bool,
-    _: Compression,
-) -> Result<()> {
-    bail!("this store is not supported on Windows yet (only legacy stores are)")
 }
 
 fn report_stored(ctx: &Context, name: &str, len: usize, encrypted: bool) {
@@ -216,74 +132,4 @@ fn report_stored(ctx: &Context, name: &str, len: usize, encrypted: bool) {
             if encrypted { ", encrypted" } else { "" }
         );
     }
-}
-
-/// All-or-nothing capacity check (S2), replaying the stores in order: a
-/// blob's new copy, trailer included, must fit in the objects free at that
-/// point; an existing copy is freed only after its replacement is written
-/// (spec 0031), so it counts as occupied until then.  Compression only
-/// makes blobs smaller, so this never refuses a store that would fit.
-fn check_capacity(store: &Store, entries: &[(String, Vec<u8>)], encrypted: bool) -> Result<()> {
-    let mut free = store.free_count();
-    for (name, payload) in entries {
-        let needed = objects_for(store, name, payload.len(), encrypted);
-        let old_copy = store
-            .find_head(name)
-            .map_or(0, |head| store.chunk_chain(head.index()).len());
-        if needed > free {
-            let replacing = if old_copy > 0 {
-                "; replacing a blob needs room for the new copy before the old one is \
-                 removed"
-            } else {
-                ""
-            };
-            let message = if entries.len() == 1 {
-                format!(
-                    "store is full — remove some blobs first (need {needed} object(s), \
-                     {free} free{replacing})"
-                )
-            } else {
-                format!(
-                    "store is full — not enough room for '{name}' (need {needed} \
-                     object(s), {free} free{replacing}); nothing was stored"
-                )
-            };
-            return Err(StatusError::new(ExitStatus::StoreFull, message).into());
-        }
-        free = free - needed + old_copy;
-    }
-    Ok(())
-}
-
-/// All-or-nothing memory check, on a token that reports its free memory
-/// (an eToken; a YubiKey doesn't, and is not counted, invariant 0004):
-/// replaying the stores in order, each blob's new copy, with its object
-/// headers, must fit in the free memory left at that point, minus
-/// [`MEMORY_MARGIN`], old copies still counted as occupied.  Read before
-/// the first write, nothing written.
-fn check_memory(
-    ctx: &Context,
-    store: &Store,
-    entries: &[(String, Vec<u8>)],
-    encrypted: bool,
-) -> Result<()> {
-    let Some(memory) = ctx.piv.memory(&ctx.reader)? else {
-        return Ok(());
-    };
-    let mut free = memory.free;
-    for (name, payload) in entries {
-        let needed = bytes_for(store, name, payload.len(), encrypted);
-        if needed + MEMORY_MARGIN > free {
-            let message = format!(
-                "not enough memory on the token for '{name}' (need about {needed} bytes, \
-                 {free} free, {MEMORY_MARGIN} kept in reserve); nothing was stored"
-            );
-            return Err(StatusError::new(ExitStatus::StoreFull, message).into());
-        }
-        // An old copy's memory isn't counted as coming back: the token
-        // may keep an object's memory when it is rewritten smaller
-        // (observed, spec 0054), so the check stays an upper bound.
-        free -= needed;
-    }
-    Ok(())
 }

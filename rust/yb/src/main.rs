@@ -259,9 +259,9 @@ fn run(cli: Cli) -> Result<()> {
 /// `yb mount`, before anything is sent to the key.  Then the use lock
 /// (spec 0066 S3.9.2), held for the command's life: alone for the admin
 /// commands, which refuse while a session, a mount or a data command uses
-/// the key; shared for the data commands and `yb fsck`, which refuse while
-/// admin runs.  The mount takes its own, and so do `yb ls` and `yb fetch` (their session); `yb self-test` holds it only
-/// around its own device work.
+/// the key; shared for `yb fsck`, which refuses while admin runs.  The data
+/// commands' sessions and the mount take their own; `yb self-test` holds it
+/// only around its own device work.
 #[cfg(unix)]
 fn mount_guard(ctx: &Context, command: &Commands) -> Result<Option<yb_core::runtime::Use>> {
     use yb_core::runtime;
@@ -294,9 +294,7 @@ fn mount_guard(ctx: &Context, command: &Commands) -> Result<Option<yb_core::runt
         Commands::Format(_) | Commands::RotateManagementKey(_) | Commands::ManagementKey(_) => {
             Some(runtime::Use::alone(&device)?)
         }
-        Commands::Store(_) | Commands::Remove(_) | Commands::Fsck(_) => {
-            Some(runtime::Use::shared(&device)?)
-        }
+        Commands::Fsck(_) => Some(runtime::Use::shared(&device)?),
         _ => None,
     })
 }

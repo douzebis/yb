@@ -5,9 +5,10 @@
 use anyhow::Result;
 use clap::Args;
 use clap_complete::engine::ArgValueCompleter;
-use yb_core::{list_blobs, remove_blobs, store::Store, Context, SecretOp};
+use yb_core::session::RemoveOptions;
+use yb_core::{Context, SecretOp};
 
-use crate::cli::util::resolve_patterns;
+use crate::cli::util::{open_session, resolve_patterns, with_pin};
 use crate::complete::complete_blob_names;
 
 #[derive(Args, Debug)]
@@ -22,16 +23,14 @@ pub struct RemoveArgs {
 }
 
 pub fn run(ctx: &Context, args: &RemoveArgs) -> Result<()> {
-    let mut store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
-    crate::cli::util::warn_legacy_store(ctx, &store);
-    store.sanitize();
-    let post_quantum = store.kind.is_post_quantum();
+    let mut session = open_session(ctx)?;
+    crate::cli::util::warn_legacy_store(ctx, session.store());
     // The PIV credentials protect legacy stores only (spec 0024, 0028).
-    if !post_quantum {
+    if !session.store().kind.is_post_quantum() {
         ctx.enforce_default_policy(SecretOp::Remove)?;
     }
 
-    let all_blob_names: Vec<String> = list_blobs(&store).into_iter().map(|b| b.name).collect();
+    let all_blob_names: Vec<String> = session.list().into_iter().map(|b| b.name).collect();
 
     // Resolve all patterns to a deduplicated list of blob names to remove.
     let to_remove = resolve_patterns(&args.patterns, &all_blob_names, args.ignore_missing)?;
@@ -40,15 +39,11 @@ pub fn run(ctx: &Context, args: &RemoveArgs) -> Result<()> {
         return Ok(());
     }
 
-    // One write pass, heads first (spec 0031).
-    if post_quantum {
-        let mgmt_key = post_quantum_management_key(ctx, &store)?;
-        remove_blobs(&mut store, ctx.piv.as_ref(), &to_remove, &mgmt_key)?;
-    } else {
-        let mgmt_key = ctx.management_key_for_write()?;
-        remove_blobs(&mut store, ctx.piv.as_ref(), &to_remove, &mgmt_key)?;
-        ctx.complete_pending_repairs();
-    }
+    // One write pass, heads first (spec 0031); on a store, one touch.
+    let names: Vec<&str> = to_remove.iter().map(String::as_str).collect();
+    with_pin(ctx, &mut session, |s, pin| {
+        s.remove(&names, pin, RemoveOptions::default(), None)
+    })?;
 
     if !ctx.quiet {
         for name in &to_remove {
@@ -57,18 +52,4 @@ pub fn run(ctx: &Context, args: &RemoveArgs) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// The management key of a post-quantum store (spec 0028, D7, D11): the
-/// FIDO2 PIN and one touch, checked against the card.
-#[cfg(not(windows))]
-fn post_quantum_management_key(ctx: &Context, store: &Store) -> Result<yb_core::Zeroizing<String>> {
-    let session = ctx.post_quantum_session()?;
-    let descriptor = store.descriptor().expect("a post-quantum store");
-    session.protection(ctx, descriptor).management_key()
-}
-
-#[cfg(windows)]
-fn post_quantum_management_key(_: &Context, _: &Store) -> Result<yb_core::Zeroizing<String>> {
-    anyhow::bail!("this store is not supported on Windows yet (only legacy stores are)")
 }
