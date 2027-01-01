@@ -14,10 +14,11 @@ An unencrypted blob can always be read without any PIN or touch, in both
 kinds of store, whatever the state of the YubiKey's PINs (blocked, few
 attempts left, FIDO2 reset).  An encrypted blob never can.
 
-- **Legacy stores:** `yb fetch` and `yubiblob_fetch_unencrypted` check
-  the signature (no PIN) and never ask for or try the PIV PIN.
+- **Legacy stores:** `yb fetch` and `yubiblob_session_fetch_unencrypted`
+  check the signature (no PIN) and never ask for or try the PIV PIN.
 - **Stores (not legacy ones):** on request (`yb fetch --no-check`,
-  `yubiblob_fetch_unencrypted`), with the checksum only (invariant 0006).
+  `yubiblob_session_fetch_unencrypted`), with the checksum only
+  (invariant 0006).
 
 ## Why
 
@@ -40,3 +41,4 @@ reset, must not make it unreadable: the bytes are on the card.
 
 - `rust/yb-piv-harness/src/bin/yb_cli_tests.rs`: `pq_no_check`, `pq_no_check_after_fido2_reset`, `legacy_unencrypted_fetch_needs_no_pin`
 - `rust/yb-fido2-emulator/tests/yubiblob_tests.rs`: `fetch_unencrypted_without_fido2`, `legacy_kind`
+- `rust/yubiblob/tests/capi.rs`: `unencrypted_and_empty_blobs`

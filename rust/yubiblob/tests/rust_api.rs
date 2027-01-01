@@ -17,7 +17,7 @@ use yb_core::auxiliaries::{
 use yb_core::piv::virtual_piv::fixtures;
 use yb_core::store::Store;
 use yb_core::{PivBackend, VirtualPiv};
-use yubiblob::api::*;
+use yubiblob::*;
 
 const FACTORY_KEY: &str = "010203040506070801020304050607080102030405060708";
 

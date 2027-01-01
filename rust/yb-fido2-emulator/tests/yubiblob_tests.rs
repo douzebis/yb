@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Spec 0028, libyubiblob 0.2.0: post-quantum stores through the C
-//! functions, on a simulated YubiKey (`YB_FIXTURE`) whose FIDO2 side is
+//! Spec 0028, spec 0066 S3.7: stores through libyubiblob's C functions, on a simulated YubiKey (`YB_FIXTURE`) whose FIDO2 side is
 //! the emulator, served on a socket (`YB_FIDO2_SOCKET`).
 
 use std::ffi::{c_void, CStr, CString};
@@ -22,7 +21,7 @@ use yb_core::piv::{MgmtAlgo, PivBackend, VirtualPiv};
 use yb_core::store::Store;
 use yb_core::Compression;
 use yb_fido2_emulator::server::Server;
-use yubiblob::*;
+use yubiblob::capi::*;
 
 const SERIAL: u32 = 88_888_888;
 const FACTORY_MGMT: &str = "010203040506070801020304050607080102030405060708";
@@ -35,8 +34,7 @@ const PIV_PIN: &[u8] = b"654321";
 /// test at a time.
 static LOCK: Mutex<()> = Mutex::new(());
 
-/// A YubiKey with a post-quantum store of 16 objects, made as `yb format
-/// --post-quantum` does, and its FIDO2 side served by the emulator.
+/// A YubiKey with a store of 16 objects, made as `yb format` does, and its FIDO2 side served by the emulator.
 struct Card {
     dir: TempDir,
     server: Server,
@@ -116,10 +114,7 @@ impl Card {
 
     fn open(&self, flags: u32) -> Session {
         std::env::set_var("YB_FIXTURE", self.path());
-        let mut s = ptr::null_mut();
-        let status = unsafe { yubiblob_open(0, flags, &mut s) };
-        assert_eq!(status, YUBIBLOB_OK, "{}", last_error());
-        Session(s)
+        Session::open(flags)
     }
 }
 
@@ -131,19 +126,48 @@ fn serve(dir: &TempDir, name: &str, serial: u32) -> Server {
     server
 }
 
-struct Session(*mut yubiblob::Session);
+struct Session(*mut CSession);
 
 impl Drop for Session {
     fn drop(&mut self) {
-        unsafe { yubiblob_close(self.0) };
+        unsafe { yubiblob_session_close(self.0) };
+    }
+}
+
+/// A buffer's bytes, and the buffer freed.
+fn take(buffer: *mut CBuffer) -> Vec<u8> {
+    unsafe {
+        let (data, len) = (yubiblob_buffer_data(buffer), yubiblob_buffer_len(buffer));
+        let bytes = std::slice::from_raw_parts(data, len).to_vec();
+        yubiblob_buffer_free(buffer);
+        bytes
     }
 }
 
 impl Session {
+    /// On the only device.
+    fn open(flags: u32) -> Self {
+        let mut s = ptr::null_mut();
+        let status = unsafe { yubiblob_session_open(ptr::null(), flags, ptr::null(), &mut s) };
+        assert_eq!(status, YUBIBLOB_OK, "{}", last_error());
+        Self(s)
+    }
+
     fn store(&self, name: &str, data: &[u8], flags: u32, pin: &[u8]) -> Status {
+        self.store_with(name, data, flags, pin, ptr::null())
+    }
+
+    fn store_with(
+        &self,
+        name: &str,
+        data: &[u8],
+        flags: u32,
+        pin: &[u8],
+        cancel: *const CCancelToken,
+    ) -> Status {
         let name = CString::new(name).unwrap();
         unsafe {
-            yubiblob_store(
+            yubiblob_session_store(
                 self.0,
                 name.as_ptr(),
                 data.as_ptr(),
@@ -151,100 +175,117 @@ impl Session {
                 flags,
                 pin.as_ptr(),
                 pin.len(),
+                cancel,
             )
         }
     }
 
     fn fetch(&self, name: &str, pin: &[u8]) -> Result<Vec<u8>, Status> {
         let name = CString::new(name).unwrap();
-        let (mut data, mut len) = (ptr::null_mut(), 0usize);
-        let status = unsafe {
-            yubiblob_fetch(
-                self.0,
-                name.as_ptr(),
-                pin.as_ptr(),
-                pin.len(),
-                &mut data,
-                &mut len,
-            )
-        };
-        if status != YUBIBLOB_OK {
-            return Err(status);
+        let (pin, len) = (pin.as_ptr(), pin.len());
+        let mut b = ptr::null_mut();
+        match unsafe {
+            yubiblob_session_fetch(self.0, name.as_ptr(), pin, len, ptr::null(), &mut b)
+        } {
+            YUBIBLOB_OK => Ok(take(b)),
+            status => Err(status),
         }
-        let content = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-        unsafe { yubiblob_buffer_free(data, len) };
-        Ok(content)
     }
 
-    /// `yubiblob_fetch_unencrypted`: the content and the verdict.
-    fn fetch_unencrypted(&self, name: &str) -> Result<(Vec<u8>, SignatureVerdict), Status> {
+    /// `yubiblob_session_fetch_unencrypted`: the content and the verdict.
+    fn fetch_unencrypted(&self, name: &str) -> Result<(Vec<u8>, u32), Status> {
         let name = CString::new(name).unwrap();
-        let (mut data, mut len) = (ptr::null_mut(), 0usize);
-        let mut verdict = SignatureVerdict::MAX;
-        let status = unsafe {
-            yubiblob_fetch_unencrypted(self.0, name.as_ptr(), &mut data, &mut len, &mut verdict)
-        };
-        if status != YUBIBLOB_OK {
-            return Err(status);
+        let (mut b, mut verdict) = (ptr::null_mut(), u32::MAX);
+        match unsafe {
+            yubiblob_session_fetch_unencrypted(self.0, name.as_ptr(), &mut verdict, &mut b)
+        } {
+            YUBIBLOB_OK => Ok((take(b), verdict)),
+            status => Err(status),
         }
-        let content = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-        unsafe { yubiblob_buffer_free(data, len) };
-        Ok((content, verdict))
     }
 
     fn remove(&self, name: &str, pin: &[u8]) -> Status {
         let name = CString::new(name).unwrap();
-        unsafe { yubiblob_remove(self.0, name.as_ptr(), 0, pin.as_ptr(), pin.len()) }
+        let (pin, len) = (pin.as_ptr(), pin.len());
+        unsafe { yubiblob_session_remove(self.0, name.as_ptr(), 0, pin, len, ptr::null()) }
     }
 
     /// (name, encrypted, verdict) of every blob.
-    fn list(&self) -> Vec<(String, bool, SignatureVerdict)> {
-        let (mut blobs, mut count) = (ptr::null_mut(), 0usize);
-        let status = unsafe { yubiblob_list(self.0, &mut blobs, &mut count) };
-        assert_eq!(status, YUBIBLOB_OK, "{}", last_error());
-        let listed = (0..count)
-            .map(|i| {
-                let b = unsafe { &*blobs.add(i) };
-                let name = unsafe { CStr::from_ptr(b.name) };
-                (name.to_str().unwrap().to_owned(), b.encrypted, b.signature)
-            })
-            .collect();
-        unsafe { yubiblob_blobs_free(blobs, count) };
-        listed
+    fn list(&self) -> Vec<(String, bool, u32)> {
+        unsafe {
+            let mut blobs = ptr::null_mut();
+            let status = yubiblob_session_list(self.0, &mut blobs);
+            assert_eq!(status, YUBIBLOB_OK, "{}", last_error());
+            let listed = (0..yubiblob_blobs_count(blobs))
+                .map(|i| {
+                    let b = yubiblob_blobs_get(blobs, i);
+                    let name = CStr::from_ptr(yubiblob_blob_name(b)).to_str().unwrap();
+                    (
+                        name.to_owned(),
+                        yubiblob_blob_encrypted(b),
+                        yubiblob_blob_verdict(b),
+                    )
+                })
+                .collect();
+            yubiblob_blobs_free(blobs);
+            listed
+        }
     }
 
-    fn info(&self) -> StoreInfo {
-        let mut info = StoreInfo {
-            object_count: 0,
-            free_objects: 0,
-            kind: u32::MAX,
+    fn refresh(&self) -> Status {
+        unsafe { yubiblob_session_refresh(self.0, ptr::null()) }
+    }
+
+    /// (the kind of store, the kind of PIN)
+    fn kinds(&self) -> (u32, u32) {
+        unsafe {
+            (
+                yubiblob_session_store_kind(self.0),
+                yubiblob_session_pin_kind(self.0),
+            )
+        }
+    }
+
+    /// Count the touches announced, and ended.
+    fn count_touches(&self, touches: &Touches) {
+        let user = ptr::from_ref(touches).cast_mut().cast::<c_void>();
+        let status = unsafe {
+            yubiblob_session_set_touch_observer(self.0, Some(on_waiting), Some(on_done), user)
         };
-        let status = unsafe { yubiblob_store_info(self.0, &mut info) };
-        assert_eq!(status, YUBIBLOB_OK, "{}", last_error());
-        info
-    }
-
-    /// Count the touch notifications in `counter`.
-    fn count_touches(&self, counter: &AtomicU32) {
-        let user = ptr::from_ref(counter).cast_mut().cast::<c_void>();
-        let status = unsafe { yubiblob_set_touch_callback(self.0, Some(count_touch), user) };
-        assert_eq!(status, YUBIBLOB_OK);
-    }
-
-    /// Count the "touch is over" notifications in `counter` (spec 0051 S5).
-    fn count_touched(&self, counter: &AtomicU32) {
-        let user = ptr::from_ref(counter).cast_mut().cast::<c_void>();
-        let status = unsafe { yubiblob_set_touched_callback(self.0, Some(count_touch), user) };
         assert_eq!(status, YUBIBLOB_OK);
     }
 }
 
-unsafe extern "C" fn count_touch(user: *mut c_void) {
-    (*user.cast::<AtomicU32>()).fetch_add(1, Ordering::SeqCst);
+#[derive(Default)]
+struct Touches {
+    waiting: AtomicU32,
+    done: AtomicU32,
+}
+
+impl Touches {
+    fn seen(&self) -> (u32, u32) {
+        (
+            self.waiting.load(Ordering::SeqCst),
+            self.done.load(Ordering::SeqCst),
+        )
+    }
+}
+
+unsafe extern "C" fn on_waiting(reason: u32, user: *mut c_void) {
+    assert_eq!(reason, YUBIBLOB_TOUCH_CONFIRM);
+    (*user.cast::<Touches>())
+        .waiting
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn on_done(user: *mut c_void) {
+    (*user.cast::<Touches>())
+        .done
+        .fetch_add(1, Ordering::SeqCst);
 }
 
 fn last_error() -> String {
-    unsafe { CStr::from_ptr(yubiblob_last_error()) }
+    unsafe { CStr::from_ptr(yubiblob_last_error_message()) }
         .to_string_lossy()
         .into_owned()
 }
@@ -258,16 +299,12 @@ fn round_trips_with_a_touch_per_blob() {
     let _lock = lock();
     let card = Card::new();
     let s = card.open(0);
-    let info = s.info();
-    assert_eq!(info.kind, YUBIBLOB_KIND_POST_QUANTUM);
-    assert_eq!((info.object_count, info.free_objects), (16, 16));
+    assert_eq!(s.kinds(), (YUBIBLOB_KIND_STORE, YUBIBLOB_PIN_FIDO2));
 
-    let notified = AtomicU32::new(0);
-    s.count_touches(&notified);
-    let over = AtomicU32::new(0);
-    s.count_touched(&over);
+    let touches = Touches::default();
+    s.count_touches(&touches);
     let before = card.server.touches();
-    let secret = b"post-quantum secret ".repeat(300);
+    let secret = b"a secret to keep ".repeat(300);
     let flags = YUBIBLOB_STORE_ENCRYPT | YUBIBLOB_STORE_COMPRESS;
     assert_eq!(
         s.store("vault.kdbx", &secret, flags, FIDO2_PIN),
@@ -279,18 +316,14 @@ fn round_trips_with_a_touch_per_blob() {
     assert_eq!(s.fetch("vault.kdbx", FIDO2_PIN).unwrap(), secret);
     assert_eq!(s.fetch("public", FIDO2_PIN).unwrap(), b"plain");
     assert_eq!(card.server.touches() - before, 4, "one touch per blob");
-    assert_eq!(notified.load(Ordering::SeqCst), 4, "one notification each");
+    assert_eq!(touches.seen(), (4, 4), "each announced, and its end");
 
     // Checked without PIN by the checksum.
     assert_eq!(
         s.list(),
         [
-            ("public".to_owned(), false, YUBIBLOB_SIGNATURE_CHECKSUM_OK),
-            (
-                "vault.kdbx".to_owned(),
-                true,
-                YUBIBLOB_SIGNATURE_CHECKSUM_OK
-            ),
+            ("public".to_owned(), false, YUBIBLOB_VERDICT_CHECKSUM_OK),
+            ("vault.kdbx".to_owned(), true, YUBIBLOB_VERDICT_CHECKSUM_OK),
         ]
     );
 
@@ -301,21 +334,19 @@ fn round_trips_with_a_touch_per_blob() {
         "{}",
         last_error()
     );
-    assert_eq!(notified.load(Ordering::SeqCst), 5);
-    // Each announced touch is followed by its end.
-    assert_eq!(over.load(Ordering::SeqCst), 5);
+    assert_eq!(touches.seen(), (5, 5));
     assert_eq!(s.list().len(), 1);
 
-    // No callback: still works.
-    let status = unsafe { yubiblob_set_touch_callback(s.0, None, ptr::null_mut()) };
+    // No observer: still works.
+    let status = unsafe { yubiblob_session_set_touch_observer(s.0, None, None, ptr::null_mut()) };
     assert_eq!(status, YUBIBLOB_OK);
     assert_eq!(s.fetch("vault.kdbx", FIDO2_PIN).unwrap(), secret);
-    assert_eq!(notified.load(Ordering::SeqCst), 5);
+    assert_eq!(touches.seen(), (5, 5));
 }
 
 /// The FIDO2 PIN only: the PIV PIN is a wrong FIDO2 PIN, with the
 /// attempts left; 3 in a row ask for a replug; then, with 3 attempts
-/// left, the PIN is not tried without the open flag (D10).
+/// left, the PIN is not tried (D10).
 #[test]
 fn fido2_pin_rules() {
     let _lock = lock();
@@ -324,28 +355,22 @@ fn fido2_pin_rules() {
     assert_eq!(s.store("doc", b"data", 0, FIDO2_PIN), YUBIBLOB_OK);
 
     assert_eq!(s.fetch("doc", PIV_PIN), Err(YUBIBLOB_ERR_WRONG_PIN));
-    assert_eq!(yubiblob_last_pin_tries(), 7);
+    assert_eq!(yubiblob_last_error_pin_tries(), 7);
     assert_eq!(s.fetch("doc", PIV_PIN), Err(YUBIBLOB_ERR_WRONG_PIN));
     assert_eq!(s.fetch("doc", PIV_PIN), Err(YUBIBLOB_ERR_REPLUG));
     assert_eq!(s.fetch("doc", FIDO2_PIN), Err(YUBIBLOB_ERR_REPLUG));
     card.server.replug();
     assert_eq!(s.fetch("doc", PIV_PIN), Err(YUBIBLOB_ERR_WRONG_PIN));
     assert_eq!(s.fetch("doc", PIV_PIN), Err(YUBIBLOB_ERR_WRONG_PIN));
-    assert_eq!(yubiblob_last_pin_tries(), 3);
+    assert_eq!(yubiblob_last_error_pin_tries(), 3);
 
     assert_eq!(
         s.fetch("doc", FIDO2_PIN),
         Err(YUBIBLOB_ERR_FEW_PIN_ATTEMPTS)
     );
     assert_eq!(s.remove("doc", FIDO2_PIN), YUBIBLOB_ERR_FEW_PIN_ATTEMPTS);
-    drop(s);
-    card.put("kept", b"data");
-    let s = card.open(YUBIBLOB_OPEN_ALLOW_LOW_PIN_ATTEMPTS);
-    assert_eq!(s.fetch("kept", FIDO2_PIN).unwrap(), b"data");
-    // A right PIN restores the attempts.
-    drop(s);
-    let s = card.open(0);
-    assert_eq!(s.fetch("kept", FIDO2_PIN).unwrap(), b"data");
+    // Without the PIN, the blob can still be read.
+    assert_eq!(s.fetch_unencrypted("doc").unwrap().0, b"data");
 }
 
 /// A refused touch: nothing written, nothing returned.
@@ -355,9 +380,8 @@ fn no_touch() {
     let card = Card::new();
     let s = card.open(0);
     assert_eq!(s.store("doc", b"data", 0, FIDO2_PIN), YUBIBLOB_OK);
-    let (announced, over) = (AtomicU32::new(0), AtomicU32::new(0));
-    s.count_touches(&announced);
-    s.count_touched(&over);
+    let touches = Touches::default();
+    s.count_touches(&touches);
     card.server.set_touch(false);
     assert_eq!(
         s.store("new", b"x", YUBIBLOB_STORE_ENCRYPT, FIDO2_PIN),
@@ -366,11 +390,9 @@ fn no_touch() {
     assert_eq!(s.fetch("doc", FIDO2_PIN), Err(YUBIBLOB_ERR_NO_TOUCH));
     assert_eq!(s.remove("doc", FIDO2_PIN), YUBIBLOB_ERR_NO_TOUCH);
     // A refused touch ends too: a notice comes down (spec 0051 S5).
-    assert_eq!(announced.load(Ordering::SeqCst), 3);
-    assert_eq!(over.load(Ordering::SeqCst), 3);
+    assert_eq!(touches.seen(), (3, 3));
     card.server.set_touch(true);
     assert_eq!(s.list().len(), 1);
-    assert_eq!(s.info().free_objects, 15);
 }
 
 /// A changed byte is corrupted (checksum, no touch); a changed management
@@ -396,7 +418,7 @@ fn corrupted_and_tampered() {
         before,
         "no touch for a corrupted blob"
     );
-    assert_eq!(s.list()[0].2, YUBIBLOB_SIGNATURE_CORRUPTED);
+    assert_eq!(s.list()[0].2, YUBIBLOB_VERDICT_CORRUPTED);
     drop(s);
 
     card.change(|piv, reader| {
@@ -453,7 +475,7 @@ fn fetch_unencrypted_without_fido2() {
     let touches = card.server.touches();
     assert_eq!(
         s.fetch_unencrypted("public"),
-        Ok((b"plain".to_vec(), YUBIBLOB_SIGNATURE_CHECKSUM_OK))
+        Ok((b"plain".to_vec(), YUBIBLOB_VERDICT_CHECKSUM_OK))
     );
     assert_eq!(card.server.touches(), touches, "no touch");
     assert_eq!(s.fetch_unencrypted("secret"), Err(YUBIBLOB_ERR_ENCRYPTED));
@@ -482,15 +504,13 @@ fn legacy_kind() {
     Store::format(&reader, &piv, 8, 0x82, FACTORY_MGMT).unwrap();
     piv.save_fixture(Path::new(&path)).unwrap();
     std::env::set_var("YB_FIXTURE", &path);
-    let mut s = ptr::null_mut();
-    assert_eq!(unsafe { yubiblob_open(0, 0, &mut s) }, YUBIBLOB_OK);
-    let s = Session(s);
-    assert_eq!(s.info().kind, YUBIBLOB_KIND_LEGACY);
+    let s = Session::open(0);
+    assert_eq!(s.kinds(), (YUBIBLOB_KIND_LEGACY, YUBIBLOB_PIN_PIV));
     // Spec 0044 G5: an unencrypted legacy blob needs no PIN.
     assert_eq!(s.store("doc", b"legacy", 0, PIV_PIN), YUBIBLOB_OK);
     let (data, verdict) = s.fetch_unencrypted("doc").unwrap();
     assert_eq!(data, b"legacy");
-    assert_ne!(verdict, YUBIBLOB_SIGNATURE_CORRUPTED);
+    assert_ne!(verdict, YUBIBLOB_VERDICT_CORRUPTED);
 }
 
 /// Spec 0056 S5: with `YUBIBLOB_OPEN_CACHE_MANAGEMENT_KEY`, the first
@@ -517,7 +537,7 @@ fn cached_management_key_saves_touches() {
     let t = touches();
     for version in [&b"vault v1"[..], b"vault v2", b"vault v3"] {
         assert_eq!(
-            s.store("vault.kdbx", version, 0, FIDO2_PIN),
+            s.store("vault.kdbx", version, 0, b""),
             YUBIBLOB_OK,
             "{}",
             last_error()
@@ -530,7 +550,7 @@ fn cached_management_key_saves_touches() {
     assert_eq!(s.fetch("vault.keyx", FIDO2_PIN).unwrap(), b"key file");
     assert_eq!(touches() - t, 1, "an encrypted read: one touch");
 
-    assert_eq!(unsafe { yubiblob_forget_management_key(s.0) }, YUBIBLOB_OK);
+    unsafe { yubiblob_session_forget_management_key(s.0) };
     let t = touches();
     assert_eq!(
         s.store("vault.kdbx", b"vault v4", 0, FIDO2_PIN),
@@ -540,8 +560,103 @@ fn cached_management_key_saves_touches() {
 
     // Without a cached key, the blob is read as any other, its seal
     // checked with one touch (as a client without the cache reads it).
-    assert_eq!(unsafe { yubiblob_forget_management_key(s.0) }, YUBIBLOB_OK);
+    unsafe { yubiblob_session_forget_management_key(s.0) };
     let t = touches();
     assert_eq!(s.fetch("vault.kdbx", FIDO2_PIN).unwrap(), b"vault v4");
     assert_eq!(touches() - t, 1);
+}
+
+/// What a touch callback may do (spec 0066 S3.8): cancel the call's token,
+/// and read the session's device; the rest is refused, and the session
+/// stays usable.
+#[test]
+fn inside_a_touch_callback() {
+    struct Inside {
+        session: *mut CSession,
+        cancel: *const CCancelToken,
+        seen: Mutex<Vec<Status>>,
+    }
+    unsafe extern "C" fn waiting(_reason: u32, user: *mut c_void) {
+        let c = &*user.cast::<Inside>();
+        let (mut list, mut blobs) = (ptr::null_mut(), ptr::null_mut());
+        let device = yubiblob_session_device(c.session);
+        assert_eq!(yubiblob_device_family(device), YUBIBLOB_FAMILY_YUBIKEY);
+        assert_eq!(yubiblob_session_store_kind(c.session), YUBIBLOB_INVALID);
+        *c.seen.lock().unwrap() = vec![
+            yubiblob_devices_list(ptr::null(), &mut list),
+            yubiblob_session_refresh(c.session, ptr::null()),
+            yubiblob_session_list(c.session, &mut blobs),
+            yubiblob_session_set_touch_observer(c.session, None, None, ptr::null_mut()),
+        ];
+        yubiblob_session_forget_management_key(c.session);
+        yubiblob_session_close(c.session);
+        yubiblob_cancel_token_cancel(c.cancel);
+    }
+
+    let _lock = lock();
+    let card = Card::new();
+    let s = card.open(0);
+    let mut cancel = ptr::null_mut();
+    assert_eq!(
+        unsafe { yubiblob_cancel_token_new(&mut cancel) },
+        YUBIBLOB_OK
+    );
+    let inside = Inside {
+        session: s.0,
+        cancel,
+        seen: Mutex::default(),
+    };
+    let user = ptr::from_ref(&inside).cast_mut().cast::<c_void>();
+    let status = unsafe { yubiblob_session_set_touch_observer(s.0, Some(waiting), None, user) };
+    assert_eq!(status, YUBIBLOB_OK);
+    assert_eq!(
+        s.store_with("doc", b"data", 0, FIDO2_PIN, cancel),
+        YUBIBLOB_ERR_CANCELED,
+        "{}",
+        last_error()
+    );
+    assert_eq!(
+        *inside.seen.lock().unwrap(),
+        [YUBIBLOB_ERR_INVALID_ARGUMENT; 4]
+    );
+    unsafe {
+        yubiblob_cancel_token_free(cancel);
+        yubiblob_session_set_touch_observer(s.0, None, None, ptr::null_mut());
+    }
+    assert_eq!(s.refresh(), YUBIBLOB_OK, "{}", last_error());
+    assert!(s.list().is_empty(), "nothing written");
+    assert_eq!(s.store("doc", b"data", 0, FIDO2_PIN), YUBIBLOB_OK);
+}
+
+/// A token canceled from a second thread, during a touch.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_thread_cancels_a_touch() {
+    struct Token(*mut CCancelToken);
+    unsafe impl Sync for Token {}
+    impl Token {
+        fn cancel(&self) {
+            unsafe { yubiblob_cancel_token_cancel(self.0) };
+        }
+    }
+    let _lock = lock();
+    let card = Card::new();
+    let s = card.open(0);
+    let mut token = ptr::null_mut();
+    assert_eq!(
+        unsafe { yubiblob_cancel_token_new(&mut token) },
+        YUBIBLOB_OK
+    );
+    let token = Token(token);
+    card.server.set_touch_mode(yb_fido2_emulator::Touch::Never);
+    let status = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            token.cancel();
+        });
+        s.store_with("doc", b"data", 0, FIDO2_PIN, token.0)
+    });
+    assert_eq!(status, YUBIBLOB_ERR_CANCELED);
+    unsafe { yubiblob_cancel_token_free(token.0) };
+    assert!(s.list().is_empty(), "nothing written");
 }

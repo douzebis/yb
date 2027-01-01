@@ -68,7 +68,7 @@ run_tests clap-complete-rawline
 # yb-core: its integration tests need the test-utils feature.
 run_tests yb-core --features test-utils
 run_tests yb "${local_deps[@]}"
-run_tests yubiblob "${local_deps[@]}"
+run_tests yubiblob "${local_deps[@]}" --features capi
 
 echo "Packages ready:"
 for crate in "${crates[@]}"; do

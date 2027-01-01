@@ -4,14 +4,20 @@
 #
 # SPDX-License-Identifier: MIT
 
-# libyubiblob from C (spec 0039): install the library with cargo-c into a
-# temporary prefix, compile yubiblob/tests/c/smoke.c through its pkg-config
-# file, and run it on a YubiKey simulated in a file, holding a legacy store
-# made with yb-core (`yb format` no longer makes legacy stores, spec 0058),
-# with the library built with the test-fixture feature, which honors
-# YB_FIXTURE (never in a shipped build).
+# libyubiblob from C and C++ (specs 0039 and 0066 S3.12): install the
+# library with cargo-c into a temporary prefix, and check that
+# - the committed header, yubiblob/include/yubiblob.h, is the generated one
+#   (--update: replace it);
+# - the shared library's version is the header's ABI version;
+# - the library exports the header's functions, and no others (Linux);
+# - yubiblob/tests/c/smoke.c compiles through the pkg-config file, as C and
+#   as C++, and runs on a YubiKey simulated in a file, holding a legacy
+#   store made with yb-core (`yb format` no longer makes legacy stores, spec
+#   0058), with the library built with the test-fixture feature, which
+#   honors YB_FIXTURE (never in a shipped build).
 #
-# Run from the repository root, in the dev shell (cargo-c, a C compiler).
+# Run from the repository root, in the dev shell (cargo-c, a C and a C++
+# compiler).
 set -euo pipefail
 cd "$(dirname "$0")/../rust"
 
@@ -30,7 +36,40 @@ cargo run -q -p yb-core --release --features virtual-piv --example legacy_store_
 # file), into a temporary prefix; compiled through the pkg-config file.
 cargo cinstall -p yubiblob --release --features test-fixture --target-dir "$target" \
     --prefix "$work/prefix" --libdir lib
+
+header=yubiblob/include/yubiblob.h
+if [[ ${1:-} == --update ]]; then
+    mkdir -p "$(dirname "$header")"
+    install -m644 "$work/prefix/include/yubiblob.h" "$header"
+fi
+if ! diff -u "$header" "$work/prefix/include/yubiblob.h"; then
+    echo "$header is not the generated header: scripts/check-libyubiblob --update" >&2
+    exit 1
+fi
+
+abi() { sed -n "s/^#define YUBIBLOB_ABI_$1 //p" "$header"; }
+version=$(abi VERSION).$(abi MINOR).0
+if [[ $(uname) == Linux ]]; then
+    lib=$work/prefix/lib/libyubiblob.so.$version
+    [[ -f $lib ]] || { echo "the shared library's version is not $version" >&2; exit 1; }
+    readelf -d "$lib" | grep -qF "[libyubiblob.so.$(abi VERSION)]" ||
+        { echo "the soname is not libyubiblob.so.$(abi VERSION)" >&2; exit 1; }
+    if ! diff <(grep -oE '\byubiblob_[a-z0-9_]+\(' "$header" | tr -d '(' | sort -u) \
+        <(nm -D --defined-only "$lib" | awk '{ print $3 }' | sort -u); then
+        echo "the header's functions (<) are not the library's (>)" >&2
+        exit 1
+    fi
+else
+    [[ -f $work/prefix/lib/libyubiblob.$version.dylib ]] ||
+        { echo "the shared library's version is not $version" >&2; exit 1; }
+fi
+
 export PKG_CONFIG_PATH=$work/prefix/lib/pkgconfig
 read -ra flags <<<"$(pkg-config --cflags --libs yubiblob)"
-cc -std=c11 -Wall -Wextra -Werror yubiblob/tests/c/smoke.c -o "$work/smoke" "${flags[@]}"
-LD_LIBRARY_PATH=$work/prefix/lib "$work/smoke" 654321
+warnings=(-Wall -Wextra -Werror)
+cc -std=c11 "${warnings[@]}" yubiblob/tests/c/smoke.c -o "$work/smoke" "${flags[@]}"
+c++ -std=c++11 "${warnings[@]}" -x c++ yubiblob/tests/c/smoke.c -x none \
+    -o "$work/smoke++" "${flags[@]}"
+for smoke in smoke smoke++; do
+    LD_LIBRARY_PATH=$work/prefix/lib "$work/$smoke" 654321
+done

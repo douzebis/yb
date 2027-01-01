@@ -132,9 +132,10 @@ Windows, only legacy stores are supported for now, without libfido2.
 
 - **[`yb`](https://crates.io/crates/yb):** the command (`yb store`,
   `yb fetch`, `yb ls`…), to set up a YubiKey and manage its blobs.
-- **yb-core:** this library, for Rust programs.
-- **[`yubiblob`](https://crates.io/crates/yubiblob):** libyubiblob, the
-  same store for C and C++ programs (used by
+- **yb-core:** this library, which both are built on; its interface
+  changes more often than `yubiblob`'s.
+- **[`yubiblob`](https://crates.io/crates/yubiblob):** the same store, for
+  applications in Rust, C and C++ (libyubiblob; used by
   [KeePassYB](https://github.com/douzebis/keepassyb), a KeePassXC with
   its database on a YubiKey).
 

@@ -53,12 +53,13 @@ anyone can recompute it.
 
 ## Reads without the PIN (spec 0044)
 
-On request only (`yb fetch --no-check`, `yubiblob_fetch_unencrypted`),
-an **unencrypted** blob of a store is read with its checksum
-alone: corruption is still detected (exit status 4), forgery is not.  yb
-says so on standard error every time, even with `--quiet`.  Encrypted
-blobs never have this exception.  On legacy stores these reads still
-check the signature, which needs no PIN.
+On request only (`yb fetch --no-check`, libyubiblob's
+`yubiblob_session_fetch_unencrypted`), an **unencrypted** blob of a
+store is read with its checksum alone: corruption is still detected
+(exit status 4), forgery is not.  yb says so on standard error every
+time, even with `--quiet`.  Encrypted blobs never have this exception.
+On legacy stores these reads still check the signature, which needs no
+PIN.
 
 ## Regression tests
 

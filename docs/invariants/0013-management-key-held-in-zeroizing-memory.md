@@ -16,9 +16,10 @@ generated, and when decoded for authentication.
 
 A library session's cached management key (spec 0056 S5) is held in
 zeroizing memory too, together with the FIDO2 output that unwraps it;
-both are zeroized when the cache is cleared (`yubiblob_forget_management_key`,
-a card that refuses the key) or the session closes, and locked against
-swapping where the platform allows (`mlock` on Unix).
+both are zeroized when the cache is cleared
+(`yubiblob_session_forget_management_key`, a card that refuses the key)
+or the session closes, and locked against swapping where the platform
+allows (`mlock` on Unix).
 
 ## Why
 

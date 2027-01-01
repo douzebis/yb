@@ -441,12 +441,13 @@ eToken Fusion can't tell whether its PIN or PUK is the factory value (see
 
 ---
 
-## C Library (libyubiblob)
+## Library (yubiblob, libyubiblob)
 
-`rust/yubiblob` builds **libyubiblob**, a C interface to yb's blob store,
-for programs that want a small, safe store on a security key without running
-the `yb` command: list, fetch, store and remove blobs, with typed status
-codes, the PIN passed in memory, and the same guarantees as `yb`
+`rust/yubiblob` is yb's blob store as a library, for applications: a Rust
+crate, **yubiblob**, and **libyubiblob**, its C interface.  They are for
+programs that want a small, safe store on a security key without running
+the `yb` command: list, fetch, store and remove blobs, with typed
+errors, the PIN passed in memory, and the same guarantees as `yb`
 (interrupted writes lose nothing, tampering is detected).  It assumes a
 security key set up with `yb format`.
 
@@ -456,9 +457,8 @@ cargo cinstall -p yubiblob --release --prefix /usr/local   # needs cargo-c
 pkg-config --cflags --libs yubiblob
 ```
 
-The interface, its rules (memory, strings, errors, threads) and its
-versioning: [spec 0039](docs/specs/0039-c-api.md).  Before 1.0, each
-minor version may change the interface.
+Examples, and what to know when several programs use the key:
+[yubiblob's README](rust/yubiblob/README.md).
 
 Windows isn't supported for now (see [Windows](#windows)): libyubiblob
 builds there, for legacy stores only, but releases carry no Windows files.

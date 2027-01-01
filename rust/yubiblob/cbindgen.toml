@@ -14,9 +14,12 @@ no_includes = true
 
 [export.rename]
 "Status" = "yubiblob_status_t"
-"SignatureVerdict" = "yubiblob_signature_t"
-"Device" = "yubiblob_device_t"
-"BlobInfo" = "yubiblob_blob_info_t"
-"StoreInfo" = "yubiblob_store_info_t"
-"Session" = "yubiblob_session_t"
-"TouchCallback" = "yubiblob_touch_callback_t"
+"CDevice" = "yubiblob_device_t"
+"CDevices" = "yubiblob_devices_t"
+"CBlob" = "yubiblob_blob_t"
+"CBlobs" = "yubiblob_blobs_t"
+"CBuffer" = "yubiblob_buffer_t"
+"CCancelToken" = "yubiblob_cancel_token_t"
+"CSession" = "yubiblob_session_t"
+"TouchWaiting" = "yubiblob_touch_waiting_t"
+"TouchDone" = "yubiblob_touch_done_t"

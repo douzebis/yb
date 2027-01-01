@@ -102,10 +102,10 @@ stores only, for now.
 ## Which crate?
 
 - **yb:** this command.
-- **[`yb-core`](https://crates.io/crates/yb-core):** the same store, as a
-  Rust library.
-- **[`yubiblob`](https://crates.io/crates/yubiblob):** libyubiblob, the
-  same store for C and C++ programs, used by
+- **[`yb-core`](https://crates.io/crates/yb-core):** what both are built
+  on; its interface changes more often.
+- **[`yubiblob`](https://crates.io/crates/yubiblob):** the same store, for
+  applications in Rust, C and C++ (libyubiblob), used by
   [KeePassYB](https://github.com/douzebis/keepassyb), a KeePassXC whose
   vaults live on the security key.
 

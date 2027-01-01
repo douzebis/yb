@@ -6,15 +6,18 @@ SPDX-License-Identifier: MIT
 
 # 0021 — A Snapshot Never Plans a Write
 
-**Sources:** spec 0049
+**Sources:** spec 0049, spec 0066 (S3.5)
 
 ## Invariant
 
-A write in a snapshot session (libyubiblob's `YUBIBLOB_OPEN_SNAPSHOT`)
-plans from a whole read made under its own card lock, never from the
-snapshot.  With `IF_UNCHANGED`, it fails with `YUBIBLOB_ERR_CHANGED`,
-writing nothing, when the blob in that read differs from the blob in the
-snapshot (rewritten, removed, or created since).
+Every session of yb-core's session layer, yubiblob and libyubiblob is a
+snapshot: the store as last read.  A write in a session plans from a
+whole read made under its own card lock, never from the snapshot.  With
+`if_unchanged` (`YUBIBLOB_STORE_IF_UNCHANGED`,
+`YUBIBLOB_REMOVE_IF_UNCHANGED`), it fails with `Changed`
+(`YUBIBLOB_ERR_CHANGED`), writing nothing, when the blob in that read
+differs from the blob in the snapshot (rewritten, removed, or created
+since).
 
 ## Why
 
@@ -29,12 +32,12 @@ does not make it the newer one (spec 0049, "Set aside").
   under the lock (`reload_for_write`) replaces the store passed in, then
   `before_write` runs on it; `unchanged_since` compares the blob's head
   (bytes and age).
-- libyubiblob's `Session`: a write starts from a copy of the snapshot
-  and keeps what the write read (`after_write`).
+- `session::StoreSession`: a write starts from a copy of the snapshot and
+  keeps what the write read (`settle`).
 
 ## Limits
 
-- `IF_UNCHANGED` compares the blob as it is: a blob created then removed
+- `if_unchanged` compares the blob as it is: a blob created then removed
   since the snapshot (absent both times) passes; nothing written by
   others is lost then.
 - Questions answered from the snapshot are as of its last refresh or
@@ -43,4 +46,6 @@ does not make it the newer one (spec 0049, "Set aside").
 ## Regression tests
 
 - `rust/yb-core/tests/concurrency_tests.rs`: `snapshot_sessions_are_serializable`, `a_write_from_a_snapshot_avoids_objects_taken_since`, `a_blob_replaced_since_the_snapshot`, `a_blob_removed_or_created_since_the_snapshot`, `a_store_formatted_again_since_the_snapshot`, `a_store_filled_since_the_snapshot`
-- `rust/yubiblob/tests/api.rs`: `snapshot_session`, `if_unchanged_needs_a_snapshot_session`
+- `rust/yb-core/tests/session_tests.rs`: `if_unchanged_is_exact_and_the_copy_follows`
+- `rust/yubiblob/tests/rust_api.rs`: `a_vault_from_listing_to_removal`
+- `rust/yubiblob/tests/capi.rs`: `a_blob_from_store_to_removal`

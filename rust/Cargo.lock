@@ -3254,13 +3254,11 @@ dependencies = [
 
 [[package]]
 name = "yubiblob"
-version = "0.7.3"
+version = "0.8.0-dev"
 dependencies = [
  "anyhow",
- "p256 0.13.2",
  "tempfile",
  "yb-core",
- "zeroize",
 ]
 
 [[package]]

@@ -12,8 +12,26 @@ All notable changes to yb are recorded here.  The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **yubiblob has a Rust API** (spec 0066): `Session`, `devices`, `Pin`,
+  `Secret`, `CancelToken`, `TouchObserver` and the rest, for Rust
+  applications, on the same rules as the C library.
+
 ### Changed
 
+- **libyubiblob's C interface is ABI version 4** (spec 0066), which breaks
+  programs built for ABI 3.  Its types are opaque, read with getters;
+  functions are named after what they work on (`yubiblob_session_open`,
+  `yubiblob_blob_size`); a cancel token ends a call from another thread;
+  the touch callback tells what the touch is for; every session is a
+  snapshot.  New statuses: `YUBIBLOB_ERR_UNAVAILABLE`, `_PIN_REQUIRED`,
+  `_CANCELED`, `_UNSUPPORTED` and `_BUSY`.  A call waits at most 90 s for
+  other programs of yb's.  The shared library is now `libyubiblob.so.4`,
+  after the ABI.
+- Removed from libyubiblob: the open flags for factory credentials and for
+  few PIN attempts left, `yubiblob_stat` and `yubiblob_store_info` (see
+  `yubiblob_session_room_for`).
 - yb, yb-core and libyubiblob load libfido2 and libpcsclite at run time
   instead of linking them (spec 0066): they build with Rust (and cargo-c)
   alone, with no C compiler, `pkg-config` or development files.  Each

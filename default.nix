@@ -109,7 +109,7 @@ let
       cargoArtifacts = rustDeps;
       # With the self-test feature, so that `yb self-test` is linted too,
       # and test-fixture, for the tests that need it.
-      cargoClippyExtraArgs = "--all-targets --features yb/self-test,yb/test-fixture -- --deny warnings";
+      cargoClippyExtraArgs = "--all-targets --features yb/self-test,yb/test-fixture,yubiblob/capi -- --deny warnings";
     }
   );
 
@@ -122,7 +122,7 @@ let
       # the tests that need test-fixture: a spawned yb on a simulated
       # YubiKey or eToken (signals, mount, missing libraries; the FUSE ones
       # skip without /dev/fuse).  A test build only (invariant 0012).
-      cargoTestExtraArgs = "--features yb/self-test,yb/test-fixture";
+      cargoTestExtraArgs = "--features yb/self-test,yb/test-fixture,yubiblob/capi";
     }
   );
 
