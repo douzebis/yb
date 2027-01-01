@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -43,10 +43,55 @@ pub fn socket_path() -> Option<String> {
     std::env::var(SOCKET_ENV).ok().filter(|p| !p.is_empty())
 }
 
+/// A test's view of the exchanges with the emulator (the seeded fuzzer,
+/// spec 0066 S3.13.1): the connections, in the order the server serves
+/// them, and each report.  The hooks know the calling client themselves.
+pub trait IoHooks: Send + Sync {
+    /// A connection to the emulator opened.
+    fn opened(&self);
+    /// A connection closed: the server serves the next.
+    fn closed(&self);
+    /// A report about to be written: a point where another client may run.
+    fn before_write(&self);
+    /// A report about to be read; `readable` says whether the reply is
+    /// there.
+    fn before_read(&self, readable: &dyn Fn() -> bool);
+}
+
+static HOOKS: std::sync::Mutex<Option<std::sync::Arc<dyn IoHooks>>> = std::sync::Mutex::new(None);
+
+/// Let `hooks` see the exchanges with the emulator (`None`: stop).
+pub fn set_io_hooks(hooks: Option<std::sync::Arc<dyn IoHooks>>) {
+    *HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = hooks;
+}
+
+fn hooks() -> Option<std::sync::Arc<dyn IoHooks>> {
+    HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn readable(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, no wait.
+    unsafe { libc::poll(&mut fd, 1, 0) > 0 }
+}
+
 unsafe extern "C" fn io_open(path: *const c_char) -> *mut c_void {
     let Ok(path) = CStr::from_ptr(path).to_str() else {
         return std::ptr::null_mut();
     };
+    if let Some(h) = hooks() {
+        h.opened();
+    }
     match UnixStream::connect(path) {
         Ok(stream) => Box::into_raw(Box::new(stream)).cast(),
         Err(_) => std::ptr::null_mut(),
@@ -56,12 +101,18 @@ unsafe extern "C" fn io_open(path: *const c_char) -> *mut c_void {
 unsafe extern "C" fn io_close(handle: *mut c_void) {
     if !handle.is_null() {
         drop(Box::from_raw(handle.cast::<UnixStream>()));
+        if let Some(h) = hooks() {
+            h.closed();
+        }
     }
 }
 
 // Shared, not `&mut`: yb's timer writes a cancel from another thread while
 // a request is pending (spec 0063 S1); `&UnixStream` reads and writes.
 unsafe extern "C" fn io_write(handle: *mut c_void, buf: *const u8, len: usize) -> c_int {
+    if let Some(h) = hooks() {
+        h.before_write();
+    }
     let mut stream = &*handle.cast::<UnixStream>();
     let data = std::slice::from_raw_parts(buf, len);
     match stream.write_all(data) {
@@ -72,6 +123,9 @@ unsafe extern "C" fn io_write(handle: *mut c_void, buf: *const u8, len: usize) -
 
 unsafe extern "C" fn io_read(handle: *mut c_void, buf: *mut u8, len: usize, ms: c_int) -> c_int {
     let mut stream = &*handle.cast::<UnixStream>();
+    if let Some(h) = hooks() {
+        h.before_read(&|| readable(stream));
+    }
     let timeout = (ms > 0).then(|| Duration::from_millis(ms as u64));
     if stream.set_read_timeout(timeout).is_err() {
         return -1;
@@ -101,6 +155,9 @@ pub struct SocketChannel(UnixStream);
 
 impl SocketChannel {
     pub fn open(path: &str) -> Result<Self> {
+        if let Some(h) = hooks() {
+            h.opened();
+        }
         let stream = UnixStream::connect(path).with_context(|| format!("connecting to {path}"))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         Ok(Self(stream))
@@ -109,16 +166,33 @@ impl SocketChannel {
 
 impl ReportChannel for SocketChannel {
     fn write_report(&mut self, report: &[u8; REPORT_LEN]) -> Result<()> {
+        if let Some(h) = hooks() {
+            h.before_write();
+        }
         let mut buf = [0u8; REPORT_LEN + 1];
         buf[1..].copy_from_slice(report);
         self.0.write_all(&buf).context("writing to the emulator")
     }
 
     fn read_report(&mut self) -> Result<[u8; REPORT_LEN]> {
+        if let Some(h) = hooks() {
+            let stream = &self.0;
+            h.before_read(&|| readable(stream));
+        }
         let mut report = [0u8; REPORT_LEN];
         if self.0.read_exact(&mut report).is_err() {
             bail!("no reply from the emulator");
         }
         Ok(report)
+    }
+}
+
+impl Drop for SocketChannel {
+    fn drop(&mut self) {
+        // The connection closes with the stream, after this.
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        if let Some(h) = hooks() {
+            h.closed();
+        }
     }
 }

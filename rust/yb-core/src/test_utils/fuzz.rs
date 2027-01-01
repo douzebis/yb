@@ -97,6 +97,18 @@ struct State {
     conns: VecDeque<usize>,
     /// Clients whose connection waits for the device.
     device_blocked: BTreeSet<usize>,
+    /// The turn (spec 0066 S3.9.2), when the scheduler is its test hook.
+    turn_owner: Option<usize>,
+    /// Clients waiting for the turn.
+    turn_blocked: BTreeSet<usize>,
+    /// Whether the turn excludes anyone (off: a test that the checks can
+    /// fail).
+    turn_on: bool,
+    /// Whether the clients take the turn (the scheduler is its hook):
+    /// then every exchange must be the holder's.
+    turn_used: bool,
+    /// Guarantees seen broken, in order (spec 0066 S3.13.1).
+    violations: Vec<String>,
     /// What happened, in order: the same for the same seed.
     trace: Vec<String>,
 }
@@ -150,6 +162,11 @@ impl Scheduler {
                 touching: None,
                 conns: VecDeque::new(),
                 device_blocked: BTreeSet::new(),
+                turn_owner: None,
+                turn_blocked: BTreeSet::new(),
+                turn_on: true,
+                turn_used: false,
+                violations: Vec::new(),
                 trace: Vec::new(),
             }),
             turn: Condvar::new(),
@@ -164,7 +181,7 @@ impl Scheduler {
         let choices = ready.len() + usize::from(s.touching.is_some());
         if choices == 0 {
             assert!(
-                s.blocked.is_empty() && s.device_blocked.is_empty(),
+                s.blocked.is_empty() && s.device_blocked.is_empty() && s.turn_blocked.is_empty(),
                 "every client waits: {:?}",
                 s.trace.last()
             );
@@ -251,6 +268,35 @@ impl Scheduler {
         self.state().trace.clone()
     }
 
+    /// The clients take the turn through this scheduler (it is the turn's
+    /// test hook): every exchange must then be the holder's (invariant
+    /// 0036).  `on` false: the turn excludes nobody, a test that the
+    /// checks can fail.
+    pub fn use_turn(&self, on: bool) {
+        let mut s = self.state();
+        s.turn_used = true;
+        s.turn_on = on;
+    }
+
+    /// The guarantees seen broken so far (invariants 0027 and 0036).
+    pub fn violations(&self) -> Vec<String> {
+        self.state().violations.clone()
+    }
+
+    /// Client `c` sends something to a device: check the guarantees.
+    fn exchange(s: &mut State, c: usize, what: &str) {
+        if let Some(t) = s.touching {
+            if t != c {
+                let v = format!("{c}: {what} during {t}'s touch (invariant 0027)");
+                s.violations.push(v);
+            }
+        }
+        if s.turn_used && s.turn_owner != Some(c) {
+            let v = format!("{c}: {what} outside the turn (invariant 0036)");
+            s.violations.push(v);
+        }
+    }
+
     // --- The FIDO2 hooks, called by the test's libfido2 I/O functions ---
 
     /// Client `c` opened a connection to the device.
@@ -276,6 +322,7 @@ impl Scheduler {
     pub fn before_write(&self, c: usize) {
         let mut s = self.yield_turn(self.state(), c);
         s.trace.push(format!("{c}: fido2"));
+        Self::exchange(&mut s, c, "fido2");
     }
 
     /// Before client `c` reads a report: it waits while the device serves
@@ -350,6 +397,34 @@ impl CardScheduler for Scheduler {
         }
     }
 
+    fn turn_lock(&self) {
+        let Some(c) = me() else { return };
+        let mut s = self.yield_turn(self.state(), c);
+        loop {
+            if !s.turn_on || s.turn_owner.is_none() {
+                if s.turn_on {
+                    s.turn_owner = Some(c);
+                }
+                s.trace.push(format!("{c}: turn"));
+                return;
+            }
+            s.turn_blocked.insert(c);
+            self.schedule(&mut s);
+            s = self.wait_turn(s, c);
+        }
+    }
+
+    fn turn_unlock(&self) {
+        let Some(c) = me() else { return };
+        let mut s = self.state();
+        if s.turn_owner == Some(c) {
+            s.turn_owner = None;
+        }
+        s.trace.push(format!("{c}: turn released"));
+        let blocked = std::mem::take(&mut s.turn_blocked);
+        s.ready.extend(blocked);
+    }
+
     fn command(&self) -> anyhow::Result<()> {
         let Some(c) = me() else { return Ok(()) };
         let mut s = self.yield_turn(self.state(), c);
@@ -358,11 +433,38 @@ impl CardScheduler for Scheduler {
             None => format!("{c}: card"),
         };
         s.trace.push(event);
+        Self::exchange(&mut s, c, "card");
         let crash = s.crash;
         if crash > 0.0 && s.rng.gen_bool(crash) {
             anyhow::bail!("simulated crash");
         }
         Ok(())
+    }
+}
+
+/// The exchanges with the emulator's socket, seen by the scheduler (the
+/// clients' sessions open the FIDO2 side through yb-core's socket I/O).
+#[cfg(all(unix, feature = "test-fixture"))]
+impl crate::fido2::socket::IoHooks for Scheduler {
+    fn opened(&self) {
+        if let Some(c) = me() {
+            Scheduler::opened(self, c);
+        }
+    }
+    fn closed(&self) {
+        if let Some(c) = me() {
+            Scheduler::closed(self, c);
+        }
+    }
+    fn before_write(&self) {
+        if let Some(c) = me() {
+            Scheduler::before_write(self, c);
+        }
+    }
+    fn before_read(&self, readable: &dyn Fn() -> bool) {
+        if let Some(c) = me() {
+            Scheduler::before_read(self, c, readable);
+        }
     }
 }
 

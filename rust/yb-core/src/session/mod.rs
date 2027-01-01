@@ -306,7 +306,12 @@ impl StoreSession {
     /// A session on `piv`'s only device (tests).  No locks, unless a test
     /// installs the scheduler's hook.
     pub fn with_backend(piv: Arc<dyn PivBackend>, options: SessionOptions) -> Result<Self> {
-        let mut ctx = Context::with_backend(piv, None, options.debug)?;
+        // Finding the device reads it: inside the turn when a test's
+        // scheduler orders it.
+        let debug = options.debug;
+        let mut ctx = call(options.wait, false, None, || {
+            Context::with_backend(piv, None, debug)
+        })?;
         ctx.management_key = options.management_key.clone();
         ctx.allow_defaults = options.allow_defaults;
         ctx.quiet = options.quiet;
