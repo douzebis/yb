@@ -59,6 +59,15 @@ fn current() -> Option<Arc<Scheduler>> {
 struct ServerTouches(Arc<Server>);
 
 impl HeldTouches for ServerTouches {
+    fn endings(&self) -> &'static [Ending] {
+        if cfg!(target_os = "linux") {
+            &[Ending::Touched, Ending::TimedOut, Ending::Canceled]
+        } else {
+            // Ending a touch early is Linux only (spec 0063).
+            &[Ending::Touched, Ending::TimedOut]
+        }
+    }
+
     fn pending(&self) -> bool {
         self.0.pending_since().is_some()
     }
@@ -332,5 +341,6 @@ fn a_seed_replays_with_a_client_blocked_in_libfido2_during_a_touch() {
         "no seed ran a PIV client during a touch"
     );
     assert!(seen_device_wait, "no seed had a client wait for the device");
-    assert_eq!(endings.len(), 3, "endings seen: {endings:?}");
+    let playable = ServerTouches(Arc::clone(&setup.server)).endings().len();
+    assert_eq!(endings.len(), playable, "endings seen: {endings:?}");
 }

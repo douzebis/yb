@@ -31,7 +31,7 @@ use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
@@ -65,6 +65,11 @@ pub trait HeldTouches: Send + Sync {
     fn pending(&self) -> bool;
     /// End the waiting request, and return once the device has answered.
     fn end(&self, ending: Ending);
+    /// The endings this device can play.  A cancel ends a touch early on
+    /// Linux only (spec 0063): elsewhere, leave [`Ending::Canceled`] out.
+    fn endings(&self) -> &'static [Ending] {
+        &[Ending::Touched, Ending::TimedOut, Ending::Canceled]
+    }
 }
 
 struct State {
@@ -174,20 +179,24 @@ impl Scheduler {
             return;
         }
         let c = s.touching.take().expect("a held touch");
-        let ending = match s.rng.gen_range(0..3) {
-            0 => Ending::Touched,
-            1 => Ending::TimedOut,
-            _ => Ending::Canceled,
-        };
+        let touches = self.touches.as_ref().expect("a FIDO2 device");
+        let endings = touches.endings();
+        let ending = endings[s.rng.gen_range(0..endings.len())];
         s.trace.push(format!("{c}: touch ends, {ending:?}"));
-        self.touches.as_ref().expect("a FIDO2 device").end(ending);
+        touches.end(ending);
         s.running = Some(c);
+    }
+
+    /// The state; a client's panic doesn't poison it for the others, so
+    /// that the first panic is the one reported.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn wait_turn<'a>(&'a self, mut s: MutexGuard<'a, State>, c: usize) -> MutexGuard<'a, State> {
         self.turn.notify_all();
         while s.running != Some(c) {
-            s = self.turn.wait(s).unwrap();
+            s = self.turn.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
         s
     }
@@ -204,12 +213,12 @@ impl Scheduler {
     pub fn run_client<T>(&self, c: usize, body: impl FnOnce() -> T) -> T {
         CLIENT.with(|cell| cell.set(Some(c)));
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state();
             s.ready.insert(c);
             drop(self.wait_turn(s, c));
         }
         let result = body();
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         assert_eq!(s.depth[c], 0, "client {c} ended holding the lock");
         s.trace.push(format!("{c}: done"));
         self.schedule(&mut s);
@@ -219,14 +228,14 @@ impl Scheduler {
 
     /// Client `c`'s last outermost lock (0: none yet).
     pub fn last_lock(&self, c: usize) -> u64 {
-        self.state.lock().unwrap().last[c]
+        self.state().last[c]
     }
 
     /// Give the first turn, once all `clients` are ready: the run then
     /// depends on the seed only.
     pub fn release(&self, clients: usize) {
         loop {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state();
             if s.ready.len() == clients {
                 self.schedule(&mut s);
                 self.turn.notify_all();
@@ -239,21 +248,21 @@ impl Scheduler {
 
     /// What happened so far, in order.
     pub fn trace(&self) -> Vec<String> {
-        self.state.lock().unwrap().trace.clone()
+        self.state().trace.clone()
     }
 
     // --- The FIDO2 hooks, called by the test's libfido2 I/O functions ---
 
     /// Client `c` opened a connection to the device.
     pub fn opened(&self, c: usize) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         s.conns.push_back(c);
         s.trace.push(format!("{c}: opens"));
     }
 
     /// Client `c` closed its connection: the next one is served.
     pub fn closed(&self, c: usize) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         s.conns.retain(|&x| x != c);
         s.trace.push(format!("{c}: closes"));
         if let Some(&next) = s.conns.front() {
@@ -265,7 +274,7 @@ impl Scheduler {
 
     /// Before client `c` writes a report: a switching point.
     pub fn before_write(&self, c: usize) {
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
+        let mut s = self.yield_turn(self.state(), c);
         s.trace.push(format!("{c}: fido2"));
     }
 
@@ -274,7 +283,7 @@ impl Scheduler {
     /// for a touch, and goes on once `readable` says the reply is there.
     pub fn before_read(&self, c: usize, readable: impl Fn() -> bool) {
         let touches = self.touches.as_ref().expect("a FIDO2 device");
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         if s.conns.front() != Some(&c) {
             s.trace.push(format!("{c}: waits for the device"));
             s.device_blocked.insert(c);
@@ -285,7 +294,7 @@ impl Scheduler {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if touches.pending() {
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state();
                 s.trace.push(format!("{c}: touch pending"));
                 s.touching = Some(c);
                 self.schedule(&mut s);
@@ -304,7 +313,7 @@ impl Scheduler {
 impl CardScheduler for Scheduler {
     fn lock(&self) {
         let Some(c) = me() else { return };
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
+        let mut s = self.yield_turn(self.state(), c);
         loop {
             if !s.locking || s.owner.is_none() || s.owner == Some(c) {
                 if s.locking {
@@ -323,7 +332,7 @@ impl CardScheduler for Scheduler {
     /// operation's position in lock order.
     fn sequence(&self) {
         let Some(c) = me() else { return };
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         if s.depth[c] == 1 {
             s.seq += 1;
             s.last[c] = s.seq;
@@ -332,7 +341,7 @@ impl CardScheduler for Scheduler {
 
     fn unlock(&self) {
         let Some(c) = me() else { return };
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         s.depth[c] -= 1;
         if s.depth[c] == 0 && s.owner == Some(c) {
             s.owner = None;
@@ -343,7 +352,7 @@ impl CardScheduler for Scheduler {
 
     fn command(&self) -> anyhow::Result<()> {
         let Some(c) = me() else { return Ok(()) };
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
+        let mut s = self.yield_turn(self.state(), c);
         let event = match s.touching {
             Some(t) => format!("{c}: card (during {t}'s touch)"),
             None => format!("{c}: card"),
