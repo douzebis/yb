@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -42,6 +42,7 @@ impl PcscTransport {
 impl CardTransport for PcscTransport {
     fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>> {
         let card = self.card.as_ref().expect("an open connection");
+        crate::trace::event(crate::trace::Event::PivExchange);
         transmit_raw_card(card, apdu)
     }
 

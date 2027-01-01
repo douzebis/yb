@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -238,6 +238,7 @@ impl Device {
                 ffi::fido_dev_free(&mut dev);
                 return Err(Fido2Error::from_code(r).into());
             }
+            crate::trace::event(crate::trace::Event::Fido2Open);
             Ok(Self {
                 dev,
                 etoken: AtomicBool::new(false),
@@ -544,5 +545,6 @@ impl Drop for Device {
             ffi::fido_dev_close(self.dev);
             ffi::fido_dev_free(&mut self.dev);
         }
+        crate::trace::event(crate::trace::Event::Fido2Close);
     }
 }

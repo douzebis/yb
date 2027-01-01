@@ -51,7 +51,7 @@ name = "yb"
 path = "src/lib.rs"
 
 [features]
-self-test = ["yb-core/test-utils"]
+self-test = ["yb-core/test-utils", "yb-core/trace"]
 # Honor YB_FIXTURE, a simulated YubiKey (spec 0034 G3): tests only.
 test-fixture = ["yb-core/test-fixture"]
 

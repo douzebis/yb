@@ -90,6 +90,8 @@ pub fn probe_serial(info: &DeviceInfo) -> SerialProbe {
 /// Wait for a touch on one of `devices` (each blinks), at most `timeout`;
 /// return the position of the one touched.  No PIN is involved.
 pub fn touch_select(devices: &[Device], timeout: Duration) -> Result<usize> {
+    use crate::trace::{event, Event};
+    event(Event::TouchStart);
     // Every request begun is cancelled, whatever happens: a request left
     // pending blocks an eToken (spec 0063).
     let mut begun = 0;
@@ -113,6 +115,7 @@ pub fn touch_select(devices: &[Device], timeout: Duration) -> Result<usize> {
     for dev in &devices[..begun] {
         dev.cancel();
     }
+    event(Event::TouchEnd);
     result
 }
 

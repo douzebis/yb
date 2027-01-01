@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -229,6 +229,14 @@ fn mapped<T>(r: Result<T>) -> Result<T> {
 impl Device {
     /// Run a touch request: `call` is one libfido2 call (spec 0063).
     pub(super) fn touch_request<T>(&self, call: impl Fn() -> Result<T>) -> Result<T> {
+        use crate::trace::{event, Event};
+        event(Event::TouchStart);
+        let result = self.run_touch_request(call);
+        event(Event::TouchEnd);
+        result
+    }
+
+    fn run_touch_request<T>(&self, call: impl Fn() -> Result<T>) -> Result<T> {
         #[cfg(not(target_os = "linux"))]
         return mapped(call());
         #[cfg(target_os = "linux")]

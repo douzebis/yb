@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -56,6 +56,7 @@ pub mod report;
 pub mod runtime;
 pub mod store;
 pub(crate) mod sys;
+pub mod trace;
 
 pub use context::{
     parse_ec_public_key_from_cert_der, Context, ContextOptions, DevicePicker, KeySource,

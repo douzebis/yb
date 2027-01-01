@@ -38,6 +38,9 @@ integration-tests = []
 hardware-tests   = []
 # ToyFilesystem and OperationGenerator, for `yb self-test` and the tests.
 test-utils       = []
+# The event trace to YB_TRACE_FILE (spec 0066 S3.13.3), for the checker of
+# `yb self-test`: turned on by yb's `self-test`, off in the libraries.
+trace            = []
 # Honor YB_FIXTURE: a simulated YubiKey described in a file (spec 0034 G3).
 # Without it, YB_FIXTURE is ignored.
 test-fixture     = ["virtual-piv"]
@@ -100,6 +103,10 @@ yb-core = { path = ".", features = ["test-utils"] }  # enable test-utils for int
 # The self dev-dependency above is dropped from the published crate (path
 # dev-dependencies without a version are), so the test declares the feature
 # it needs: `cargo test --features test-utils` runs it from the crate alone.
+[[test]]
+name              = "trace_tests"
+required-features = ["test-utils", "trace"]
+
 [[test]]
 name              = "virtual_piv_tests"
 required-features = ["test-utils"]

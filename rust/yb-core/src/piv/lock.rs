@@ -150,6 +150,7 @@ impl SimulatedLock {
             move || scheduler.unlock()
         });
         scheduler.command()?;
+        crate::trace::event(crate::trace::Event::PivExchange);
         Ok(lock)
     }
 }
