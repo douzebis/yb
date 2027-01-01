@@ -193,6 +193,12 @@ impl VaultLocation {
 
 ### B3. Opening
 
+- **As built (2027-01-01):** the keys are read only when the user asks.
+  "Open from a security key…" is always shown in a build with the
+  feature; it opens one dialog that lists every connected key by name
+  with its vaults, so there is no device picker, with one key or several.
+  No key, or a missing library, is said there.  This replaces the
+  entries named after the device, and the disabled ones, below.
 - **Welcome screen and menu:** the choice between the disk and the
   security keys is always offered, beside "Open a vault file…":
   - **one device connected:** "Open from YubiKey 32283437…" (or
@@ -371,8 +377,9 @@ clippy --all-targets -- -D warnings` on its own:
    for files too (fewer rewrites, fewer sync conflicts with cloud
    folders).
 4. **The `security-key` feature:** `yubiblob`, the `SecurityKey`
-   location, opening and saving (B1, B3, B5, B7).
-5. **PIN and touch** (B6).
+   location, listing and opening (B1, B3); the vaults are read-only, as
+   saving needs the PIN.
+5. **Saving, with PIN and touch** (B5, B6, B7).
 6. **Creating and Save As** (B8).
 7. **CLI** (B9).
 

@@ -1992,6 +1992,11 @@ Each is a chosen behavior, defined above; none is left open.
    8. KeePassYB to ABI 4;
    9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).
 
+**Before the release, found by RustPass's fork (2027-01-01):**
+`serde_yaml`, deprecated by its author, comes with yb-core into every
+application, and only serves the simulated devices.  It becomes part of
+their feature.
+
 Each part is its own commit series, with local CI green, and GitHub CI
 green before the next part is pushed.  One release takes all three: yb
 0.10.0, yubiblob 0.8.0.
