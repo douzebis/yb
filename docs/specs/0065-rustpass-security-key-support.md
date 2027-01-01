@@ -170,6 +170,8 @@ impl VaultLocation {
 }
 ```
 
+- **Each property comes with the step that first uses it** (B11), so that
+  no step has code that does nothing yet.
 - A `File` location has today's properties (fast, no touch, no limit,
   disk copies, `Poll`, no history change), so code that reads properties
   behaves exactly as today for files.
@@ -360,8 +362,8 @@ The branch's commits are grouped into steps that Laurent could merge one
 at a time, each passing `cargo test`, `cargo fmt --check` and `cargo
 clippy --all-targets -- -D warnings` on its own:
 
-1. **`VaultLocation` with `File` only, and `LocationProperties`:** no
-   change for users.
+1. **`VaultLocation` with `File` only:** no change for users.  The CLI
+   keeps its paths until step 7.
 2. **No I/O of a `slow` location on the UI thread,** the automatic
    lock's save included (B4).  Useful on its own for vaults
    on slow network shares.
