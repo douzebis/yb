@@ -353,7 +353,7 @@ impl VaultLocation {
 - The browser proxy relays to the running app and needs nothing.  Its
   standalone test mode refuses `yb:` locations.
 
-### B10. Phase 2: a key file on the token
+### B10. A key file on the token (decided 2027-01-01: in the first version)
 
 As KeePassYB (spec 0056 S3 to S6), on stores (not legacy stores):
 `<vault>.keyx`, a standard KeePassXC 2.0 key file stored **encrypted** on
@@ -512,6 +512,14 @@ Decided 2027-01-01:
 - **The fork's identity:** it keeps the name RustPass, in the code and in
   the window: a branch to try, not a product.  "RustPassYB" is only our
   name for it.
+
+- **No legacy stores:** RustPass refuses a key that has one, and says how
+  to get its vaults out (`yb fetch`) before making a new store.  So there
+  is one PIN, the FIDO2 one: what B3, B6 and B10 say of the PIV PIN and of
+  legacy stores is void.
+- **The key file on the key (B10) is part of the first version,** ahead
+  of changing a master password: it is how KeePassYB's vaults are
+  unlocked (spec 0056 S3 to S6), and without it RustPass can't open them.
 
 Decided 2026-12-30:
 - yb's side moves to spec 0066 (a safe Rust API in `yubiblob`, the C

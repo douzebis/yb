@@ -1989,7 +1989,9 @@ Each is a chosen behavior, defined above; none is left open.
    7. RustPass's security-key support (spec 0065), on a git dependency:
       the first program on the Rust API, so that what it finds is fixed
       before the release (moved up on 2027-01-01);
-   8. KeePassYB to ABI 4;
+   8. KeePassYB to ABI 4, without legacy stores (decided 2027-01-01): it
+      refuses a key that has one, and says how to get its vaults out
+      (`yb fetch`).  The library and yb keep reading and writing them;
    9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).
 
 **Before the release, found by RustPass's fork (2027-01-01):**
