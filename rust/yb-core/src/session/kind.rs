@@ -130,6 +130,17 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// A wrong FIDO2 PIN's attempts left: added to the error that says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinTries(pub u8);
+
+impl std::fmt::Display for PinTries {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = if self.0 == 1 { "" } else { "s" };
+        write!(f, "{} PIN attempt{s} left", self.0)
+    }
+}
+
 /// The kind of `e`, and the PIN tries left when it tells them: the first
 /// cause in its chain that has a kind, else [`Kind::Internal`].
 pub fn kind_of(e: &anyhow::Error) -> (Kind, Option<u8>) {
@@ -166,7 +177,7 @@ pub fn kind_of(e: &anyhow::Error) -> (Kind, Option<u8>) {
         }
         #[cfg(not(windows))]
         if let Some(k) = fido2_kind(cause) {
-            return (k, None);
+            return (k, e.downcast_ref::<PinTries>().map(|t| t.0));
         }
         match cause.downcast_ref::<CardError>() {
             Some(CardError::Status { sw, .. }) if sw & 0xFFF0 == 0x63C0 => {

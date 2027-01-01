@@ -9,13 +9,16 @@
 //! process-wide.)
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yb_core::fido2::socket::{SOCKET_ENV, SOCKET_IO};
 use yb_core::fido2::Device;
 use yb_core::orchestrator::post_quantum::create_post_quantum_store;
 use yb_core::piv::{MgmtAlgo, PivBackend, VirtualPiv};
-use yb_core::session::{kind_of, Kind, PutOptions, RemoveOptions, SessionOptions, StoreSession};
+use yb_core::session::{
+    devices_on, kind_of, Kind, PutOptions, RemoveOptions, SessionOptions, StoreSession,
+    TouchObserver, TouchReason,
+};
 use yb_core::Cancel;
 use yb_fido2_emulator::server::Server;
 use yb_fido2_emulator::Touch;
@@ -37,6 +40,22 @@ fn session(piv: &Arc<VirtualPiv>, cache: bool) -> StoreSession {
         },
     )
     .unwrap()
+}
+
+struct Watch {
+    seen: Arc<Mutex<Vec<String>>>,
+    piv: Arc<VirtualPiv>,
+}
+
+impl TouchObserver for Watch {
+    fn waiting(&mut self, reason: TouchReason) {
+        let inside = kind(devices_on(self.piv.as_ref(), None));
+        let line = format!("{reason:?}, inside: {inside:?}");
+        self.seen.lock().unwrap().push(line);
+    }
+    fn done(&mut self) {
+        self.seen.lock().unwrap().push("done".to_owned());
+    }
 }
 
 #[test]
@@ -114,6 +133,32 @@ fn the_pin_table_of_a_store() {
     // Forgotten: the PIN again.
     k.forget_management_key();
     assert_eq!(kind(k.fetch("plain", None, None)), Kind::PinRequired);
+
+    // A wrong PIN tells the attempts left.
+    let wrong = s.fetch("secret", Some("000000"), None).unwrap_err();
+    assert_eq!(kind_of(&wrong), (Kind::WrongPin, Some(7)), "{wrong:#}");
+    s.fetch("secret", Some(PIN), None).unwrap();
+
+    // The observer: each touch announced, and its end, whatever it is; a
+    // device call from inside it is refused.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    s.set_touch_observer(Some(Box::new(Watch {
+        seen: seen.clone(),
+        piv: piv.clone(),
+    })));
+    s.fetch("secret", Some(PIN), None).unwrap();
+    server.set_touch(false);
+    assert_eq!(kind(s.fetch("secret", Some(PIN), None)), Kind::NoTouch);
+    server.set_touch(true);
+    s.set_touch_observer(None);
+    s.fetch("secret", Some(PIN), None).unwrap();
+    let refused = "Confirm, inside: InvalidArgument";
+    assert_eq!(*seen.lock().unwrap(), [refused, "done", refused, "done"]);
+
+    // The devices, and whether they are set up.
+    let listed = devices_on(piv.as_ref(), None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].has_store);
 
     // A cancel during a touch ends the call: Canceled, nothing written
     // (Linux: the touch ends early; elsewhere when it returns).

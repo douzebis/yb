@@ -24,8 +24,10 @@
 //!   midway.
 
 mod kind;
+mod touch;
 
-pub use kind::{kind_of, Kind, Refused};
+pub use kind::{kind_of, Kind, PinTries, Refused};
+pub use touch::{TouchObserver, TouchReason};
 
 use crate::cancel::{Cancel, Canceled};
 use crate::context::{Context, ContextOptions, DevicePicker, OutputOptions};
@@ -134,6 +136,8 @@ pub struct StoreSession {
     /// check of its serial: one selection touch at most per session.
     #[cfg(not(windows))]
     paired: Option<crate::fido2::pairing::Paired>,
+    /// Told of this session's touches.
+    observer: touch::Observer,
     wait: Wait,
     /// Whether this session takes the turn (real devices; simulated ones
     /// only when a test asks).
@@ -153,6 +157,7 @@ fn call<T>(
     cancel: Option<&Cancel>,
     work: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
+    touch::refuse_inside_an_observer()?;
     Cancel::check(cancel)?;
     with_wait(wait, cancel, || {
         let _turn = if locks || crate::runtime::turn::test_hook_installed() {
@@ -166,6 +171,47 @@ fn call<T>(
         #[cfg(windows)]
         work()
     })
+}
+
+/// A connected device, as [`devices`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceEntry {
+    pub info: crate::DeviceInfo,
+    /// Set up for yb (`yb format`).
+    pub has_store: bool,
+}
+
+/// The devices connected, none included.  A library's device call: it
+/// waits for its turn 90 s at most.
+pub fn devices(cancel: Option<&Cancel>) -> Result<Vec<DeviceEntry>> {
+    let locks = crate::runtime::real_locks();
+    call(Wait::Bounded(BOUND), locks, cancel, || {
+        list(crate::piv::open_backend()?.as_ref())
+    })
+}
+
+/// [`devices`] of a given backend (tests).
+pub fn devices_on(piv: &dyn PivBackend, cancel: Option<&Cancel>) -> Result<Vec<DeviceEntry>> {
+    call(Wait::Bounded(BOUND), false, cancel, || list(piv))
+}
+
+fn list(piv: &dyn PivBackend) -> Result<Vec<DeviceEntry>> {
+    let found = match piv.list_devices() {
+        Ok(found) => found,
+        // No reader at all: no device, not a failure.
+        Err(e) if kind_of(&e).0 == Kind::NoDevice => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(found
+        .into_iter()
+        .map(|info| DeviceEntry {
+            has_store: matches!(
+                StorePresence::probe(&info.reader, piv),
+                StorePresence::Present(_)
+            ),
+            info,
+        })
+        .collect())
 }
 
 /// The copy: the whole store, the slot's key (legacy), the free memory.
@@ -359,6 +405,7 @@ impl StoreSession {
                 .then(crate::orchestrator::post_quantum::ManagementKeyCache::new),
             #[cfg(not(windows))]
             paired: None,
+            observer: touch::Observer::default(),
             wait: options.wait,
             locks,
             _use: use_lock,
@@ -445,6 +492,15 @@ impl StoreSession {
         if let Some(cache) = &self.cache {
             cache.clear();
         }
+    }
+
+    /// Tell `observer` of this session's touches from now on (`None`:
+    /// nobody).
+    pub fn set_touch_observer(&mut self, observer: Option<Box<dyn TouchObserver + Send>>) {
+        self.observer.set(observer);
+        let (before, after) = (self.observer.clone(), self.observer.clone());
+        self.ctx.on_touch = Box::new(move || before.waiting(TouchReason::Confirm));
+        self.ctx.on_touched = Box::new(move || after.done());
     }
 
     /// Whether the session holds this store's management key.
@@ -595,8 +651,11 @@ impl StoreSession {
                 on_touched: &*ctx.on_touched,
                 cache: self.cache.as_ref(),
             };
-            crate::orchestrator::fetch_blob_with(&self.copy, &protection, name)?
-                .ok_or_else(not_found)
+            with_tries(
+                &dev,
+                crate::orchestrator::fetch_blob_with(&self.copy, &protection, name),
+            )?
+            .ok_or_else(not_found)
         }
         #[cfg(windows)]
         {
@@ -614,11 +673,17 @@ impl StoreSession {
         if let Some(paired) = &self.paired {
             return pairing::open_again(paired);
         }
-        let (dev, paired) = pairing::open_paired_remembered(
-            &self.ctx.device,
-            self.ctx.piv_same_family(),
-            &*self.ctx.on_touch,
-        )?;
+        let asked = std::cell::Cell::new(false);
+        let select = || {
+            asked.set(true);
+            self.observer.waiting(TouchReason::Select);
+        };
+        let opened =
+            pairing::open_paired_remembered(&self.ctx.device, self.ctx.piv_same_family(), &select);
+        if asked.get() {
+            self.observer.done();
+        }
+        let (dev, paired) = opened?;
         self.paired = Some(paired);
         Ok(dev)
     }
@@ -810,7 +875,7 @@ impl StoreSession {
             on_touched: &*ctx.on_touched,
             cache: self.cache.as_ref(),
         };
-        crate::orchestrator::store_blob_with_checked(
+        let stored = crate::orchestrator::store_blob_with_checked(
             working,
             ctx.piv.as_ref(),
             &protection,
@@ -820,7 +885,8 @@ impl StoreSession {
             compression,
             None,
             check,
-        )
+        );
+        with_tries(&dev, stored)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -981,7 +1047,7 @@ impl StoreSession {
         let dev = self.fido2_device()?;
         self.ctx.check_fido2_pin_attempts(&dev)?;
         let ctx = &self.ctx;
-        PostQuantumProtection {
+        let key = PostQuantumProtection {
             piv: ctx.piv.as_ref(),
             reader: &ctx.reader,
             descriptor: &descriptor,
@@ -991,7 +1057,8 @@ impl StoreSession {
             on_touched: &*ctx.on_touched,
             cache: self.cache.as_ref(),
         }
-        .management_key()
+        .management_key();
+        with_tries(&dev, key)
     }
 
     #[cfg(windows)]
@@ -1003,6 +1070,15 @@ impl StoreSession {
     ) -> Result<Zeroizing<String>> {
         Err(refused(Kind::Unsupported, "not on Windows"))
     }
+}
+
+/// A wrong FIDO2 PIN with the attempts left, which the device tells.
+#[cfg(not(windows))]
+fn with_tries<T>(dev: &crate::fido2::Device, result: Result<T>) -> Result<T> {
+    result.map_err(|e| match (kind_of(&e), dev.pin_retries()) {
+        ((Kind::WrongPin, None), Ok(n)) => e.context(PinTries(n.min(255) as u8)),
+        _ => e,
+    })
 }
 
 /// Holds a legacy store's PIV PIN in the session's context for one call,
