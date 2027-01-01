@@ -26,7 +26,7 @@
 mod kind;
 mod touch;
 
-pub use kind::{kind_of, Kind, PinTries, Refused};
+pub use kind::{kind_of, Kind, PinTries, Refused, StoreUnreadable};
 pub use touch::{TouchObserver, TouchReason};
 
 use crate::cancel::{Cancel, Canceled};
@@ -217,27 +217,11 @@ fn list(piv: &dyn PivBackend) -> Result<Vec<DeviceEntry>> {
 /// The copy: the whole store, the slot's key (legacy), the free memory.
 fn read(ctx: &Context) -> Result<(Store, Option<VerifyingKey>, Option<usize>)> {
     let piv = ctx.piv.as_ref();
-    let store = match Store::from_device(&ctx.reader, piv) {
-        Ok(store) => store,
-        Err(e) => {
-            // Another program, a cancel, a missing card: as they are.
-            if !matches!(kind_of(&e).0, Kind::Internal | Kind::NoStore) {
-                return Err(e);
-            }
-            return Err(match StorePresence::probe(&ctx.reader, piv) {
-                StorePresence::Present(_) => {
-                    refused(Kind::NoStore, format!("the store is unreadable: {e:#}"))
-                }
-                StorePresence::None => refused(
-                    Kind::NoStore,
-                    format!("this {} is not set up for yb (yb format)", ctx.family()),
-                ),
-                StorePresence::Unreadable(reason) => {
-                    refused(Kind::NoStore, format!("the store is unreadable: {reason}"))
-                }
-            });
-        }
-    };
+    let store = Store::from_device(&ctx.reader, piv).map_err(|e| match kind_of(&e).0 {
+        Kind::Internal => StoreUnreadable(e).into(),
+        // No store, another program, a missing card: as they are.
+        _ => e,
+    })?;
     let verifying_key = if store.kind.is_post_quantum() {
         None
     } else {
@@ -352,6 +336,17 @@ impl StoreSession {
             )
         })?;
         Self::start(ctx, &options, crate::runtime::real_locks(), cancel)
+    }
+
+    /// A session on the device that `ctx` has selected, for yb's commands:
+    /// its backend, management key and options, none of its callbacks.
+    pub fn on(ctx: &Context, wait: Wait) -> Result<Self> {
+        let options = SessionOptions {
+            allow_low_pin_attempts: ctx.allow_low_pin_attempts,
+            wait,
+            ..SessionOptions::default()
+        };
+        Self::start(ctx.beside(), &options, crate::runtime::real_locks(), None)
     }
 
     /// A session on `piv`'s only device (tests).  No locks, unless a test

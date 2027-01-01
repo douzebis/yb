@@ -130,6 +130,23 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// A store that is there and can't be read ([`Kind::NoStore`]), with the
+/// failure itself: yb shows it as it is.
+#[derive(Debug)]
+pub struct StoreUnreadable(pub anyhow::Error);
+
+impl std::fmt::Display for StoreUnreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the store is unreadable")
+    }
+}
+
+impl std::error::Error for StoreUnreadable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 /// A wrong FIDO2 PIN's attempts left: added to the error that says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinTries(pub u8);
@@ -147,6 +164,9 @@ pub fn kind_of(e: &anyhow::Error) -> (Kind, Option<u8>) {
     for cause in e.chain() {
         if let Some(r) = cause.downcast_ref::<Refused>() {
             return (r.kind, None);
+        }
+        if cause.downcast_ref::<StoreUnreadable>().is_some() {
+            return (Kind::NoStore, None);
         }
         if let Some(kind) = cause.downcast_ref::<YbError>().and_then(|e| e.kind) {
             return (kind, None);

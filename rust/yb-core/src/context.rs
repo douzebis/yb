@@ -366,6 +366,33 @@ impl Context {
         })
     }
 
+    /// Another context on the same device, as probed: the same backend,
+    /// management key and options, with no PIN and no callback.
+    pub(crate) fn beside(&self) -> Self {
+        Self {
+            reader: self.reader.clone(),
+            device: self.device.clone(),
+            management_key: self.management_key.clone(),
+            defaults: self.defaults,
+            allow_defaults: self.allow_defaults,
+            explicit_pin: None,
+            pin: initial_pin(None, &self.defaults),
+            pin_fn: Box::new(|| Ok(None)),
+            fido2_pin: RefCell::new(None),
+            fido2_pin_fn: Box::new(|| Ok(None)),
+            on_touch: Box::new(|| {}),
+            on_touched: Box::new(|| {}),
+            allow_low_pin_attempts: self.allow_low_pin_attempts,
+            piv: self.piv.clone(),
+            debug: self.debug,
+            quiet: self.quiet,
+            protection: self.protection,
+            foreign_printed: self.foreign_printed,
+            resolved: RefCell::new(None),
+            flash_handle: None,
+        }
+    }
+
     /// Return the PIN, invoking `pin_fn` on first call if not yet resolved.
     ///
     /// Resolution order:

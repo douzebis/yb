@@ -496,6 +496,7 @@ impl Store {
                 ))
                 .why("it is not set up for yb")
                 .fix("run `yb format` to create one")
+                .kind(crate::session::Kind::NoStore)
                 .into())
             }
             Err(e) => return Err(e.context(format!("reading object 0x{first_id:06x}"))),

@@ -388,6 +388,34 @@ mod list_tests {
         list_run(&ctx, &args).unwrap();
     }
 
+    /// A missing or damaged store is reported as the store's reader says,
+    /// hints included (`yb ls` reads it through the session layer, spec
+    /// 0066 S3.11).
+    #[test]
+    fn list_reports_the_store_s_own_failure() {
+        let args = || ListArgs {
+            pattern: None,
+            long: false,
+            one_per_line: false,
+            sort_time: false,
+            reverse: false,
+        };
+        let ctx = make_ctx(with_key_piv());
+        let err = list_run(&ctx, &args()).unwrap_err();
+        let none = err.downcast_ref::<yb_core::errors::YbError>().unwrap();
+        assert_eq!(none.fix.as_deref(), Some("run `yb format` to create one"));
+
+        format_store(&ctx);
+        ctx.piv
+            .write_object(&ctx.reader, 0x5F_0000, b"not a store", MGMT)
+            .unwrap();
+        let expected = Store::from_device(&ctx.reader, ctx.piv.as_ref())
+            .err()
+            .unwrap();
+        let err = list_run(&ctx, &args()).unwrap_err();
+        assert_eq!(format!("{err:#}"), format!("{expected:#}"));
+    }
+
     #[test]
     fn list_glob_filter() {
         let piv = with_key_piv();

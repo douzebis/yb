@@ -7,9 +7,9 @@ use chrono::{DateTime, Duration, Local, Utc};
 use clap::Args;
 use clap_complete::engine::ArgValueCompleter;
 use globset::GlobBuilder;
-use yb_core::{orchestrator, store::Store, Context};
+use yb_core::Context;
 
-use crate::cli::util::{check_blob_signature, quote_name, SigVerdict};
+use crate::cli::util::{quote_name, SigVerdict};
 use crate::complete::complete_blob_names;
 
 #[derive(Args, Debug)]
@@ -47,39 +47,16 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
         None => None,
     };
 
-    let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
-    crate::cli::util::warn_legacy_store(ctx, &store);
-
-    // Fetch verifying key from the store's key slot certificate — no PIN needed.
-    let verifying_key = ctx
-        .piv
-        .read_public_key(&ctx.reader, store.store_key_slot)
-        .ok()
-        .map(|pk| {
-            use p256::ecdsa::VerifyingKey;
-            VerifyingKey::from(&pk)
-        });
-
-    // Build a verdict map keyed by blob name.
-    let heads: Vec<_> = store.objects.iter().filter(|o| o.is_head()).collect();
-    let mut verdict_map: std::collections::HashMap<&str, SigVerdict> =
-        std::collections::HashMap::new();
-    let post_quantum = store.kind.is_post_quantum();
-    for head in &heads {
-        let v = if post_quantum {
-            quick_check(head, &store)
-        } else {
-            check_blob_signature(head, &store, verifying_key.as_ref())
-        };
-        verdict_map.insert(head.blob_name.as_str(), v);
-    }
+    let session = crate::cli::util::open_session(ctx)?;
+    crate::cli::util::warn_legacy_store(ctx, session.store());
+    let post_quantum = session.store().kind.is_post_quantum();
     // Only the legacy store says what it is (spec 0059: "store" and
     // "legacy store" are the only names).
     if !post_quantum && args.long {
         println!("legacy store");
     }
 
-    let mut blobs = orchestrator::list_blobs(&store);
+    let mut blobs = session.list();
 
     // Filter.
     if let Some(ref m) = matcher {
@@ -90,7 +67,7 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
     if args.sort_time {
         blobs.sort_by_key(|b| std::cmp::Reverse(b.mtime)); // newest first
     }
-    // Default sort (by name ascending) is already applied by list_blobs.
+    // Default sort (by name ascending) is already applied by the session.
 
     if args.reverse {
         blobs.reverse();
@@ -98,7 +75,8 @@ pub fn run(ctx: &Context, args: &ListArgs) -> Result<()> {
 
     let mut any_corrupted = false;
     for b in &blobs {
-        let verdict = verdict_map.get(b.name.as_str()).copied();
+        // The check that needs no PIN, from the session's copy.
+        let verdict = session.quick_check(&b.name);
         if verdict == Some(SigVerdict::Corrupted) {
             any_corrupted = true;
         }
@@ -149,15 +127,4 @@ fn format_mtime(unix: u32) -> String {
     } else {
         dt.format("%b %e  %Y").to_string()
     }
-}
-
-/// The checksum check of a post-quantum blob (spec 0028, D5).
-#[cfg(not(windows))]
-fn quick_check(head: &yb_core::store::Object, store: &Store) -> SigVerdict {
-    yb_core::orchestrator::post_quantum::quick_check(head, store)
-}
-
-#[cfg(windows)]
-fn quick_check(_: &yb_core::store::Object, _: &Store) -> SigVerdict {
-    SigVerdict::Unverifiable
 }

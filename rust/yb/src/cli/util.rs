@@ -226,6 +226,19 @@ pub fn legacy_store_warning(quiet: bool, kind: &yb_core::store::StoreKind) -> Op
     Some(LEGACY_STORE_WARNING)
 }
 
+/// A data command's session on the selected device (spec 0066 S3.3): it
+/// reads the store, and waits for its turn as the command does.
+pub fn open_session(ctx: &yb_core::Context) -> anyhow::Result<yb_core::session::StoreSession> {
+    use yb_core::session::{StoreSession, StoreUnreadable};
+    StoreSession::on(ctx, yb_core::runtime::Wait::Unbounded).map_err(|e| {
+        // What is wrong with the store, without the library's preamble.
+        match e.downcast::<StoreUnreadable>() {
+            Ok(unreadable) => unreadable.0,
+            Err(e) => e,
+        }
+    })
+}
+
 /// Print the legacy-store warning on standard error, once per command.
 pub fn warn_legacy_store(ctx: &yb_core::Context, store: &yb_core::store::Store) {
     if let Some(warning) = legacy_store_warning(ctx.quiet, &store.kind) {

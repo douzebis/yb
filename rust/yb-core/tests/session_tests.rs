@@ -278,3 +278,30 @@ fn several_blobs_fit_together_or_not_at_all() {
         Kind::StoreFull
     );
 }
+
+/// No store, and a store that can't be read: `NoStore` both, with the
+/// cause and its hint kept.
+#[test]
+fn a_missing_or_damaged_store() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/with_key.yaml");
+    let piv = Arc::new(VirtualPiv::from_fixture(&fixture).unwrap());
+    let open = || {
+        let piv = piv.clone() as Arc<dyn PivBackend>;
+        StoreSession::with_backend(piv, SessionOptions::default())
+            .err()
+            .unwrap()
+    };
+    let none = open();
+    assert_eq!(kind_of(&none).0, Kind::NoStore);
+    assert!(format!("{none:#}").contains("yb format"), "{none:#}");
+    let reader = piv.reader_name();
+    piv.write_object(&reader, 0x5F_0000, b"not a store", MGMT)
+        .unwrap();
+    let damaged = open();
+    assert_eq!(kind_of(&damaged).0, Kind::NoStore);
+    let cause = Store::from_device(&reader, piv.as_ref()).err().unwrap();
+    assert_eq!(
+        format!("{damaged:#}"),
+        format!("the store is unreadable: {cause:#}")
+    );
+}
