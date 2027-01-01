@@ -44,6 +44,30 @@ fn yb(card: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// `yb list-readers` and `yb ls` on a shared fixture end: a guard of the
+/// device's state held while its card lock is released would deadlock
+/// the save (seen in `list-readers`, spec 0066 S3.11).
+#[test]
+fn commands_on_a_shared_fixture_end() {
+    let dir = TempDir::new().unwrap();
+    let card = card(&dir);
+    for args in [&["list-readers"][..], &["ls"], &["fsck"]] {
+        let mut child = yb(&card, args).spawn().unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{args:?}: {status}");
+                break;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(20) {
+                let _ = child.kill();
+                panic!("{args:?}: still running after 20 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 #[test]
 fn concurrent_yb_processes_keep_every_write() {
     let dir = TempDir::new().unwrap();

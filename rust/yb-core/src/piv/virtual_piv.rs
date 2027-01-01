@@ -493,7 +493,11 @@ impl PivBackend for VirtualPiv {
 
     fn list_readers(&self) -> Result<Vec<String>> {
         let _card = self.card.command()?;
-        Ok(vec![self.state.lock().unwrap().reader.clone()])
+        // The state's guard released before the card lock: a temporary of
+        // the tail expression would outlive `_card`, whose release saves a
+        // shared fixture, which locks the state (spec 0066 S3.11).
+        let reader = self.state.lock().unwrap().reader.clone();
+        Ok(vec![reader])
     }
 
     fn list_devices(&self) -> Result<Vec<DeviceInfo>> {
