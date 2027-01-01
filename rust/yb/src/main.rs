@@ -369,7 +369,7 @@ fn make_device_picker() -> DevicePicker {
 // PIN / key resolution
 // ---------------------------------------------------------------------------
 
-type PinFn = Box<dyn Fn() -> Result<Option<String>>>;
+type PinFn = Box<dyn Fn() -> Result<Option<String>> + Send>;
 
 fn make_pin_resolver(pin_stdin: bool) -> Result<(Option<String>, PinFn)> {
     if pin_stdin {

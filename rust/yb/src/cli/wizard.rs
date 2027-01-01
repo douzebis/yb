@@ -499,7 +499,7 @@ fn is_wrong_management_key(e: &anyhow::Error) -> bool {
 /// `ctx` for an operation expected to need `total` touches, written with
 /// `line` (the prompter's, so that they come in order with its text).
 #[cfg(not(windows))]
-pub(crate) fn count_touches(ctx: &mut Context, total: u32, line: Box<dyn Fn(&str)>) {
+pub(crate) fn count_touches(ctx: &mut Context, total: u32, line: Box<dyn Fn(&str) + Send>) {
     if ctx.quiet {
         return;
     }

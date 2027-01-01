@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -12,9 +12,7 @@
 //! secret, `⏎` for Enter).
 #![cfg(not(windows))]
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tempfile::TempDir;
 use yb_core::fido2::socket::{SOCKET_ENV, SOCKET_IO};
@@ -41,7 +39,7 @@ const ETOKEN_FACTORY_KEY: &str = "01020304050607080102030405060708";
 /// sees it.
 struct Script {
     answers: VecDeque<String>,
-    lines: Rc<RefCell<Vec<String>>>,
+    lines: Arc<Mutex<Vec<String>>>,
     width: usize,
 }
 
@@ -53,18 +51,18 @@ impl Script {
     fn with_width(answers: &[&str], width: usize) -> Self {
         Self {
             answers: answers.iter().map(|a| (*a).to_owned()).collect(),
-            lines: Rc::default(),
+            lines: Arc::default(),
             width,
         }
     }
 
     fn text(&self) -> String {
-        self.lines.borrow().join("\n")
+        self.lines.lock().unwrap().join("\n")
     }
 
     fn answer(&mut self, prompt: &str, secret: bool) -> anyhow::Result<String> {
         let Some(answer) = self.answers.pop_front() else {
-            self.lines.borrow_mut().push(prompt.to_owned());
+            self.lines.lock().unwrap().push(prompt.to_owned());
             anyhow::bail!("script exhausted at: {prompt}");
         };
         let shown = match (answer.is_empty(), secret) {
@@ -74,14 +72,14 @@ impl Script {
                 .repeat(answer.chars().count()),
             (false, false) => answer.clone(),
         };
-        self.lines.borrow_mut().push(format!("{prompt}{shown}"));
+        self.lines.lock().unwrap().push(format!("{prompt}{shown}"));
         Ok(answer)
     }
 }
 
 impl Prompter for Script {
     fn say(&mut self, text: &str) {
-        self.lines.borrow_mut().push(text.to_owned());
+        self.lines.lock().unwrap().push(text.to_owned());
     }
     fn ask(&mut self, prompt: &str) -> anyhow::Result<String> {
         self.answer(prompt, false)
@@ -92,9 +90,9 @@ impl Prompter for Script {
     fn width(&self) -> usize {
         self.width
     }
-    fn line_writer(&mut self) -> Box<dyn Fn(&str)> {
-        let lines = Rc::clone(&self.lines);
-        Box::new(move |line| lines.borrow_mut().push(line.to_owned()))
+    fn line_writer(&mut self) -> Box<dyn Fn(&str) + Send> {
+        let lines = Arc::clone(&self.lines);
+        Box::new(move |line| lines.lock().unwrap().push(line.to_owned()))
     }
 }
 
@@ -951,7 +949,7 @@ fn prose_is_wrapped_and_balanced_at_60_80_and_120_columns() {
         let mut ctx = context(piv.clone());
         let mut script = Script::with_width(&ETOKEN_ANSWERS, width);
         ok(&mut ctx, &mut script, &GuidedOptions::default());
-        let said: Vec<String> = script.lines.borrow().clone();
+        let said: Vec<String> = script.lines.lock().unwrap().clone();
         let limit = width.min(80);
         for block in &said {
             // Prompts (with their answers) and the status block are never

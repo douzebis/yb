@@ -354,6 +354,22 @@ impl PivBackend for HardwarePiv {
         Ok(devices)
     }
 
+    fn device_at(&self, reader: &str) -> Result<Option<DeviceInfo>> {
+        use crate::runtime::{Busy, Unavailable};
+        match self.with_session(reader, |s| identify(s, reader)) {
+            Ok(info) => Ok(Some(info)),
+            Err(e)
+                if e.downcast_ref::<Busy>().is_some()
+                    || e.downcast_ref::<crate::cancel::Canceled>().is_some()
+                    || e.downcast_ref::<Unavailable>().is_some() =>
+            {
+                Err(e)
+            }
+            // No card there, or none yb supports.
+            Err(_) => Ok(None),
+        }
+    }
+
     fn busy_reader(&self) -> Option<crate::runtime::Busy> {
         self.busy.lock().unwrap().first().map(|(_, b)| b.clone())
     }

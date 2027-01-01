@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -176,6 +176,19 @@ impl std::fmt::Display for BlobChanged {
 
 impl std::error::Error for BlobChanged {}
 
+/// The store was formatted again since it was read: nothing was written
+/// (spec 0066 S3.10: `Changed`, and the copy read again).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreFormattedAgain;
+
+impl std::fmt::Display for StoreFormattedAgain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the store was formatted again meanwhile; nothing was written")
+    }
+}
+
+impl std::error::Error for StoreFormattedAgain {}
+
 /// A [`BeforeWrite`] check (spec 0049, S4): fails with [`BlobChanged`] if
 /// the blob `name` in the store read under the lock (its head object,
 /// bytes and age) differs from the blob in `snapshot`: rewritten, removed,
@@ -207,7 +220,7 @@ fn reload_for_write(store: &mut Store, piv: &dyn PivBackend) -> Result<()> {
         )
     };
     if identity(&fresh) != identity(store) {
-        bail!("the store was formatted again meanwhile; nothing was written");
+        return Err(StoreFormattedAgain.into());
     }
     *store = fresh;
     Ok(())

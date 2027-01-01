@@ -164,6 +164,16 @@ pub trait PivBackend: Send + Sync {
         None
     }
 
+    /// The device on `reader`, if one: a session's identity check (spec
+    /// 0066 S3.5) reads that reader only where the backend can.  The
+    /// default lists every device and keeps the one there.
+    fn device_at(&self, reader: &str) -> Result<Option<DeviceInfo>> {
+        Ok(self
+            .list_devices()?
+            .into_iter()
+            .find(|d| d.reader == reader))
+    }
+
     /// Why the last listing left a reader out because another program was
     /// in the way (its FIDO2 side held, the reader held exclusively, the
     /// card held: spec 0066 S3.9.6), for the error of a command that then

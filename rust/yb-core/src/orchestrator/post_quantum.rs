@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -278,6 +278,13 @@ impl ManagementKeyCache {
         self.inner.borrow_mut().take();
     }
 
+    /// Whether the cached key is this store's (its credential and
+    /// management-key salt): then the session holds the management key
+    /// (spec 0066 S3.5's PIN table).  Not checked against the card here.
+    pub fn matches(&self, descriptor: &Descriptor) -> bool {
+        self.get(descriptor).is_some()
+    }
+
     fn get(&self, descriptor: &Descriptor) -> Option<CachedSecrets> {
         let cached = self.inner.borrow();
         let c = cached.as_ref()?;
@@ -549,61 +556,12 @@ impl Protection for PostQuantumProtection<'_> {
             let (k2_mgmt, key) = self.management_secrets()?;
             (self.descriptor.mgmt_salt, k2_mgmt, key)
         };
-        let key_byte = if encrypt { FLAG_ENCRYPTED } else { 0 };
-        let stored_size = if encrypt {
-            payload.len() + PQ_ENCRYPTION_OVERHEAD
-        } else {
-            payload.len()
-        };
-        let meta = BlobMeta {
-            name: name.to_owned(),
-            key_byte,
-            compressed,
-            plain_size,
-            stored_size: stored_size as u32,
-            mtime,
-        };
-        let meta = meta_bytes(&meta, &salt);
-
-        let stored = if encrypt {
-            let key = derive(k2.as_ref(), LABEL_ENCRYPTION);
-            let nonce: [u8; NONCE_LEN] = rand::random();
-            let mut ad = LABEL_BLOB_AD.to_vec();
-            ad.extend_from_slice(&meta);
-            let ciphertext = Aes256Gcm::new_from_slice(key.as_ref())
-                .expect("32-byte key")
-                .encrypt(
-                    Nonce::from_slice(&nonce),
-                    Payload {
-                        msg: payload,
-                        aad: &ad,
-                    },
-                )
-                .map_err(|_| anyhow::anyhow!("encrypting blob '{name}' failed"))?;
-            let mut stored = Vec::with_capacity(stored_size);
-            stored.push(PQ_VERSION);
-            stored.extend_from_slice(&nonce);
-            stored.extend_from_slice(&ciphertext);
-            stored
-        } else {
-            payload.to_vec()
-        };
-        debug_assert_eq!(stored.len(), stored_size);
-
-        let sum = checksum(&meta, &stored);
-        let mut trailer = Vec::with_capacity(PQ_TRAILER_LEN_PLAIN);
-        trailer.push(PQ_VERSION);
-        trailer.extend_from_slice(&salt);
-        trailer.extend_from_slice(&sum);
-        if !encrypt {
-            trailer.extend_from_slice(&seal(k2.as_ref(), &sum));
-        }
-        Ok(Protected {
-            stored,
-            key_byte,
-            trailer,
-            management_key: Some(management_key),
-        })
+        build_protected(
+            (name, payload, encrypt, compressed, plain_size, mtime),
+            salt,
+            &k2,
+            management_key,
+        )
     }
 
     fn open(&self, meta: &BlobMeta, stored: &[u8], trailer: &[u8]) -> Result<Vec<u8>> {
@@ -619,6 +577,170 @@ impl Protection for PostQuantumProtection<'_> {
             self.assert(&t.salt)?.0
         };
         open_with(meta, stored, &t, k2.as_ref())
+    }
+
+    fn quick_check(&self, head: &Object, store: &Store) -> SigVerdict {
+        quick_check(head, store)
+    }
+}
+
+/// The stored bytes and the trailer of a blob of a post-quantum store, from
+/// its salt's FIDO2 output `k2` (spec 0028): encrypted, or sealed.
+fn build_protected(
+    blob: (&str, &[u8], bool, bool, u32, u32),
+    salt: [u8; SALT_LEN],
+    k2: &Zeroizing<[u8; 32]>,
+    management_key: Zeroizing<String>,
+) -> Result<Protected> {
+    let (name, payload, encrypt, compressed, plain_size, mtime) = blob;
+    let key_byte = if encrypt { FLAG_ENCRYPTED } else { 0 };
+    let stored_size = if encrypt {
+        payload.len() + PQ_ENCRYPTION_OVERHEAD
+    } else {
+        payload.len()
+    };
+    let meta = BlobMeta {
+        name: name.to_owned(),
+        key_byte,
+        compressed,
+        plain_size,
+        stored_size: stored_size as u32,
+        mtime,
+    };
+    let meta = meta_bytes(&meta, &salt);
+
+    let stored = if encrypt {
+        let key = derive(k2.as_ref(), LABEL_ENCRYPTION);
+        let nonce: [u8; NONCE_LEN] = rand::random();
+        let mut ad = LABEL_BLOB_AD.to_vec();
+        ad.extend_from_slice(&meta);
+        let ciphertext = Aes256Gcm::new_from_slice(key.as_ref())
+            .expect("32-byte key")
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: payload,
+                    aad: &ad,
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("encrypting blob '{name}' failed"))?;
+        let mut stored = Vec::with_capacity(stored_size);
+        stored.push(PQ_VERSION);
+        stored.extend_from_slice(&nonce);
+        stored.extend_from_slice(&ciphertext);
+        stored
+    } else {
+        payload.to_vec()
+    };
+    debug_assert_eq!(stored.len(), stored_size);
+
+    let sum = checksum(&meta, &stored);
+    let mut trailer = Vec::with_capacity(PQ_TRAILER_LEN_PLAIN);
+    trailer.push(PQ_VERSION);
+    trailer.extend_from_slice(&salt);
+    trailer.extend_from_slice(&sum);
+    if !encrypt {
+        trailer.extend_from_slice(&seal(k2.as_ref(), &sum));
+    }
+    Ok(Protected {
+        stored,
+        key_byte,
+        trailer,
+        management_key: Some(management_key),
+    })
+}
+
+/// Whether `head`'s blob is sealed with the store's management-key salt
+/// (an unencrypted blob written by yb 0.9.0 or later, spec 0056 S5): a
+/// session holding the management key then opens it without FIDO2 (spec
+/// 0066 S3.5's PIN table).  `false` for an encrypted blob, or a trailer
+/// that doesn't parse.
+pub fn sealed_with_management_salt(head: &Object, store: &Store, descriptor: &Descriptor) -> bool {
+    let meta = BlobMeta::from_head(head);
+    if meta.key_byte & FLAG_ENCRYPTED != 0 {
+        return false;
+    }
+    let (_, trailer, _) = collect_blob_chain(head, store);
+    parse_trailer(&trailer, false).is_some_and(|t| t.salt == descriptor.mgmt_salt)
+}
+
+/// The protection of a post-quantum store from a session's cached
+/// management key alone (spec 0066 S3.11): no FIDO2 device, no PIN, no
+/// touch.  It writes unencrypted blobs (sealed with the management-key
+/// salt), opens those, and gives the management key, each checked against
+/// the card first (invariant 0015).  Anything else needs an assertion:
+/// refused, so the caller uses [`PostQuantumProtection`].
+pub struct CachedKeyProtection<'a> {
+    pub piv: &'a dyn PivBackend,
+    pub reader: &'a str,
+    pub descriptor: &'a Descriptor,
+    pub cache: &'a ManagementKeyCache,
+}
+
+impl CachedKeyProtection<'_> {
+    /// The cached secrets, checked against the card; a key the card
+    /// refuses is dropped.
+    fn secrets(&self) -> Result<CachedSecrets> {
+        let Some((k2_mgmt, key)) = self.cache.get(self.descriptor) else {
+            bail!("the session doesn't hold this store's management key (bug)");
+        };
+        if self
+            .piv
+            .authenticate_management_key(self.reader, &key)
+            .is_err()
+        {
+            self.cache.clear();
+            if self.piv.management_key_deactivated(self.reader) {
+                return Err(crate::piv::family::etoken::deactivated_error());
+            }
+            return Err(IntegrityError::ManagementKeyMismatch.into());
+        }
+        Ok((k2_mgmt, key))
+    }
+
+    /// The management key, checked against the card.
+    pub fn management_key(&self) -> Result<Zeroizing<String>> {
+        Ok(self.secrets()?.1)
+    }
+}
+
+impl Protection for CachedKeyProtection<'_> {
+    fn overhead(&self, encrypt: bool) -> (usize, usize) {
+        if encrypt {
+            (PQ_ENCRYPTION_OVERHEAD, PQ_TRAILER_LEN_ENCRYPTED)
+        } else {
+            (0, PQ_TRAILER_LEN_PLAIN)
+        }
+    }
+
+    fn protect(
+        &self,
+        name: &str,
+        payload: &[u8],
+        encrypt: bool,
+        compressed: bool,
+        plain_size: u32,
+        mtime: u32,
+    ) -> Result<Protected> {
+        if encrypt {
+            bail!("'{name}': an encrypted blob needs an assertion (bug)");
+        }
+        let (k2_mgmt, key) = self.secrets()?;
+        build_protected(
+            (name, payload, false, compressed, plain_size, mtime),
+            self.descriptor.mgmt_salt,
+            &k2_mgmt,
+            key,
+        )
+    }
+
+    fn open(&self, meta: &BlobMeta, stored: &[u8], trailer: &[u8]) -> Result<Vec<u8>> {
+        let t = checked_trailer(meta, stored, trailer)?;
+        if meta.key_byte & FLAG_ENCRYPTED != 0 || t.salt != self.descriptor.mgmt_salt {
+            bail!("'{}' needs an assertion (bug)", meta.name);
+        }
+        let (k2_mgmt, _) = self.secrets()?;
+        open_with(meta, stored, &t, k2_mgmt.as_ref())
     }
 
     fn quick_check(&self, head: &Object, store: &Store) -> SigVerdict {

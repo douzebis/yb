@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -63,7 +63,7 @@ pub trait Prompter {
     }
     /// Show lines from a callback while the flow waits on the device (the
     /// touch prompts), in order with [`Prompter::say`].
-    fn line_writer(&mut self) -> Box<dyn Fn(&str)> {
+    fn line_writer(&mut self) -> Box<dyn Fn(&str) + Send> {
         Box::new(|line| eprintln!("{line}"))
     }
 }
@@ -127,7 +127,7 @@ impl Prompter for Section<'_> {
     fn width(&self) -> usize {
         self.p.width()
     }
-    fn line_writer(&mut self) -> Box<dyn Fn(&str)> {
+    fn line_writer(&mut self) -> Box<dyn Fn(&str) + Send> {
         self.p.line_writer()
     }
 }

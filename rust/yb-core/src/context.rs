@@ -198,7 +198,7 @@ pub struct Context {
     pin: RefCell<Option<Zeroizing<String>>>,
     /// Called by `require_pin()` when `pin` is still `None`.
     /// Returns `Some(pin)` if it can supply one, `None` otherwise.
-    pub pin_fn: Box<dyn Fn() -> Result<Option<String>>>,
+    pub pin_fn: Box<dyn Fn() -> Result<Option<String>> + Send>,
     /// The PIN from a non-interactive source (`--pin-stdin`, `YB_PIN`), as
     /// given: it is the PIN of the store's kind (spec 0028, D10), never the
     /// PIV factory PIN `pin` may start with.
@@ -207,11 +207,11 @@ pub struct Context {
     fido2_pin: RefCell<Option<Zeroizing<String>>>,
     /// Asks for the FIDO2 PIN ("PIN:", one PIN for PIV and FIDO2, spec
     /// 0059), when none was given.
-    pub fido2_pin_fn: Box<dyn Fn() -> Result<Option<String>>>,
+    pub fido2_pin_fn: Box<dyn Fn() -> Result<Option<String>> + Send>,
     /// Called before each FIDO2 operation that waits for a touch.
-    pub on_touch: Box<dyn Fn()>,
+    pub on_touch: Box<dyn Fn() + Send>,
     /// Called when that operation is over: touched, refused or timed out.
-    pub on_touched: Box<dyn Fn()>,
+    pub on_touched: Box<dyn Fn() + Send>,
     /// `--allow-low-pin-attempts`: try the FIDO2 PIN even with 3 attempts
     /// or fewer left (spec 0028, D10).
     pub allow_low_pin_attempts: bool,
@@ -267,7 +267,7 @@ impl Context {
     /// closure supplied by the application layer.
     pub fn new(
         opts: ContextOptions,
-        pin_fn: Box<dyn Fn() -> Result<Option<String>>>,
+        pin_fn: Box<dyn Fn() -> Result<Option<String>> + Send>,
         device_picker: DevicePicker,
         output: OutputOptions,
     ) -> Result<Self> {

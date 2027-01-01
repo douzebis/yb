@@ -130,6 +130,10 @@ struct VirtualState {
     // Injected faults, and whether the card is "lost" (see `Fault`).
     faults: Vec<Fault>,
     card_lost: bool,
+    /// Signing and ECDH refuse without the PIN, as the card does
+    /// ([`VirtualPiv::require_pin`]); off by default, the suites written
+    /// before it giving none.
+    strict_pin: bool,
 
     // Number of card-changing operations (object writes, SET MANAGEMENT
     // KEY, key generation), for tests asserting "nothing was written".
@@ -179,6 +183,7 @@ impl VirtualState {
             objects: HashMap::new(),
             faults: Vec::new(),
             card_lost: false,
+            strict_pin: false,
             writes: 0,
             memory_limit: None,
         }
@@ -378,6 +383,13 @@ impl VirtualPiv {
             state: Arc::new(Mutex::new(state)),
             card: SimulatedLock::default(),
         })
+    }
+
+    /// Make signing and ECDH refuse without the PIN (`6982`), as the card
+    /// does: for the tests of the PIN table's legacy column (spec 0066
+    /// S3.11).
+    pub fn require_pin(&self, strict: bool) {
+        self.state.lock().unwrap().strict_pin = strict;
     }
 
     /// Order this card's clients with `scheduler` (spec 0048), for tests
@@ -646,8 +658,13 @@ impl PivBackend for VirtualPiv {
         use p256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey};
         let mut s = self.state.lock().unwrap();
         check_reader(&s, reader)?;
-        if let Some(p) = pin {
-            do_verify_pin(&mut s, p)?;
+        match pin {
+            Some(p) => do_verify_pin(&mut s, p)?,
+            // As the card, when asked: the slot's key needs the PIN.
+            None if s.strict_pin => {
+                return Err(CardError::status(CardOp::VerifyPin, 0x69, 0x82).into())
+            }
+            None => {}
         }
         let slot_key = s
             .key_slots
@@ -672,8 +689,13 @@ impl PivBackend for VirtualPiv {
         let _card = self.card.command()?;
         let mut s = self.state.lock().unwrap();
         check_reader(&s, reader)?;
-        if let Some(p) = pin {
-            do_verify_pin(&mut s, p)?;
+        match pin {
+            Some(p) => do_verify_pin(&mut s, p)?,
+            // As the card, when asked: the slot's key needs the PIN.
+            None if s.strict_pin => {
+                return Err(CardError::status(CardOp::VerifyPin, 0x69, 0x82).into())
+            }
+            None => {}
         }
         let slot_key = s
             .key_slots

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -1022,8 +1022,8 @@ mod fsck_tests {
     /// encrypted one.
     #[test]
     fn fetch_asks_for_the_pin_only_for_encrypted_blobs() {
-        use std::cell::Cell;
-        use std::rc::Rc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         let ctx = setup_signed_store();
         let tmp = TempDir::new().unwrap();
         let file = tmp.path().join("secret");
@@ -1044,17 +1044,17 @@ mod fsck_tests {
         let mut fresh = Context::with_backend(ctx.piv.clone(), None, false).unwrap();
         fresh.management_key = Some(MGMT.to_owned().into());
         fresh.quiet = true;
-        let prompts = Rc::new(Cell::new(0));
+        let prompts = Arc::new(AtomicUsize::new(0));
         let counter = prompts.clone();
         fresh.pin_fn = Box::new(move || {
-            counter.set(counter.get() + 1);
+            counter.fetch_add(1, Ordering::SeqCst);
             Ok(Some(PIN.to_owned()))
         });
 
         assert_eq!(fetch_to(&fresh, "blob").unwrap(), b"the payload bytes");
-        assert_eq!(prompts.get(), 0);
+        assert_eq!(prompts.load(Ordering::SeqCst), 0);
         assert_eq!(fetch_to(&fresh, "secret").unwrap(), b"secret bytes");
-        assert_eq!(prompts.get(), 1);
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
     }
 
     /// Spec 0034 G4: a legacy (pre-0006, AES-CBC) blob, as older yb wrote
