@@ -1,0 +1,341 @@
+# store
+$ yb store ../a (no PIN)
+err: Error: the PIN is required (prompt, --pin-stdin or YB_PIN)
+exit Some(1), 0 touches
+
+$ yb store ../a
+err: Touch your YubiKey…
+err: Stored 'a' (5 bytes, encrypted)
+exit Some(0), 1 touches
+
+$ yb store -u ../b ../c
+err: Touch your YubiKey…
+err: Stored 'b' (6 bytes)
+err: Touch your YubiKey…
+err: Stored 'c' (5 bytes)
+exit Some(0), 2 touches
+
+$ yb -q store -u -n quiet ../c
+exit Some(0), 1 touches
+
+$ yb store ../a ../out/../a
+err: Error: duplicate blob name 'a' from '../a' and '../out/../a'
+exit Some(1), 0 touches
+
+$ yb store -n x ../a ../b
+err: Error: --name can only be used with a single file
+exit Some(1), 0 touches
+
+$ yb store
+err: Error: --name is required when reading from stdin
+exit Some(1), 0 touches
+
+$ yb store -n empty
+err: Touch your YubiKey…
+err: Stored 'empty' (0 bytes, encrypted)
+exit Some(0), 1 touches
+
+$ yb store ../big ../a
+err: Touch your YubiKey…
+err: Stored 'big' (9000 bytes, encrypted)
+err: Touch your YubiKey…
+err: Stored 'a' (5 bytes, encrypted)
+exit Some(0), 2 touches
+
+$ yb store ../big
+err: Error: store is full — remove some blobs first (need 3 object(s), 2 free; replacing a blob needs room for the new copy before the old one is removed)
+exit Some(3), 0 touches
+
+$ yb store ../a (wrong PIN)
+err: Touch your YubiKey…
+err: Error: wrong FIDO2 PIN
+exit Some(1), 0 touches
+
+$ yb ls (no PIN)
+out: a
+out: b
+out: big
+out: c
+out: empty
+out: quiet
+exit Some(0), 0 touches
+
+# fetch
+$ yb fetch b (no PIN)
+err: Error: the PIN is required (prompt, --pin-stdin or YB_PIN)
+exit Some(1), 0 touches
+
+$ yb fetch a (no PIN)
+err: Error: the PIN is required (prompt, --pin-stdin or YB_PIN)
+exit Some(1), 0 touches
+
+$ yb fetch a b
+err: Touch your YubiKey…
+err: Touch your YubiKey…
+err: Fetched 'a' → a (5 bytes)
+err: Fetched 'b' → b (6 bytes)
+file: a = first
+file: b = second
+exit Some(0), 2 touches
+
+$ yb fetch a a -O .
+err: Touch your YubiKey…
+err: Fetched 'a' → ./a (5 bytes)
+file: a = first
+exit Some(0), 1 touches
+
+$ yb fetch -p a
+out: first
+err: Touch your YubiKey…
+exit Some(0), 1 touches
+
+$ yb fetch -o copy a
+err: Touch your YubiKey…
+err: Fetched 'a' → copy (5 bytes)
+file: copy = first
+exit Some(0), 1 touches
+
+$ yb fetch -p *
+err: Error: --stdout / --output require exactly one matching blob, but 6 matched
+exit Some(1), 0 touches
+
+$ yb fetch -p -o copy a
+err: Error: --stdout and --output are mutually exclusive
+exit Some(1), 0 touches
+
+$ yb fetch missing
+err: Error: blob 'missing' not found
+exit Some(2), 0 touches
+
+$ yb fetch a missing*
+err: Error: pattern 'missing*' matched no blobs
+exit Some(2), 0 touches
+
+$ yb fetch b a (wrong PIN)
+err: Touch your YubiKey…
+err: Error: nothing was fetched: wrong FIDO2 PIN
+exit Some(1), 0 touches
+
+$ yb fetch a
+err: Touch your YubiKey…
+err: Fetched 'a' → a (5 bytes)
+file: a = first
+exit Some(0), 1 touches
+
+$ yb fetch --no-check b (no PIN)
+err: warning: checksum only: 'b' checked against corruption, not against forgery (the seal and the YubiKey's management key were not checked).  Anyone holding the management key could have written it.
+err: Fetched 'b' → b (6 bytes)
+file: b = second
+exit Some(0), 0 touches
+
+$ yb fetch --no-check b c (no PIN)
+err: warning: checksum only: 'b', 'c' checked against corruption, not against forgery (the seal and the YubiKey's management key were not checked).  Anyone holding the management key could have written them.
+err: Fetched 'b' → b (6 bytes)
+err: Fetched 'c' → c (5 bytes)
+file: b = second
+file: c = third
+exit Some(0), 0 touches
+
+$ yb fetch --no-check b a (no PIN)
+err: Error: --no-check reads unencrypted blobs only; nothing was fetched: 'a' is encrypted: it cannot be read without the PIN
+exit Some(1), 0 touches
+
+# rm
+$ yb rm b (no PIN)
+err: Error: the PIN is required (prompt, --pin-stdin or YB_PIN)
+exit Some(1), 0 touches
+
+$ yb rm b (wrong PIN)
+err: Touch your YubiKey…
+err: Error: wrong FIDO2 PIN
+exit Some(1), 0 touches
+
+$ yb rm missing
+err: Error: blob 'missing' not found
+exit Some(2), 0 touches
+
+$ yb rm b missing
+err: Error: blob 'missing' not found
+exit Some(2), 0 touches
+
+$ yb rm -f missing
+exit Some(0), 0 touches
+
+$ yb rm -f b missing c
+err: Touch your YubiKey…
+err: Removed 'b'
+err: Removed 'c'
+exit Some(0), 1 touches
+
+$ yb -q rm quiet
+exit Some(0), 1 touches
+
+$ yb ls (no PIN)
+out: a
+out: big
+out: empty
+exit Some(0), 0 touches
+
+# a damaged blob
+$ yb store -u ../b ../c
+err: Touch your YubiKey…
+err: Stored 'b' (6 bytes)
+err: Touch your YubiKey…
+err: Stored 'c' (5 bytes)
+exit Some(0), 2 touches
+
+$ yb ls (no PIN)
+out: a
+out: b  CORRUPTED
+out: big
+out: c
+out: empty
+exit Some(4), 0 touches
+
+$ yb fetch c b
+err: Error: nothing was fetched: blob 'b' is corrupted: its checksum does not match
+exit Some(4), 0 touches
+
+$ yb fetch --no-check b (no PIN)
+err: Error: nothing was fetched: blob 'b' is corrupted: its checksum does not match
+exit Some(4), 0 touches
+
+$ yb rm b
+err: Touch your YubiKey…
+err: Removed 'b'
+exit Some(0), 1 touches
+
+$ yb ls (no PIN)
+out: a
+out: big
+out: c
+out: empty
+exit Some(0), 0 touches
+
+# no touch
+$ yb store ../b
+err: Touch your YubiKey…
+err: Error: the security key was not touched in time
+exit Some(1), 1 touches
+
+$ yb fetch a c
+err: Touch your YubiKey…
+err: Error: nothing was fetched: the security key was not touched in time
+exit Some(1), 1 touches
+
+$ yb rm a
+err: Touch your YubiKey…
+err: Error: the security key was not touched in time
+exit Some(1), 1 touches
+
+# 3 wrong PINs in a row, with a replug between series
+$ yb fetch c (wrong PIN)
+err: Touch your YubiKey…
+err: Error: nothing was fetched: wrong FIDO2 PIN
+exit Some(1), 0 touches
+
+$ yb fetch a (wrong PIN)
+err: Touch your YubiKey…
+err: Error: nothing was fetched: wrong FIDO2 PIN
+exit Some(1), 0 touches
+
+$ yb fetch c (wrong PIN)
+err: Touch your YubiKey…
+err: Error: nothing was fetched: 3 wrong FIDO2 PINs in a row: unplug and replug the security key.
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+$ yb fetch c
+err: Touch your YubiKey…
+err: Error: nothing was fetched: 3 wrong FIDO2 PINs in a row: unplug and replug the security key.
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+$ yb store ../b
+err: Touch your YubiKey…
+err: Error: 3 wrong FIDO2 PINs in a row: unplug and replug the security key
+exit Some(1), 0 touches
+
+$ yb rm c
+err: Touch your YubiKey…
+err: Error: 3 wrong FIDO2 PINs in a row: unplug and replug the security key
+exit Some(1), 0 touches
+
+$ yb fetch c (wrong PIN)
+err: Touch your YubiKey…
+err: Error: nothing was fetched: wrong FIDO2 PIN
+exit Some(1), 0 touches
+
+$ yb fetch c (wrong PIN)
+err: Touch your YubiKey…
+err: Error: nothing was fetched: wrong FIDO2 PIN.
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+# 3 attempts left
+$ yb fetch c
+err: Error: only 3 FIDO2 PIN attempts left; a blocked FIDO2 PIN cannot be unblocked, and would destroy the store.  Make sure of your PIN, then retry with --allow-low-pin-attempts.
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+$ yb fetch a
+err: Error: only 3 FIDO2 PIN attempts left; a blocked FIDO2 PIN cannot be unblocked, and would destroy the store.  Make sure of your PIN, then retry with --allow-low-pin-attempts
+exit Some(1), 0 touches
+
+$ yb store ../b
+err: Error: only 3 FIDO2 PIN attempts left; a blocked FIDO2 PIN cannot be unblocked, and would destroy the store.  Make sure of your PIN, then retry with --allow-low-pin-attempts
+exit Some(1), 0 touches
+
+$ yb rm c
+err: Error: only 3 FIDO2 PIN attempts left; a blocked FIDO2 PIN cannot be unblocked, and would destroy the store.  Make sure of your PIN, then retry with --allow-low-pin-attempts
+exit Some(1), 0 touches
+
+$ yb --allow-low-pin-attempts fetch c
+err: Touch your YubiKey…
+err: Fetched 'c' → c (5 bytes)
+file: c = third
+exit Some(0), 1 touches
+
+$ yb fetch c
+err: Touch your YubiKey…
+err: Fetched 'c' → c (5 bytes)
+file: c = third
+exit Some(0), 1 touches
+
+# the FIDO2 side after a reset: no PIN, then another PIN
+$ yb fetch c
+err: Error: no FIDO2 PIN is set on this security key.
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+$ yb fetch c
+err: Touch your YubiKey…
+err: Error: nothing was fetched: the FIDO2 credential is not on this security key (FIDO2 reset?).
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+$ yb fetch a
+err: Touch your YubiKey…
+err: Error: nothing was fetched: the FIDO2 credential is not on this security key (FIDO2 reset?)
+exit Some(1), 0 touches
+
+$ yb store ../b
+err: Touch your YubiKey…
+err: Error: the FIDO2 credential is not on this security key (FIDO2 reset?)
+exit Some(1), 0 touches
+
+$ yb rm c
+err: Touch your YubiKey…
+err: Error: the FIDO2 credential is not on this security key (FIDO2 reset?)
+exit Some(1), 0 touches
+
+# another key's FIDO2 side only
+$ yb fetch c
+err: Error: the FIDO2 side of the security key was not found (is the FIDO application enabled, and /dev/hidraw accessible? see the documentation on udev rules).
+err:   Try: the blobs asked for are unencrypted: `yb fetch --no-check …` reads them without the FIDO2 PIN, checking their checksum only (not their seal).
+exit Some(1), 0 touches
+
+$ yb store ../b
+err: Error: the FIDO2 side of the security key was not found (is the FIDO application enabled, and /dev/hidraw accessible? see the documentation on udev rules)
+exit Some(1), 0 touches
+

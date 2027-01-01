@@ -38,6 +38,11 @@ required-features = ["test-fixture"]
 name = "missing_library_tests"
 required-features = ["test-fixture"]
 
+# store, ls, fetch and rm as a user runs them (spec 0066 S3.11).
+[[test]]
+name = "data_commands_tests"
+required-features = ["test-fixture"]
+
 [[test]]
 name = "mount_fs_tests"
 required-features = ["test-fixture"]

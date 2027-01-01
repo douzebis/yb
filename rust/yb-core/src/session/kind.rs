@@ -147,14 +147,23 @@ impl std::error::Error for StoreUnreadable {
     }
 }
 
-/// A wrong FIDO2 PIN's attempts left: added to the error that says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PinTries(pub u8);
+/// A wrong FIDO2 PIN, with the attempts left.  It reads as the error it
+/// holds.
+#[derive(Debug)]
+pub struct PinTries {
+    pub error: anyhow::Error,
+    pub left: u8,
+}
 
 impl std::fmt::Display for PinTries {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = if self.0 == 1 { "" } else { "s" };
-        write!(f, "{} PIN attempt{s} left", self.0)
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for PinTries {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.error.source()
     }
 }
 
@@ -164,6 +173,9 @@ pub fn kind_of(e: &anyhow::Error) -> (Kind, Option<u8>) {
     for cause in e.chain() {
         if let Some(r) = cause.downcast_ref::<Refused>() {
             return (r.kind, None);
+        }
+        if let Some(t) = cause.downcast_ref::<PinTries>() {
+            return (Kind::WrongPin, Some(t.left));
         }
         if cause.downcast_ref::<StoreUnreadable>().is_some() {
             return (Kind::NoStore, None);
@@ -200,7 +212,7 @@ pub fn kind_of(e: &anyhow::Error) -> (Kind, Option<u8>) {
         }
         #[cfg(not(windows))]
         if let Some(k) = fido2_kind(cause) {
-            return (k, e.downcast_ref::<PinTries>().map(|t| t.0));
+            return (k, None);
         }
         match cause.downcast_ref::<CardError>() {
             Some(CardError::Status { sw, .. }) if sw & 0xFFF0 == 0x63C0 => {

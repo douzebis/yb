@@ -1,0 +1,238 @@
+# store
+$ yb store ../a (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'a' (5 bytes, encrypted)
+exit Some(0), 0 touches
+
+$ yb store ../a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'a' (5 bytes, encrypted)
+exit Some(0), 0 touches
+
+$ yb store -u ../b ../c
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'b' (6 bytes)
+err: Stored 'c' (5 bytes)
+exit Some(0), 0 touches
+
+$ yb -q store -u -n quiet ../c
+exit Some(0), 0 touches
+
+$ yb store ../a ../out/../a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: duplicate blob name 'a' from '../a' and '../out/../a'
+exit Some(1), 0 touches
+
+$ yb store -n x ../a ../b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: --name can only be used with a single file
+exit Some(1), 0 touches
+
+$ yb store
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: --name is required when reading from stdin
+exit Some(1), 0 touches
+
+$ yb store -n empty
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'empty' (0 bytes, encrypted)
+exit Some(0), 0 touches
+
+$ yb store ../big ../a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'big' (9000 bytes, encrypted)
+err: Stored 'a' (5 bytes, encrypted)
+exit Some(0), 0 touches
+
+$ yb store ../big
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: store is full — remove some blobs first (need 4 object(s), 1 free; replacing a blob needs room for the new copy before the old one is removed)
+exit Some(3), 0 touches
+
+$ yb store ../a (wrong PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: signing with the key in slot 0x82
+err:   Cause: wrong PIN (2 attempts left before the PIN is blocked).
+err:   (details: PIN verification → SW 63C2)
+exit Some(1), 0 touches
+
+$ yb ls (no PIN)
+out: a
+out: b
+out: big
+out: c
+out: empty
+out: quiet
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(0), 0 touches
+
+# fetch
+$ yb fetch b (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'b' → b (6 bytes)
+file: b = second
+exit Some(0), 0 touches
+
+$ yb fetch a (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'a' is encrypted but no PIN was provided
+exit Some(1), 0 touches
+
+$ yb fetch a b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'a' → a (5 bytes)
+err: Fetched 'b' → b (6 bytes)
+file: a = first
+file: b = second
+exit Some(0), 0 touches
+
+$ yb fetch a a -O .
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'a' → ./a (5 bytes)
+file: a = first
+exit Some(0), 0 touches
+
+$ yb fetch -p a
+out: first
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(0), 0 touches
+
+$ yb fetch -o copy a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'a' → copy (5 bytes)
+file: copy = first
+exit Some(0), 0 touches
+
+$ yb fetch -p *
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: --stdout / --output require exactly one matching blob, but 6 matched
+exit Some(1), 0 touches
+
+$ yb fetch -p -o copy a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: --stdout and --output are mutually exclusive
+exit Some(1), 0 touches
+
+$ yb fetch missing
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'missing' not found
+exit Some(2), 0 touches
+
+$ yb fetch a missing*
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: pattern 'missing*' matched no blobs
+exit Some(2), 0 touches
+
+$ yb fetch b a (wrong PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'b' → b (6 bytes)
+err: Error: decrypting blob 'a'
+err:   Cause: wrong PIN (2 attempts left before the PIN is blocked).
+err:   (details: PIN verification → SW 63C2)
+file: b = second
+exit Some(1), 0 touches
+
+$ yb fetch a
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'a' → a (5 bytes)
+file: a = first
+exit Some(0), 0 touches
+
+$ yb fetch --no-check b (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'b' → b (6 bytes)
+file: b = second
+exit Some(0), 0 touches
+
+$ yb fetch --no-check b c (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Fetched 'b' → b (6 bytes)
+err: Fetched 'c' → c (5 bytes)
+file: b = second
+file: c = third
+exit Some(0), 0 touches
+
+$ yb fetch --no-check b a (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: --no-check reads unencrypted blobs only; nothing was fetched: 'a' is encrypted: it cannot be read without the PIN
+exit Some(1), 0 touches
+
+# rm
+$ yb rm b (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Removed 'b'
+exit Some(0), 0 touches
+
+$ yb rm b (wrong PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'b' not found
+exit Some(2), 0 touches
+
+$ yb rm missing
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'missing' not found
+exit Some(2), 0 touches
+
+$ yb rm b missing
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'b' not found
+exit Some(2), 0 touches
+
+$ yb rm -f missing
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(0), 0 touches
+
+$ yb rm -f b missing c
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Removed 'c'
+exit Some(0), 0 touches
+
+$ yb -q rm quiet
+exit Some(0), 0 touches
+
+$ yb ls (no PIN)
+out: a
+out: big
+out: empty
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(0), 0 touches
+
+# a damaged blob
+$ yb store -u ../b ../c
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Stored 'b' (6 bytes)
+err: Stored 'c' (5 bytes)
+exit Some(0), 0 touches
+
+$ yb ls (no PIN)
+out: a
+out: b  CORRUPTED
+out: big
+out: c
+out: empty
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(1), 0 touches
+
+$ yb fetch c b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'b' is corrupted or was tampered with: its signature does not verify; nothing was fetched
+exit Some(1), 0 touches
+
+$ yb fetch --no-check b (no PIN)
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Error: blob 'b' is corrupted or was tampered with: its signature does not verify; nothing was fetched
+exit Some(1), 0 touches
+
+$ yb rm b
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+err: Removed 'b'
+exit Some(0), 0 touches
+
+$ yb ls (no PIN)
+out: a
+out: big
+out: c
+out: empty
+err: Warning: this is a legacy store: less secure, it relies on public-key cryptography that a future quantum computer could break.  Consider moving its blobs to a new store (yb format).
+exit Some(0), 0 touches
+

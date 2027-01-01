@@ -389,7 +389,7 @@ impl StoreSession {
             crate::runtime::register_device(&ctx.reader, ctx.family(), &ctx.device.serial);
         }
         let (copy, verifying_key, free_memory) = call(options.wait, locks, cancel, || read(&ctx))?;
-        Ok(Self {
+        let mut session = Self {
             ctx,
             copy,
             verifying_key,
@@ -404,7 +404,10 @@ impl StoreSession {
             wait: options.wait,
             locks,
             _use: use_lock,
-        })
+        };
+        // Touches are counted, observed or not.
+        session.set_touch_observer(None);
+        Ok(session)
     }
 
     // --- Answers from the copy -----------------------------------------
@@ -496,6 +499,11 @@ impl StoreSession {
         let (before, after) = (self.observer.clone(), self.observer.clone());
         self.ctx.on_touch = Box::new(move || before.waiting(TouchReason::Confirm));
         self.ctx.on_touched = Box::new(move || after.done());
+    }
+
+    /// How many touches this session has asked to read or write the store.
+    pub fn touches_asked(&self) -> usize {
+        self.observer.confirmations()
     }
 
     /// Whether the session holds this store's management key.
@@ -1071,7 +1079,11 @@ impl StoreSession {
 #[cfg(not(windows))]
 fn with_tries<T>(dev: &crate::fido2::Device, result: Result<T>) -> Result<T> {
     result.map_err(|e| match (kind_of(&e), dev.pin_retries()) {
-        ((Kind::WrongPin, None), Ok(n)) => e.context(PinTries(n.min(255) as u8)),
+        ((Kind::WrongPin, None), Ok(n)) => PinTries {
+            error: e,
+            left: n.min(255) as u8,
+        }
+        .into(),
         _ => e,
     })
 }

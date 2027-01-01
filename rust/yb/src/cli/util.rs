@@ -4,9 +4,12 @@
 
 //! Shared CLI helpers.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use globset::GlobBuilder;
 use std::collections::HashSet;
+use yb_core::session::{
+    kind_of, Kind, PinKind, StoreSession, StoreUnreadable, TouchObserver, TouchReason,
+};
 
 // ---------------------------------------------------------------------------
 // Exit statuses (spec 0032)
@@ -227,16 +230,55 @@ pub fn legacy_store_warning(quiet: bool, kind: &yb_core::store::StoreKind) -> Op
 }
 
 /// A data command's session on the selected device (spec 0066 S3.3): it
-/// reads the store, and waits for its turn as the command does.
-pub fn open_session(ctx: &yb_core::Context) -> anyhow::Result<yb_core::session::StoreSession> {
-    use yb_core::session::{StoreSession, StoreUnreadable};
-    StoreSession::on(ctx, yb_core::runtime::Wait::Unbounded).map_err(|e| {
+/// reads the store, waits for its turn as the command does, and announces
+/// its touches.
+pub fn open_session(ctx: &yb_core::Context) -> Result<StoreSession> {
+    let opened = StoreSession::on(ctx, yb_core::runtime::Wait::Unbounded);
+    let mut session = opened.map_err(|e| {
         // What is wrong with the store, without the library's preamble.
         match e.downcast::<StoreUnreadable>() {
             Ok(unreadable) => unreadable.0,
             Err(e) => e,
         }
-    })
+    })?;
+    if !ctx.quiet {
+        session.set_touch_observer(Some(Box::new(Announce(ctx.family()))));
+    }
+    Ok(session)
+}
+
+struct Announce(yb_core::piv::DeviceFamily);
+
+impl TouchObserver for Announce {
+    fn waiting(&mut self, _: TouchReason) {
+        crate::cli::text::announce_touch(self.0);
+    }
+    fn done(&mut self) {}
+}
+
+/// Run `call`, a device call of `session`, without a PIN; if it needs one,
+/// again with the PIN given to yb or typed now: nothing is held while the
+/// user types (spec 0066 S3.9.2).  `no_pin`: the error of a legacy store
+/// when there is no PIN at all.
+pub fn with_pin<T>(
+    ctx: &yb_core::Context,
+    session: &mut StoreSession,
+    no_pin: &str,
+    mut call: impl FnMut(&mut StoreSession, Option<&str>) -> Result<T>,
+) -> Result<T> {
+    match call(session, None) {
+        Err(e) if kind_of(&e).0 == Kind::PinRequired => {}
+        done => return done,
+    }
+    let pin = match session.pin_kind() {
+        PinKind::Piv => ctx.require_pin()?.map(yb_core::Zeroizing::new),
+        PinKind::Fido2 => ctx.require_fido2_pin()?,
+    };
+    match (pin, session.pin_kind()) {
+        (Some(pin), _) => call(session, Some(&pin)),
+        (None, PinKind::Fido2) => bail!("the PIN is required (prompt, --pin-stdin or YB_PIN)"),
+        (None, PinKind::Piv) => bail!("{no_pin}"),
+    }
 }
 
 /// Print the legacy-store warning on standard error, once per command.

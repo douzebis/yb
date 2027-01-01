@@ -140,6 +140,15 @@ pub fn touch_hint_once(family: DeviceFamily) -> Option<&'static str> {
         .then_some(ETOKEN_TOUCH_HINT)
 }
 
+/// Say on standard error that the key waits for a touch: one wording per
+/// family, in every command (spec 0059 S3).
+pub fn announce_touch(family: DeviceFamily) {
+    if let Some(hint) = touch_hint_once(family) {
+        eprintln!("{hint}");
+    }
+    eprintln!("{}", touch_prompt(family, None));
+}
+
 /// An error's text for a report line: the eToken's wording for a missed
 /// touch (spec 0063 S1), else the error as it is.
 pub fn error_text(family: DeviceFamily, e: &anyhow::Error) -> String {

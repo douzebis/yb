@@ -8,11 +8,10 @@ use clap_complete::engine::{ArgValueCompleter, PathCompleter};
 use std::io::Write as _;
 use std::path::PathBuf;
 use yb_core::orchestrator;
+use yb_core::session::StoreSession;
 use yb_core::{store::Store, Context, SecretOp};
 
-use crate::cli::util::{
-    check_blob_signature, resolve_patterns, ExitStatus, SigVerdict, StatusError,
-};
+use crate::cli::util::{open_session, resolve_patterns, with_pin, SigVerdict};
 use crate::complete::complete_blob_names;
 
 #[derive(Args, Debug)]
@@ -48,10 +47,11 @@ pub struct FetchArgs {
 }
 
 pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
-    let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())?;
-    crate::cli::util::warn_legacy_store(ctx, &store);
+    let mut session = open_session(ctx)?;
+    crate::cli::util::warn_legacy_store(ctx, session.store());
+    let post_quantum = session.store().kind.is_post_quantum();
     // The PIV credentials protect legacy stores only (spec 0024, 0028).
-    if !store.kind.is_post_quantum() {
+    if !post_quantum {
         ctx.enforce_default_policy(SecretOp::Fetch)?;
     }
     // Validate mutually exclusive output flags.
@@ -69,10 +69,8 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
         eprintln!("Warning: --extract is deprecated; saving to files is now the default behavior");
     }
 
-    let all_blobs = orchestrator::list_blobs(&store);
-
     // Resolve patterns to matched blob names.
-    let all_blob_names: Vec<String> = all_blobs.iter().map(|b| b.name.clone()).collect();
+    let all_blob_names: Vec<String> = session.list().into_iter().map(|b| b.name).collect();
     let matched = resolve_patterns(&args.patterns, &all_blob_names, false)?;
 
     // Validate per-match constraints.
@@ -84,29 +82,23 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
     }
 
     if args.no_check {
-        refuse_encrypted(&store, &matched)?;
-        if store.kind.is_post_quantum() {
-            return fetch_checksum_only(ctx, args, &store, &matched);
+        refuse_encrypted(session.store(), &matched)?;
+        if post_quantum {
+            return fetch_checksum_only(ctx, args, &session, &matched);
         }
     }
 
-    if store.kind.is_post_quantum() {
-        return fetch_post_quantum(ctx, args, &store, &matched);
+    if post_quantum {
+        return fetch_from_store(ctx, args, &mut session, &matched);
     }
 
     // Signatures are checked against the slot's certificate (no PIN) before
     // any decryption (spec 0033).
-    let verifying_key = ctx
-        .piv
-        .read_public_key(&ctx.reader, store.store_key_slot)
-        .ok()
-        .map(|pk| p256::ecdsa::VerifyingKey::from(&pk));
-
     // Every match is checked before anything is written, so that a
     // tampered blob among several stops the whole fetch.
     for name in &matched {
-        if let Some(head) = store.find_head(name) {
-            match check_blob_signature(head, &store, verifying_key.as_ref()) {
+        if let Some(verdict) = session.quick_check(name) {
+            match verdict {
                 // A checksum verdict comes from post-quantum stores only
                 // (spec 0028, D5), whose fetch checks the seal.
                 SigVerdict::Verified | SigVerdict::ChecksumOk => {}
@@ -121,7 +113,7 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
                 SigVerdict::Unverifiable => eprintln!(
                     "Warning: blob '{name}' could not be checked: no certificate in slot \
                      0x{:02x}",
-                    store.store_key_slot
+                    session.store().store_key_slot
                 ),
                 SigVerdict::NewerVersion => eprintln!(
                     "Warning: blob '{name}' was signed by a newer version of yb, so its \
@@ -132,7 +124,8 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
     }
 
     for name in &matched {
-        if store
+        if session
+            .store()
             .find_head(name)
             .is_some_and(orchestrator::uses_legacy_encryption)
         {
@@ -142,18 +135,9 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
             );
         }
         // The PIN only for an encrypted blob (spec 0034 G5).
-        let encrypted = store.find_head(name).is_some_and(|h| h.is_encrypted());
-        let pin = if encrypted { ctx.require_pin()? } else { None };
-        let data = orchestrator::fetch_blob(
-            &store,
-            ctx.piv.as_ref(),
-            &ctx.reader,
-            name,
-            pin.as_deref(),
-            ctx.debug,
-        )?
-        .ok_or_else(|| {
-            StatusError::new(ExitStatus::NotFound, format!("blob '{name}' not found"))
+        let no_pin = format!("blob '{name}' is encrypted but no PIN was provided");
+        let data = with_pin(ctx, &mut session, &no_pin, |s, pin| {
+            s.fetch(name, pin, None)
         })?;
         write_output(ctx, args, name, &data)?;
     }
@@ -161,44 +145,46 @@ pub fn run(ctx: &Context, args: &FetchArgs) -> Result<()> {
     Ok(())
 }
 
-/// Fetch from a post-quantum store (spec 0028): every matched blob's
+/// Fetch from a store (not a legacy one, spec 0028): every matched blob's
 /// checksum (no PIN), then its seal and the management key (FIDO2 PIN, one
 /// touch per blob), all before anything is written (invariant 0006).
 #[cfg(not(windows))]
-fn fetch_post_quantum(
+fn fetch_from_store(
     ctx: &Context,
     args: &FetchArgs,
-    store: &Store,
+    session: &mut StoreSession,
     matched: &[String],
 ) -> Result<()> {
-    use yb_core::orchestrator::post_quantum::{quick_check, IntegrityError};
+    use yb_core::orchestrator::post_quantum::IntegrityError;
+    use yb_core::session::PinTries;
     for name in matched {
-        let head = store.find_head(name).ok_or_else(|| {
-            StatusError::new(ExitStatus::NotFound, format!("blob '{name}' not found"))
-        })?;
-        if quick_check(head, store) == SigVerdict::Corrupted {
+        if session.quick_check(name) == Some(SigVerdict::Corrupted) {
             return Err(anyhow::Error::from(IntegrityError::Corrupted(name.clone()))
                 .context("nothing was fetched"));
         }
     }
-    let all_unencrypted = matched
-        .iter()
-        .all(|n| store.find_head(n).is_some_and(|h| !h.is_encrypted()));
-    let session = ctx
-        .post_quantum_session()
-        .map_err(|e| suggest_no_check(e, all_unencrypted, None))?;
-    let descriptor = store.descriptor().expect("a post-quantum store");
-    let protection = session.protection(ctx, descriptor);
+    let all_unencrypted = matched.iter().all(|n| {
+        let head = session.store().find_head(n);
+        head.is_some_and(|h| !h.is_encrypted())
+    });
     let mut fetched = Vec::with_capacity(matched.len());
     for name in matched {
-        let data = orchestrator::fetch_blob_with(store, &protection, name)
-            .map_err(|e| {
-                let retries = session.device.pin_retries().ok();
-                suggest_no_check(e.context("nothing was fetched"), all_unencrypted, retries)
-            })?
-            .ok_or_else(|| {
-                StatusError::new(ExitStatus::NotFound, format!("blob '{name}' not found"))
-            })?;
+        let data = with_pin(ctx, session, "", |s, pin| s.fetch(name, pin, None)).map_err(|e| {
+            let (e, left) = match e.downcast::<PinTries>() {
+                Ok(t) => (t.error, Some(t.left)),
+                Err(e) => (e, None),
+            };
+            // Said once the key was asked for a blob; before, the failure
+            // is the PIN's or the FIDO2 side's.
+            let asked =
+                session.touches_asked() > 0 || ctx.piv.management_key_deactivated(&ctx.reader);
+            let e = if asked {
+                e.context("nothing was fetched")
+            } else {
+                e
+            };
+            suggest_no_check(e, all_unencrypted, left)
+        })?;
         fetched.push((name, data));
     }
     for (name, data) in fetched {
@@ -208,7 +194,7 @@ fn fetch_post_quantum(
 }
 
 #[cfg(windows)]
-fn fetch_post_quantum(_: &Context, _: &FetchArgs, _: &Store, _: &[String]) -> Result<()> {
+fn fetch_from_store(_: &Context, _: &FetchArgs, _: &mut StoreSession, _: &[String]) -> Result<()> {
     bail!("this store is not supported on Windows yet (only legacy stores are)")
 }
 
@@ -226,21 +212,19 @@ fn refuse_encrypted(store: &Store, matched: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `yb fetch --no-check` on a post-quantum store (spec 0044): every
-/// blob's checksum, no FIDO2; all are read before anything is written.
+/// `yb fetch --no-check` on a store (spec 0044): every blob's checksum, no
+/// FIDO2; all are read before anything is written.
 fn fetch_checksum_only(
     ctx: &Context,
     args: &FetchArgs,
-    store: &Store,
+    session: &StoreSession,
     matched: &[String],
 ) -> Result<()> {
     let mut fetched = Vec::with_capacity(matched.len());
     for name in matched {
-        let (data, _) = orchestrator::fetch_unencrypted(store, ctx.piv.as_ref(), &ctx.reader, name)
-            .map_err(|e| e.context("nothing was fetched"))?
-            .ok_or_else(|| {
-                StatusError::new(ExitStatus::NotFound, format!("blob '{name}' not found"))
-            })?;
+        let (data, _) = session
+            .fetch_unencrypted(name)
+            .map_err(|e| e.context("nothing was fetched"))?;
         fetched.push((name, data));
     }
     // Always, even with --quiet: the weakening must not go unnoticed.
@@ -259,7 +243,7 @@ fn fetch_checksum_only(
     Ok(())
 }
 
-/// Add the `--no-check` hint to a post-quantum fetch failure when the
+/// Add the `--no-check` hint to a store's fetch failure when the
 /// FIDO2 side is locked, reset or unreachable, and every blob asked for
 /// is unencrypted (spec 0044 S2).  `retries`: the FIDO2 PIN attempts
 /// left, for a wrong PIN.
@@ -267,7 +251,7 @@ fn fetch_checksum_only(
 fn suggest_no_check(
     err: anyhow::Error,
     all_unencrypted: bool,
-    retries: Option<u32>,
+    retries: Option<u8>,
 ) -> anyhow::Error {
     use yb_core::fido2::Fido2Error;
     let locked = err.chain().any(|e| {

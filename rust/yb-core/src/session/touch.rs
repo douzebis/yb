@@ -9,6 +9,7 @@
 
 use super::{refused, Kind};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a touch is for.
@@ -30,9 +31,10 @@ pub trait TouchObserver {
 
 type Shared = Arc<Mutex<Option<Box<dyn TouchObserver + Send>>>>;
 
-/// The session's observer, if any, shared with its context's callbacks.
+/// The session's observer, if any, shared with its context's callbacks,
+/// and how many touches it asked to confirm.
 #[derive(Clone, Default)]
-pub(super) struct Observer(Shared);
+pub(super) struct Observer(Shared, Arc<AtomicUsize>);
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
@@ -43,7 +45,14 @@ impl Observer {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = observer;
     }
 
+    pub(super) fn confirmations(&self) -> usize {
+        self.1.load(Ordering::Relaxed)
+    }
+
     pub(super) fn waiting(&self, reason: TouchReason) {
+        if reason == TouchReason::Confirm {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
         self.tell(|o| o.waiting(reason));
     }
 

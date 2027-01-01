@@ -210,13 +210,7 @@ fn run(cli: Cli) -> Result<()> {
     });
     if !cli.quiet {
         let family = ctx.family();
-        // One wording per family, in every command (spec 0059 S3).
-        ctx.on_touch = Box::new(move || {
-            if let Some(hint) = cli::text::touch_hint_once(family) {
-                eprintln!("{hint}");
-            }
-            eprintln!("{}", cli::text::touch_prompt(family, None))
-        });
+        ctx.on_touch = Box::new(move || cli::text::announce_touch(family));
     }
     ctx.allow_low_pin_attempts = cli.allow_low_pin_attempts;
     #[cfg(unix)]
@@ -266,7 +260,7 @@ fn run(cli: Cli) -> Result<()> {
 /// (spec 0066 S3.9.2), held for the command's life: alone for the admin
 /// commands, which refuse while a session, a mount or a data command uses
 /// the key; shared for the data commands and `yb fsck`, which refuse while
-/// admin runs.  The mount takes its own, and so does `yb ls` (its session); `yb self-test` holds it only
+/// admin runs.  The mount takes its own, and so do `yb ls` and `yb fetch` (their session); `yb self-test` holds it only
 /// around its own device work.
 #[cfg(unix)]
 fn mount_guard(ctx: &Context, command: &Commands) -> Result<Option<yb_core::runtime::Use>> {
@@ -300,7 +294,7 @@ fn mount_guard(ctx: &Context, command: &Commands) -> Result<Option<yb_core::runt
         Commands::Format(_) | Commands::RotateManagementKey(_) | Commands::ManagementKey(_) => {
             Some(runtime::Use::alone(&device)?)
         }
-        Commands::Fetch(_) | Commands::Store(_) | Commands::Remove(_) | Commands::Fsck(_) => {
+        Commands::Store(_) | Commands::Remove(_) | Commands::Fsck(_) => {
             Some(runtime::Use::shared(&device)?)
         }
         _ => None,

@@ -57,6 +57,7 @@ let
       crane.filterCargoSources path type
       || pkgs.lib.hasSuffix ".yaml" path
       || pkgs.lib.hasSuffix ".tsv" path
+      || pkgs.lib.hasInfix "/tests/expected/" path
       || pkgs.lib.hasSuffix "/README.md" path;
   };
 
