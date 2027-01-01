@@ -128,18 +128,21 @@ fn a_vault_from_listing_to_removal() {
     assert_eq!(vault.verdict(), Verdict::Verified);
     assert!(vault.mtime() > SystemTime::UNIX_EPOCH);
 
-    // Another application saves meanwhile.
-    let mut other = open();
-    other
-        .store("vault", b"version 2", Some(&pin()), &options, None)
-        .unwrap();
-    let late = s.store("vault", b"mine", Some(&pin()), &options, None);
-    assert_eq!(kind(late), ErrorKind::Changed);
-    assert_eq!(
-        s.fetch_unencrypted("vault").unwrap().into_data(),
-        b"version 2"
-    );
-    assert_ne!(s.list()[1].generation(), vault.generation());
+    // Another application saves meanwhile.  (Sessions share a simulated key
+    // on Unix only; yb-core's session_tests check this everywhere.)
+    if cfg!(unix) {
+        let mut other = open();
+        other
+            .store("vault", b"version 2", Some(&pin()), &options, None)
+            .unwrap();
+        let late = s.store("vault", b"mine", Some(&pin()), &options, None);
+        assert_eq!(kind(late), ErrorKind::Changed);
+        assert_eq!(
+            s.fetch_unencrypted("vault").unwrap().into_data(),
+            b"version 2"
+        );
+        assert_ne!(s.list()[1].generation(), vault.generation());
+    }
     s.store("vault", b"mine", Some(&pin()), &options, None)
         .unwrap();
 
