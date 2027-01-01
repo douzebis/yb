@@ -1953,11 +1953,13 @@ Each is a chosen behavior, defined above; none is left open.
 3. Part 3, in this order:
    1. the check of libfido2's lock (S3.13.3): done on 2026-12-31, its
       outcome recorded there;
-   2. the fuzzer prototype with the emulator (S3.13.1): done on
-      2027-01-01, its outcome recorded there; then the test additions of
-      S3.11: the scheduler's
-      hooks, the virtual eToken's lock, the emulator without a serial,
-      the shared `YB_FIXTURE`, the event trace;
+   2. the fuzzer prototype with the emulator (S3.13.1), then the test
+      additions of S3.11: the scheduler and the oracle in
+      `yb_core::test_utils::fuzz`, with the FIDO2 hooks; the virtual
+      eToken's lock; the emulator without a serial; the shared
+      `YB_FIXTURE`; the event trace.  Done on 2027-01-01.  The
+      scheduler's hooks for the turn, the use lock and typing come with
+      their code, in step 3; so do their trace events;
    3. the locks, the runtime directory and the doors (S3.9.2), with the
       changes they need in the same series: the mount and the guided
       format stop keeping a FIDO2 device open, and the admin commands
