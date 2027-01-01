@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -7,6 +7,8 @@
 pub(crate) mod certificate;
 pub mod emulated;
 pub mod family;
+#[cfg(all(unix, feature = "test-fixture"))]
+mod fixture_lock;
 pub mod hardware;
 pub mod lock;
 pub mod mgmt;
@@ -455,15 +457,31 @@ pub fn open_backend() -> Result<std::sync::Arc<dyn PivBackend>> {
         // A virtual eToken's fixture names its family (spec 0054 S13.7).
         let text = std::fs::read_to_string(&path)
             .map_err(|e| anyhow::anyhow!("reading fixture {path:?}: {e}"))?;
-        if let Ok(state) = virtual_etoken::VirtualETokenState::from_yaml(&text) {
+        // The file is shared by every process that names it (spec 0066
+        // S3.11): its lock is the card lock.
+        #[cfg(unix)]
+        let lock = fixture_lock::FixtureLock::new(&path);
+        let piv: std::sync::Arc<dyn PivBackend> = if let Ok(state) =
+            virtual_etoken::VirtualETokenState::from_yaml(&text)
+        {
             // A simulated lock-up beside it (spec 0064 S6).
             let piv = match virtual_etoken::lock_up_from_yaml(&text) {
                 Some(lock_up) => hardware::HardwarePiv::virtual_etoken_with_lock_up(state, lock_up),
                 None => hardware::HardwarePiv::virtual_etoken(state),
             };
-            return Ok(std::sync::Arc::new(piv));
-        }
-        return Ok(std::sync::Arc::new(VirtualPiv::from_fixture(&path)?));
+            #[cfg(unix)]
+            piv.set_scheduler(lock.clone());
+            std::sync::Arc::new(piv)
+        } else {
+            let piv = VirtualPiv::from_fixture_yaml(&text)
+                .map_err(|e| anyhow::anyhow!("fixture {path:?}: {e}"))?;
+            #[cfg(unix)]
+            piv.set_scheduler(lock.clone());
+            std::sync::Arc::new(piv)
+        };
+        #[cfg(unix)]
+        lock.attach(&piv);
+        return Ok(piv);
     }
     Ok(std::sync::Arc::new(hardware::HardwarePiv::new()))
 }

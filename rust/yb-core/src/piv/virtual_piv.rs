@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -23,7 +23,7 @@ use p256::{elliptic_curve::sec1::ToEncodedPoint, PublicKey, SecretKey};
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -195,10 +195,12 @@ struct Fixture {
     identity: FixtureIdentity,
     #[serde(default)]
     credentials: FixtureCredentials,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    slots: HashMap<String, FixtureSlot>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    objects: HashMap<String, String>,
+    // Ordered maps: the same state gives the same file (a shared fixture
+    // is rewritten only when it changed, spec 0066 S3.11).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    slots: BTreeMap<String, FixtureSlot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    objects: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -431,7 +433,7 @@ impl VirtualPiv {
     /// (e.g. `format`) so that subsequent invocations start from that state.
     fn do_save_fixture(&self, path: &Path) -> Result<()> {
         let s = self.state.lock().unwrap();
-        let mut slots = HashMap::new();
+        let mut slots = BTreeMap::new();
         for (slot_byte, key) in &s.key_slots {
             let scalar_bytes = key.secret.to_bytes();
             slots.insert(
@@ -443,7 +445,7 @@ impl VirtualPiv {
                 },
             );
         }
-        let mut objects = HashMap::new();
+        let mut objects = BTreeMap::new();
         for (id, data) in &s.objects {
             objects.insert(format!("0x{id:06x}"), hex::encode(data));
         }

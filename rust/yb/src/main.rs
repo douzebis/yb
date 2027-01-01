@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -246,6 +246,9 @@ fn run(cli: Cli) -> Result<()> {
         Commands::SelfTest(args) => cli::self_test::run(&mut ctx, &args),
     };
 
+    // On Unix the simulated device saves its file at each release of its
+    // card lock, which several processes share (spec 0066 S3.11).
+    #[cfg(not(unix))]
     if let Some(path) = yb_core::fixture_path() {
         ctx.piv.save_fixture(&path)?;
     }

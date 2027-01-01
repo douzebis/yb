@@ -158,9 +158,14 @@ impl HardwarePiv {
         }
         let (unavailable, probed) = match &self.virtual_etoken {
             Some(_) => match &self.sim_lock_up {
-                Some(lock_up) => super::recovery::check_all(&super::recovery::sim::SimOps::new(
-                    Arc::clone(lock_up),
-                )),
+                Some(lock_up) => {
+                    // The simulated token's state changes under its card
+                    // lock, so that a shared fixture saves it.
+                    let _hold = self.virtual_card.connection();
+                    super::recovery::check_all(&super::recovery::sim::SimOps::new(Arc::clone(
+                        lock_up,
+                    )))
+                }
                 None => return Vec::new(),
             },
             #[cfg(target_os = "linux")]
