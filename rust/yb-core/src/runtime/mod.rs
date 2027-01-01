@@ -17,5 +17,5 @@ pub use files::*;
 pub mod turn;
 pub mod use_lock;
 
-pub use turn::{Busy, Turn, Wait};
+pub use turn::{set_default_wait, with_wait, Busy, Turn, Wait};
 pub use use_lock::{InUse, Use};

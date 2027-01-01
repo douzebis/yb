@@ -77,6 +77,10 @@ pub fn yubikeys() -> Result<Vec<DeviceInfo>> {
 pub fn probe_serial(info: &DeviceInfo) -> SerialProbe {
     #[cfg(target_os = "linux")]
     {
+        // Sent to the device: inside the turn (spec 0066 S3.9.2).
+        let Ok(_turn) = crate::runtime::turn::door() else {
+            return SerialProbe::Unknown;
+        };
         let read = super::hid::Hidraw::open(&info.path)
             .and_then(|mut ch| super::hid::read_serial(&mut ch));
         if let Ok(Some(serial)) = read {
@@ -158,6 +162,7 @@ fn open_etoken(device: &PivDevice, piv_etokens: usize) -> Result<Device> {
     let dev = open_etoken_device(device, piv_etokens)?;
     // Its touch requests run as cycles (spec 0063).
     dev.mark_etoken();
+    dev.set_piv_reader(&device.reader);
     Ok(dev)
 }
 

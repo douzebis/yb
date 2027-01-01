@@ -231,7 +231,9 @@ impl Device {
     pub(super) fn touch_request<T>(&self, call: impl Fn() -> Result<T>) -> Result<T> {
         use crate::trace::{event, Event};
         event(Event::TouchStart);
+        self.record_touch(true);
         let result = self.run_touch_request(call);
+        self.record_touch(false);
         event(Event::TouchEnd);
         result
     }

@@ -195,6 +195,13 @@ pub struct Device {
     /// and a mutex, not `Cell`s, so that `Device` stays `RefUnwindSafe`.
     etoken: AtomicBool,
     timing: Mutex<TouchTiming>,
+    /// The turn, held while a real device is open (spec 0066 S3.9.2 rule
+    /// 1); the tests' emulator takes none.  Dropped after the device
+    /// closes.
+    turn: Option<crate::runtime::turn::Ticket>,
+    /// The PIV reader of an eToken, named in the turn's record of a touch
+    /// in progress (spec 0066 S3.9.2).
+    piv_reader: Mutex<Option<String>>,
 }
 
 impl Device {
@@ -219,6 +226,11 @@ impl Device {
 
     fn open_with(path: &str, io: Option<&ffi::FidoDevIo>) -> Result<Self> {
         init()?;
+        // A real device is opened inside the turn (spec 0066 S3.9.2).
+        let turn = match io {
+            None => Some(crate::runtime::turn::door()?),
+            Some(_) => None,
+        };
         let path = CString::new(path)?;
         // SAFETY: the device is allocated, configured before it is opened,
         // and freed on failure (or by Drop).
@@ -243,12 +255,36 @@ impl Device {
                 dev,
                 etoken: AtomicBool::new(false),
                 timing: Mutex::new(TouchTiming::default()),
+                turn,
+                piv_reader: Mutex::new(None),
             })
         }
     }
 
     /// Mark the device as an eToken (spec 0063): its touch requests run as
     /// cycles, and libfido2's backstop timeout is set.
+    /// The PIV reader of this eToken, for the turn's record of a touch.
+    pub(crate) fn set_piv_reader(&self, reader: &str) {
+        *self
+            .piv_reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reader.to_owned());
+    }
+
+    /// Record a touch in progress on this eToken in the turn (`true`), or
+    /// clear it.
+    pub(crate) fn record_touch(&self, pending: bool) {
+        let Some(turn) = &self.turn else { return };
+        let reader = self
+            .piv_reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(reader) = reader {
+            turn.record_touch(pending.then_some(reader.as_str()));
+        }
+    }
+
     pub(crate) fn mark_etoken(&self) {
         self.etoken.store(true, Ordering::Relaxed);
         let ms = self.timing().backstop.as_millis();

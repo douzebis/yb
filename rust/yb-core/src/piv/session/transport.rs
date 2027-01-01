@@ -27,15 +27,21 @@ pub(crate) trait CardTransport: Send {
     fn close(&mut self, reset: bool);
 }
 
-/// A PC/SC connection, holding the card's transaction (spec 0048).
+/// A PC/SC connection, holding the card's transaction (spec 0048) and the
+/// turn (spec 0066 S3.9.2 rule 1), for as long as it is open.
 pub(crate) struct PcscTransport {
     /// The connection; `None` once closed.
     card: Option<pcsc::Card>,
+    /// Released after the connection, when the transport is dropped.
+    _turn: crate::runtime::turn::Ticket,
 }
 
 impl PcscTransport {
-    pub(crate) fn new(card: pcsc::Card) -> Self {
-        Self { card: Some(card) }
+    pub(crate) fn new(card: pcsc::Card, turn: crate::runtime::turn::Ticket) -> Self {
+        Self {
+            card: Some(card),
+            _turn: turn,
+        }
     }
 }
 
@@ -94,8 +100,9 @@ impl PcscSession {
         // Nothing was done yet: connect again (spec 0048).
         let mut attempts = 0;
         loop {
+            let turn = door(reader)?;
             let card = connect_reader_mode(&ctx, reader, mode)?;
-            match Self::with_transport(Box::new(PcscTransport::new(card))) {
+            match Self::with_transport(Box::new(PcscTransport::new(card, turn))) {
                 Ok(session) => return Ok(session),
                 Err(e) if attempts < RESET_RETRIES && is_reset(&e) => attempts += 1,
                 Err(e) => return Err(e),
@@ -252,6 +259,20 @@ pub(crate) const SELECT_PIV_FULL: &[u8] = &[
     0x00, 0xA4, 0x04, 0x00, 0x0B, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00,
     0x00,
 ];
+
+/// The turn at the door of a PC/SC connection to `reader` (spec 0066
+/// S3.9.2 rule 1), before the card lock.  If a holder of the turn died
+/// during a touch on this token, its request is left to end first: PIV
+/// traffic to an eToken during a pending touch locks it up (spec 0063).
+fn door(reader: &str) -> Result<crate::runtime::turn::Ticket> {
+    let turn = crate::runtime::turn::door()?;
+    if let Some(abandoned) = turn.abandoned_touch() {
+        if abandoned.device == reader {
+            std::thread::sleep(abandoned.remaining);
+        }
+    }
+    Ok(turn)
+}
 
 /// Whether `e` is the card's status word `sw`.
 pub(crate) fn is_status(e: &anyhow::Error, sw: u16) -> bool {

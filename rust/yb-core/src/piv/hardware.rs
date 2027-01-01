@@ -169,7 +169,14 @@ impl HardwarePiv {
                 None => return Vec::new(),
             },
             #[cfg(target_os = "linux")]
-            None => super::recovery::check_all(&super::recovery::real::RealOps::default()),
+            None => {
+                // Recovery talks to the tokens: inside the turn (spec 0066
+                // S3.9.2 rule 1).  Without it, no recovery now.
+                let Ok(_turn) = crate::runtime::turn::door() else {
+                    return Vec::new();
+                };
+                super::recovery::check_all(&super::recovery::real::RealOps::default())
+            }
             #[cfg(not(target_os = "linux"))]
             None => return Vec::new(),
         };
@@ -876,24 +883,35 @@ fn flash_loop(reader: &str, on_ms: u64, off_ms: u64, stop: &AtomicBool) {
     let on_ticks = (on_ms / 10).max(1);
     let off_ticks = (off_ms / 10).max(1);
 
-    // Initial connect before the loop.
-    // Use Exclusive mode so UnpowerCard takes effect immediately with no
-    // other holders keeping the card powered.
-    let mut card = match ctx.connect(
-        &reader_cstr,
-        pcsc::ShareMode::Exclusive,
-        pcsc::Protocols::ANY,
-    ) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-
     loop {
         if stop.load(Ordering::Relaxed) {
-            // Unpower before exiting so the LED goes dark immediately.
-            let _ = card.disconnect(pcsc::Disposition::UnpowerCard);
             return;
         }
+        // One blink per turn (spec 0066 S3.9.2): skipped while another
+        // program has it.
+        let turn = match crate::runtime::turn::door_now() {
+            Ok(Some(turn)) => turn,
+            Ok(None) => {
+                for _ in 0..(on_ticks + off_ticks) {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                continue;
+            }
+            Err(_) => return,
+        };
+        // Exclusive mode, so UnpowerCard takes effect immediately with no
+        // other holders keeping the card powered.
+        let card = match ctx.connect(
+            &reader_cstr,
+            pcsc::ShareMode::Exclusive,
+            pcsc::Protocols::ANY,
+        ) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
         // SELECT PIV → LED on.
         if card.transmit(SELECT_PIV, &mut buf).is_err() {
             return;
@@ -911,6 +929,7 @@ fn flash_loop(reader: &str, on_ms: u64, off_ms: u64, stop: &AtomicBool) {
         if card.disconnect(pcsc::Disposition::UnpowerCard).is_err() {
             return;
         }
+        drop(turn);
         // Off-period — check stop flag every 10 ms.
         for _ in 0..off_ticks {
             if stop.load(Ordering::Relaxed) {
@@ -918,15 +937,6 @@ fn flash_loop(reader: &str, on_ms: u64, off_ms: u64, stop: &AtomicBool) {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        // Reconnect — power-up transient is absorbed into the next on-period.
-        card = match ctx.connect(
-            &reader_cstr,
-            pcsc::ShareMode::Exclusive,
-            pcsc::Protocols::ANY,
-        ) {
-            Ok(c) => c,
-            Err(_) => return,
-        };
     }
 }
 
@@ -943,11 +953,16 @@ fn etoken_flash_loop(reader: &str, stop: &AtomicBool) {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(mut session) = PcscSession::open(reader) else {
-            return;
-        };
-        let _ = session.transmit_raw(&GET_EMPTY);
-        drop(session);
+        // One blink per turn, skipped while another program has it (spec
+        // 0066 S3.9.2).
+        use crate::runtime::turn::{with_wait, Busy, Wait};
+        match with_wait(Wait::Never, None, || PcscSession::open(reader)) {
+            Ok(mut session) => {
+                let _ = session.transmit_raw(&GET_EMPTY);
+            }
+            Err(e) if e.downcast_ref::<Busy>() == Some(&Busy::Turn) => {}
+            Err(_) => return,
+        }
         for _ in 0..25 {
             if stop.load(Ordering::Relaxed) {
                 return;

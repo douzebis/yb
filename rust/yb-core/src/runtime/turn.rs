@@ -10,7 +10,8 @@
 //! Each taker opens the file itself, so the lock of one descriptor
 //! excludes the others inside one process too: one mechanism for threads
 //! and processes.  It is reentrant for the thread that holds it; [`Turn`]
-//! is not `Send`.  A taker polls every 10 ms, so that it can look at its
+//! is not `Send` (a connection keeps a `Send` ticket of its thread's
+//! turn).  A taker polls every 10 ms, so that it can look at its
 //! token and its bound; after taking the lock, it checks that the path
 //! still names the file it locked.  The kernel releases the lock when its
 //! holder dies.
@@ -30,7 +31,10 @@
 use crate::cancel::{Cancel, Canceled};
 use crate::trace::{event, Event};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 /// A library call's or a mount operation's bound on waiting for the turn
@@ -116,7 +120,14 @@ pub struct AbandonedTouch {
 
 /// The turn, held until dropped.  Reentrant per thread; not `Send`.
 pub struct Turn {
+    ticket: Ticket,
     _not_send: PhantomData<*const ()>,
+}
+
+/// A hold on the turn by the thread that took it, which a connection or a
+/// FIDO2 device keeps while open (so it is `Send`); released when dropped.
+pub(crate) struct Ticket {
+    owner: ThreadId,
 }
 
 struct Held {
@@ -125,9 +136,66 @@ struct Held {
     abandoned: Option<AbandonedTouch>,
 }
 
+/// Who holds the turn in this process, by thread.
+fn holders() -> MutexGuard<'static, HashMap<ThreadId, Held>> {
+    static HOLDERS: OnceLock<Mutex<HashMap<ThreadId, Held>>> = OnceLock::new();
+    HOLDERS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 thread_local! {
-    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
     static LAST_RELEASE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// How this thread's doors wait, when a caller says ([`with_wait`]).
+    static SCOPED: RefCell<Option<(Wait, Option<Cancel>)>> = const { RefCell::new(None) };
+}
+
+/// How doors wait when no caller says: a library's bound, until a yb
+/// command sets [`Wait::Unbounded`] ([`set_default_wait`]).
+static DEFAULT_WAIT: Mutex<Wait> = Mutex::new(Wait::Bounded(BOUND));
+
+/// How yb-core's doors wait for the turn in this process when no caller
+/// says otherwise: yb's commands wait without bound (spec 0066 S3.8).
+pub fn set_default_wait(wait: Wait) {
+    *DEFAULT_WAIT.lock().unwrap_or_else(PoisonError::into_inner) = wait;
+}
+
+/// Run `f` with this thread's doors waiting as `wait` says, with `cancel`
+/// (a mount's operation: bounded; its start-up: as a yb command).
+pub fn with_wait<T>(wait: Wait, cancel: Option<&Cancel>, f: impl FnOnce() -> T) -> T {
+    let before = SCOPED.with(|s| s.replace(Some((wait, cancel.cloned()))));
+    struct Restore(Option<(Wait, Option<Cancel>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            SCOPED.with(|s| *s.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(before);
+    f()
+}
+
+/// The turn at one of yb-core's doors to a device (spec 0066 S3.9.2 rule
+/// 1), waiting as this thread's caller says, else as the process's
+/// default.  Reentrant: a thread that holds the turn goes on.
+pub(crate) fn door() -> anyhow::Result<Ticket> {
+    let (wait, cancel) = SCOPED.with(|s| s.borrow().clone()).unwrap_or_else(|| {
+        (
+            *DEFAULT_WAIT.lock().unwrap_or_else(PoisonError::into_inner),
+            None,
+        )
+    });
+    Ticket::take(wait, cancel.as_ref())
+}
+
+/// The turn at a door that never waits (a blink): `None` when it is taken.
+pub(crate) fn door_now() -> anyhow::Result<Option<Ticket>> {
+    match Ticket::take(Wait::Never, None) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.downcast_ref::<Busy>() == Some(&Busy::Turn) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 impl Turn {
@@ -135,117 +203,126 @@ impl Turn {
     /// [`Canceled`], or the runtime directory's
     /// [`Unavailable`](super::Unavailable).
     pub fn take(wait: Wait, cancel: Option<&Cancel>) -> anyhow::Result<Turn> {
-        let reentered = HELD.with(|h| {
-            h.borrow_mut().as_mut().map(|held| {
-                held.depth += 1;
-            })
-        });
-        if reentered.is_some() {
-            return Ok(Turn {
-                _not_send: PhantomData,
-            });
-        }
-        Cancel::check(cancel)?;
-        let start = Instant::now();
-        let (lock, abandoned) = crate::piv::lock::waiting(|| Self::acquire(wait, cancel, start))?;
-        event(Event::TurnTaken);
-        HELD.with(|h| {
-            *h.borrow_mut() = Some(Held {
-                depth: 1,
-                lock,
-                abandoned,
-            })
-        });
         Ok(Turn {
+            ticket: Ticket::take(wait, cancel)?,
             _not_send: PhantomData,
         })
     }
 
-    fn acquire(
-        wait: Wait,
-        cancel: Option<&Cancel>,
-        start: Instant,
-    ) -> anyhow::Result<(imp::Locked, Option<AbandonedTouch>)> {
-        let mut lock = imp::Lock::open()?;
-        // Hand-over: a program that just had the turn lets waiters in.
-        let recent = LAST_RELEASE
-            .with(Cell::get)
-            .is_some_and(|t| t.elapsed() < RECENT);
-        if recent && wait != Wait::Never && imp::anyone_waiting()? {
-            std::thread::sleep(2 * POLL);
-        }
-        let mut mark = None;
-        loop {
-            match lock.try_take()? {
-                imp::Try::Taken(locked) => {
-                    drop(mark);
-                    let abandoned = locked.abandoned_touch();
-                    return Ok((locked, abandoned));
-                }
-                imp::Try::Busy(same) => lock = same,
-            }
-            if wait == Wait::Never {
-                return Err(Busy::Turn.into());
-            }
-            if mark.is_none() {
-                mark = imp::mark_waiting();
-            }
-            if Cancel::check(cancel).is_err() {
-                return Err(Canceled.into());
-            }
-            if let Wait::Bounded(bound) = wait {
-                if start.elapsed() >= bound {
-                    return Err(Busy::Turn.into());
-                }
-            }
-            std::thread::sleep(POLL);
-        }
-    }
-
     /// Whether the calling thread holds the turn.
     pub fn held() -> bool {
-        HELD.with(|h| h.borrow().is_some())
+        holders().contains_key(&std::thread::current().id())
     }
 
     /// A touch left pending by a holder that died, still within its 30 s,
     /// as found when this turn was taken.
     pub fn abandoned_touch(&self) -> Option<AbandonedTouch> {
-        HELD.with(|h| h.borrow().as_ref().and_then(|held| held.abandoned.clone()))
+        self.ticket.abandoned_touch()
     }
 
-    /// Record that this holder waits for a touch on `device` (its name in
-    /// the runtime directory), until [`touch_ended`](Self::touch_ended).
+    /// Record that this holder waits for a touch on `device` (its PIV
+    /// reader), until [`touch_ended`](Self::touch_ended).
     pub fn touch_started(&self, device: &str) {
-        HELD.with(|h| {
-            if let Some(held) = h.borrow_mut().as_mut() {
-                held.lock.record_touch(Some(device));
-            }
-        });
+        self.ticket.record_touch(Some(device));
     }
 
     /// The touch recorded by [`touch_started`](Self::touch_started) ended.
     pub fn touch_ended(&self) {
-        HELD.with(|h| {
-            if let Some(held) = h.borrow_mut().as_mut() {
-                held.lock.record_touch(None);
-            }
-        });
+        self.ticket.record_touch(None);
     }
 }
 
-impl Drop for Turn {
+impl Ticket {
+    pub(crate) fn take(wait: Wait, cancel: Option<&Cancel>) -> anyhow::Result<Ticket> {
+        let owner = std::thread::current().id();
+        if let Some(held) = holders().get_mut(&owner) {
+            held.depth += 1;
+            return Ok(Ticket { owner });
+        }
+        Cancel::check(cancel)?;
+        let start = Instant::now();
+        let (lock, abandoned) = crate::piv::lock::waiting(|| acquire(wait, cancel, start))?;
+        event(Event::TurnTaken);
+        holders().insert(
+            owner,
+            Held {
+                depth: 1,
+                lock,
+                abandoned,
+            },
+        );
+        Ok(Ticket { owner })
+    }
+
+    pub(crate) fn abandoned_touch(&self) -> Option<AbandonedTouch> {
+        holders()
+            .get(&self.owner)
+            .and_then(|held| held.abandoned.clone())
+    }
+
+    pub(crate) fn record_touch(&self, device: Option<&str>) {
+        if let Some(held) = holders().get_mut(&self.owner) {
+            held.lock.record_touch(device);
+        }
+    }
+}
+
+impl Drop for Ticket {
     fn drop(&mut self) {
-        HELD.with(|h| {
-            let mut h = h.borrow_mut();
-            let Some(held) = h.as_mut() else { return };
-            held.depth -= 1;
-            if held.depth == 0 {
-                // "Released" is written before the lock is released.
-                event(Event::TurnReleased);
-                *h = None;
+        let mut holders = holders();
+        let Some(held) = holders.get_mut(&self.owner) else {
+            return;
+        };
+        held.depth -= 1;
+        if held.depth == 0 {
+            // "Released" is written before the lock is released.
+            event(Event::TurnReleased);
+            holders.remove(&self.owner);
+            if std::thread::current().id() == self.owner {
                 LAST_RELEASE.with(|t| t.set(Some(Instant::now())));
             }
-        });
+        }
+    }
+}
+
+fn acquire(
+    wait: Wait,
+    cancel: Option<&Cancel>,
+    start: Instant,
+) -> anyhow::Result<(imp::Locked, Option<AbandonedTouch>)> {
+    let mut lock = imp::Lock::open()?;
+    // Hand-over: a program that just had the turn lets waiters in.
+    let recent = LAST_RELEASE
+        .with(Cell::get)
+        .is_some_and(|t| t.elapsed() < RECENT);
+    if recent && wait != Wait::Never && imp::anyone_waiting()? {
+        std::thread::sleep(2 * POLL);
+    }
+    let mut mark = None;
+    loop {
+        match lock.try_take()? {
+            imp::Try::Taken(locked) => {
+                drop(mark);
+                let abandoned = locked.abandoned_touch();
+                return Ok((locked, abandoned));
+            }
+            imp::Try::Busy(same) => lock = same,
+        }
+        if wait == Wait::Never {
+            return Err(Busy::Turn.into());
+        }
+        if mark.is_none() {
+            mark = imp::mark_waiting();
+        }
+        if Cancel::check(cancel).is_err() {
+            return Err(Canceled.into());
+        }
+        if let Wait::Bounded(bound) = wait {
+            if start.elapsed() >= bound {
+                return Err(Busy::Turn.into());
+            }
+        }
+        std::thread::sleep(POLL);
     }
 }
 

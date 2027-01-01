@@ -92,6 +92,9 @@ fn main() {
     if !matches!(cli.command, Commands::Mount(_)) {
         signals::install();
     }
+    // A yb command waits for its turn without bound, with its notice
+    // (spec 0066 S3.8); a script bounds it with `timeout`.
+    yb_core::runtime::set_default_wait(yb_core::runtime::Wait::Unbounded);
     // Another program holding the YubiKey makes yb wait (spec 0048).
     if !cli.quiet {
         yb_core::piv::set_wait_notice(|| {

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -10,8 +10,11 @@ use std::sync::Arc;
 use yb_core::{orchestrator, piv::hardware::HardwarePiv, store::Store, DeviceInfo, PivBackend};
 
 /// The PIV backend, as for commands (`yb_core::open_backend`); real
-/// YubiKeys if a simulated one cannot be loaded.
+/// YubiKeys if a simulated one cannot be loaded.  Completion never waits
+/// for another program: while one has the turn, it offers nothing (spec
+/// 0066 S3.9.2).
 fn make_piv() -> Arc<dyn PivBackend> {
+    yb_core::runtime::set_default_wait(yb_core::runtime::Wait::Never);
     yb_core::open_backend().unwrap_or_else(|_| Arc::new(HardwarePiv::new()))
 }
 
