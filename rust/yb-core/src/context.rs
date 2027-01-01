@@ -905,11 +905,13 @@ fn select_device(
         Option<(DeviceInfo, Option<Box<dyn crate::piv::FlashHandle>>)>,
     >,
 ) -> Result<(DeviceInfo, String, Option<Box<dyn crate::piv::FlashHandle>>)> {
+    use crate::session::Kind;
     if let Some(s) = serial {
         if let Some((family, _)) = s.split_once('/') {
             if crate::piv::DeviceFamily::from_id(family).is_none() {
                 return Err(YbError::new(format!("unknown device family `{family}`"))
                     .fix("use yubikey/<serial> or etoken/<serial>, or the serial alone")
+                    .kind(Kind::InvalidArgument)
                     .into());
             }
         }
@@ -921,6 +923,7 @@ fn select_device(
                     "no connected security key has the requested serial number",
                 )
                 .fix("`yb list-readers` lists the connected security keys")
+                .kind(Kind::NoDevice)
                 .into());
             }
             [d] => *d,
@@ -947,6 +950,7 @@ fn select_device(
                 } else {
                     "select the device with --reader"
                 })
+                .kind(Kind::SeveralDevices)
                 .into());
             }
         };
@@ -957,6 +961,7 @@ fn select_device(
         let dev = devices.iter().find(|d| d.reader == r).ok_or_else(|| {
             YbError::new("no security key on the requested reader")
                 .fix("`yb list-readers` lists the readers")
+                .kind(Kind::NoDevice)
         })?;
         return Ok((dev.clone(), r.to_owned(), None));
     }
@@ -1040,6 +1045,12 @@ mod tests {
             format!("{:#}", pick("nfc/12345678").err().unwrap()).contains("unknown device family")
         );
         assert!(pick("etoken/99999999").is_err());
+        // Their kinds, for the library (spec 0066 S3.10).
+        use crate::session::{kind_of, Kind};
+        let kind = |s: &str| kind_of(&pick(s).err().unwrap()).0;
+        assert_eq!(kind("12345678"), Kind::SeveralDevices);
+        assert_eq!(kind("nfc/12345678"), Kind::InvalidArgument);
+        assert_eq!(kind("etoken/99999999"), Kind::NoDevice);
     }
 
     /// `YB_SKIP_DEFAULT_CHECK` disables detection in both constructors

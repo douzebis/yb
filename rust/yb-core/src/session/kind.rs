@@ -7,7 +7,7 @@
 //! statuses.  Numbers 1 to 21 are ABI 3's; 22 to 26 are new.
 
 use crate::cancel::Canceled;
-use crate::errors::{CardError, PcscCode};
+use crate::errors::{CardError, PcscCode, YbError};
 use crate::orchestrator::{BlobChanged, NoPinFetchError, StoreFormattedAgain};
 use crate::runtime::{Busy, InUse, Unavailable};
 
@@ -147,6 +147,9 @@ pub fn kind_of(e: &anyhow::Error) -> (Kind, Option<u8>) {
     for cause in e.chain() {
         if let Some(r) = cause.downcast_ref::<Refused>() {
             return (r.kind, None);
+        }
+        if let Some(kind) = cause.downcast_ref::<YbError>().and_then(|e| e.kind) {
+            return (kind, None);
         }
         if cause.downcast_ref::<Canceled>().is_some() {
             return (Kind::Canceled, None);

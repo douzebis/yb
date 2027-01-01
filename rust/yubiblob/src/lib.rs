@@ -26,6 +26,9 @@
 //! - a panic never crosses the interface: it becomes
 //!   `YUBIBLOB_ERR_INTERNAL`.
 
+/// The Rust API; it becomes the crate's root with C ABI 4 (spec 0066 S3.6).
+pub mod api;
+
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt;

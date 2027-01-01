@@ -208,6 +208,9 @@ pub struct YbError {
     pub what: String,
     pub why: Option<String>,
     pub fix: Option<String>,
+    /// What kind of failure it is, when it has one of its own (spec 0066
+    /// S3.10); else the session layer's `Internal`.
+    pub kind: Option<crate::session::Kind>,
 }
 
 impl YbError {
@@ -216,7 +219,13 @@ impl YbError {
             what: what.into(),
             why: None,
             fix: None,
+            kind: None,
         }
+    }
+
+    pub fn kind(mut self, kind: crate::session::Kind) -> Self {
+        self.kind = Some(kind);
+        self
     }
 
     pub fn why(mut self, why: impl Into<String>) -> Self {
