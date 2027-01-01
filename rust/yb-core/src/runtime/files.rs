@@ -49,27 +49,7 @@ pub fn device_name(family: DeviceFamily, serial: &str) -> String {
     format!("{family}-{serial}")
 }
 
-/// yb's runtime directory is missing and can't be made safe: no device
-/// call that needs a lock can run (spec 0066 S3.9.2).  The message names
-/// the path, never a device.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unavailable {
-    pub path: PathBuf,
-    pub reason: String,
-}
-
-impl std::fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "yb's runtime directory {} can't be used: {}",
-            self.path.display(),
-            self.reason
-        )
-    }
-}
-
-impl std::error::Error for Unavailable {}
+use super::Unavailable;
 
 /// What the rules of [`runtime_dir`] look at.
 #[derive(Debug, Clone, Default)]

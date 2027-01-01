@@ -17,6 +17,30 @@ pub use files::*;
 pub mod turn;
 pub mod use_lock;
 
+use std::path::PathBuf;
+
+/// yb's runtime directory is missing and can't be made safe: no device
+/// call that needs a lock can run (spec 0066 S3.9.2).  The message names
+/// the path, never a device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unavailable {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "yb's runtime directory {} can't be used: {}",
+            self.path.display(),
+            self.reason
+        )
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
 pub use turn::{set_default_wait, with_wait, Busy, Turn, Wait};
 
 /// The variable by which a test build's processes on a simulated device
