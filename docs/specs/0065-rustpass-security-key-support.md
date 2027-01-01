@@ -383,6 +383,12 @@ clippy --all-targets -- -D warnings` on its own:
 6. **Creating and Save As** (B8).
 7. **CLI** (B9).
 
+**State (2027-01-01):** the seven steps are committed on a local branch,
+tried by hand on YubiKey 23028855 (open, save, save again without a
+touch, cancel).  Left: B3's way around a locked key for a KDBX 3.1 vault,
+changing the master password of a vault on a key, the document (B12), a
+build and a trial on macOS, and a trial on an eToken.
+
 Steps 1 to 3 add no dependency and no feature.  Whether 2 and 3 apply to
 files is Laurent's call; in the fork they apply only to locations that
 ask for them, so file behavior is unchanged.
