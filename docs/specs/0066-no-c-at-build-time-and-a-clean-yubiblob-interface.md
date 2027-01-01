@@ -1630,6 +1630,29 @@ separate scheme.
   of libfido2, and libfido2's paths are covered by the end-to-end runs
   (S3.13.3).  Either way the spec's guarantees are checked; the choice is
   recorded here.
+
+  **Outcome (2027-01-01): libfido2 stays in the fuzzer.**  The prototype,
+  `yb-fido2-emulator/tests/touch_scheduler_prototype.rs`, replays each of
+  12 seeds twice with the same trace and the same answers (two clients
+  fetching with a touch, one listing; three runs, no difference):
+  - one emulator for every client: the emulator's server, in process,
+    which serves one connection at a time, as one device does;
+  - the clients' libfido2 talks to it through I/O functions that are the
+    FIDO2 hooks.  Each report written is a switching point.  A read finds
+    the reply, the request pending for a touch (the client then leaves
+    the running set), or the device serving another client (the client
+    waits until that connection closes);
+  - a pending touch is held (`Touch::Never`).  The scheduler ends it at a
+    seeded step with a touch, the token's timeout, or `cancel_touch`,
+    waits until the emulator has answered, and resumes the client alone;
+  - reads are not switching points: how many keepalives a held request
+    gets depends on time, and so does the number of reads.
+
+  The seeds reached a PIV client running during another's touch, a client
+  waiting for the device, and the three endings; a fetch succeeded
+  exactly when its touch was given.  The one wall-clock wait left is the
+  cancel's hold (500 ms, `touch.rs`), which makes cancels slow, not
+  nondeterministic; the extended fuzzer shortens it in test builds.
 - **The scheduler decides more.**  Today it decides at each card command
   and each request for the card lock.  Added, as provided methods of
   `CardScheduler` (a test installs the scheduler, as it does for the card
@@ -1930,8 +1953,9 @@ Each is a chosen behavior, defined above; none is left open.
 3. Part 3, in this order:
    1. the check of libfido2's lock (S3.13.3): done on 2026-12-31, its
       outcome recorded there;
-   2. the fuzzer prototype with the emulator (S3.13.1), its outcome
-      recorded here; then the test additions of S3.11: the scheduler's
+   2. the fuzzer prototype with the emulator (S3.13.1): done on
+      2027-01-01, its outcome recorded there; then the test additions of
+      S3.11: the scheduler's
       hooks, the virtual eToken's lock, the emulator without a serial,
       the shared `YB_FIXTURE`, the event trace;
    3. the locks, the runtime directory and the doors (S3.9.2), with the
