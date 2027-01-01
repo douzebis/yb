@@ -1996,6 +1996,8 @@ Each is a chosen behavior, defined above; none is left open.
 `serde_yaml`, deprecated by its author, comes with yb-core into every
 application, and only serves the simulated devices.  It becomes part of
 their feature.
+`yubiblob`'s messages start with "Error: " and are laid out for a
+terminal, which reads badly in a window: they become plain sentences.
 
 Each part is its own commit series, with local CI green, and GitHub CI
 green before the next part is pushed.  One release takes all three: yb
