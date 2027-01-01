@@ -35,6 +35,7 @@
 //! agreement is performed on-card via the PIV GENERAL AUTHENTICATE command.
 
 pub mod auxiliaries;
+pub mod cancel;
 pub mod crypto;
 
 pub mod context;
@@ -51,13 +52,13 @@ pub mod pcsc;
 pub mod piv;
 pub mod policy;
 pub mod report;
-// The host-side files of a security key (spec 0062): Unix only.
-#[cfg(unix)]
+// yb's runtime directory, its locks and files (spec 0062, spec 0066).
 pub mod runtime;
 pub mod store;
 pub(crate) mod sys;
 pub mod trace;
 
+pub use cancel::Cancel;
 pub use context::{
     parse_ec_public_key_from_cert_der, Context, ContextOptions, DevicePicker, KeySource,
     OutputOptions, PrintedRepair, Repairs, SlotKeyCheck,

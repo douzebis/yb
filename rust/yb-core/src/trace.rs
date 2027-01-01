@@ -35,6 +35,16 @@ pub enum Event {
     TouchStart,
     /// It ended, however it ended.
     TouchEnd,
+    /// The turn taken (written after taking it).
+    TurnTaken,
+    /// The turn released (written before releasing it).
+    TurnReleased,
+    /// The use lock taken shared (a session, a mount, a data command).
+    UseShared,
+    /// The use lock taken alone (admin).
+    UseAlone,
+    /// The use lock released.
+    UseReleased,
 }
 
 impl Event {
@@ -46,6 +56,11 @@ impl Event {
             Event::Fido2Close => "fido2.close",
             Event::TouchStart => "touch.start",
             Event::TouchEnd => "touch.end",
+            Event::TurnTaken => "turn.taken",
+            Event::TurnReleased => "turn.released",
+            Event::UseShared => "use.shared",
+            Event::UseAlone => "use.alone",
+            Event::UseReleased => "use.released",
         }
     }
 }
