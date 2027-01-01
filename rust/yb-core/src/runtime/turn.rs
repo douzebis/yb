@@ -141,7 +141,7 @@ struct Held {
 /// A test's scheduler, which orders the turn instead of its file.
 static TEST_HOOK: Mutex<Option<Arc<dyn CardScheduler>>> = Mutex::new(None);
 
-fn test_hook() -> Option<Arc<dyn CardScheduler>> {
+pub(crate) fn test_hook() -> Option<Arc<dyn CardScheduler>> {
     TEST_HOOK
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

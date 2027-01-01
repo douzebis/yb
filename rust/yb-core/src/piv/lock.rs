@@ -71,6 +71,17 @@ pub trait CardScheduler: Send + Sync {
     fn turn_lock(&self) {}
     /// The turn given up.
     fn turn_unlock(&self) {}
+    /// The use lock of `device` asked for, shared or `alone`, when the
+    /// scheduler is the turn's test hook: never waited for, refused at
+    /// once (`InUse` for admin, `Busy::Admin` for a user).
+    fn use_take(&self, device: &str, alone: bool) -> Result<()> {
+        let _ = (device, alone);
+        Ok(())
+    }
+    /// The use lock given up.
+    fn use_release(&self, device: &str, alone: bool) {
+        let _ = (device, alone);
+    }
 }
 
 /// The default [`CardScheduler`]: a re-entrant lock per thread, the

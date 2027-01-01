@@ -107,6 +107,11 @@ struct State {
     /// Whether the clients take the turn (the scheduler is its hook):
     /// then every exchange must be the holder's.
     turn_used: bool,
+    /// The use lock, by device: its shared holders, its admin.
+    uses: BTreeMap<String, (usize, Option<usize>)>,
+    /// Whether the use lock refuses anyone (off: a test that the checks
+    /// can fail).
+    use_on: bool,
     /// Guarantees seen broken, in order (spec 0066 S3.13.1).
     violations: Vec<String>,
     /// What happened, in order: the same for the same seed.
@@ -166,6 +171,8 @@ impl Scheduler {
                 turn_blocked: BTreeSet::new(),
                 turn_on: true,
                 turn_used: false,
+                uses: BTreeMap::new(),
+                use_on: true,
                 violations: Vec::new(),
                 trace: Vec::new(),
             }),
@@ -278,9 +285,38 @@ impl Scheduler {
         s.turn_on = on;
     }
 
-    /// The guarantees seen broken so far (invariants 0027 and 0036).
+    /// The guarantees seen broken so far (invariants 0027, 0036, 0037).
     pub fn violations(&self) -> Vec<String> {
         self.state().violations.clone()
+    }
+
+    /// `on` false: the use lock refuses nobody, a test that the checks can
+    /// fail.
+    pub fn use_lock(&self, on: bool) {
+        self.state().use_on = on;
+    }
+
+    /// Client `c` lets others run for `steps` switching points (a client
+    /// that does something else meanwhile).
+    pub fn idle(&self, c: usize, steps: usize) {
+        let mut s = self.state();
+        for _ in 0..steps {
+            s = self.yield_turn(s, c);
+        }
+    }
+
+    /// Client `c` waits for the user's typing (a PIN prompt) for `steps`
+    /// switching points: it must hold no turn meanwhile (invariant 0036).
+    pub fn typing(&self, c: usize, steps: usize) {
+        let mut s = self.state();
+        s.trace.push(format!("{c}: typing"));
+        if s.turn_owner == Some(c) {
+            let v = format!("{c}: typing while holding the turn (invariant 0036)");
+            s.violations.push(v);
+        }
+        for _ in 0..steps {
+            s = self.yield_turn(s, c);
+        }
     }
 
     /// Client `c` sends something to a device: check the guarantees.
@@ -293,6 +329,14 @@ impl Scheduler {
         }
         if s.turn_used && s.turn_owner != Some(c) {
             let v = format!("{c}: {what} outside the turn (invariant 0036)");
+            s.violations.push(v);
+        }
+        let beside = s
+            .uses
+            .values()
+            .any(|(shared, admin)| *admin == Some(c) && *shared > 0);
+        if beside {
+            let v = format!("{c}: admin {what} beside a session (invariant 0037)");
             s.violations.push(v);
         }
     }
@@ -411,6 +455,45 @@ impl CardScheduler for Scheduler {
             s.turn_blocked.insert(c);
             self.schedule(&mut s);
             s = self.wait_turn(s, c);
+        }
+    }
+
+    fn use_take(&self, device: &str, alone: bool) -> anyhow::Result<()> {
+        let Some(c) = me() else { return Ok(()) };
+        let mut s = self.state();
+        let on = s.use_on;
+        let entry = s.uses.entry(device.to_owned()).or_insert((0, None));
+        if alone {
+            if on && (entry.0 > 0 || entry.1.is_some()) {
+                s.trace.push(format!("{c}: admin refused"));
+                return Err(crate::runtime::InUse { mount_point: None }.into());
+            }
+            entry.1 = Some(c);
+        } else {
+            if on && entry.1.is_some() {
+                s.trace.push(format!("{c}: use refused"));
+                return Err(crate::runtime::Busy::Admin.into());
+            }
+            entry.0 += 1;
+        }
+        s.trace.push(format!(
+            "{c}: use {}",
+            if alone { "alone" } else { "shared" }
+        ));
+        Ok(())
+    }
+
+    fn use_release(&self, device: &str, alone: bool) {
+        let Some(c) = me() else { return };
+        let mut s = self.state();
+        if let Some(entry) = s.uses.get_mut(device) {
+            if alone {
+                if entry.1 == Some(c) {
+                    entry.1 = None;
+                }
+            } else {
+                entry.0 = entry.0.saturating_sub(1);
+            }
         }
     }
 

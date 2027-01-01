@@ -329,7 +329,7 @@ impl StoreSession {
         #[cfg(unix)]
         let (use_lock, device) = {
             let device = crate::runtime::device_name(ctx.family(), &ctx.device.serial);
-            let lock = if locks {
+            let lock = if locks || crate::runtime::turn::test_hook_installed() {
                 Some(Use::shared(&device)?)
             } else {
                 None

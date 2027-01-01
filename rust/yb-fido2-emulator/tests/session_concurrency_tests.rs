@@ -17,8 +17,9 @@ use yb_core::fido2::socket::{set_io_hooks, SOCKET_ENV, SOCKET_IO};
 use yb_core::fido2::Device;
 use yb_core::orchestrator::post_quantum::create_post_quantum_store;
 use yb_core::piv::lock::ThreadLock;
-use yb_core::piv::{MgmtAlgo, PivBackend, VirtualPiv};
+use yb_core::piv::{DeviceFamily, MgmtAlgo, PivBackend, VirtualPiv};
 use yb_core::runtime::turn::set_test_hook;
+use yb_core::runtime::{device_name, Turn, Use};
 use yb_core::session::{kind_of, PutOptions, SessionOptions, StoreSession};
 use yb_core::test_utils::fuzz::{Ending, HeldTouches, Scheduler};
 use yb_fido2_emulator::server::Server;
@@ -124,35 +125,39 @@ struct Run {
     answers: Vec<Vec<String>>,
 }
 
+/// What a seed runs with.
+#[derive(Clone, Copy)]
+struct Config {
+    turn: bool,
+    use_lock: bool,
+    crash: f64,
+}
+
+const ON: Config = Config {
+    turn: true,
+    use_lock: true,
+    crash: 0.002,
+};
+
 /// One seed: two clients fetch "a" (a touch each time), one refreshes
-/// (PIV only); with the turn, or without it.
-fn run(setup: &Setup, seed: u64, turn: bool) -> Run {
-    const CLIENTS: usize = 3;
+/// (PIV only), one is a yb command that asks the PIN after
+/// `PinRequired`, one is admin on the key.
+fn run(setup: &Setup, seed: u64, config: Config) -> Run {
+    const CLIENTS: usize = 5;
     let touches = Arc::new(ServerTouches(Arc::clone(&setup.server)));
-    let sched = Scheduler::with_touches(seed, CLIENTS, 0.0, true, touches);
-    sched.use_turn(turn);
+    let sched = Scheduler::with_touches(seed, CLIENTS, config.crash, true, touches);
+    sched.use_turn(config.turn);
+    sched.use_lock(config.use_lock);
     setup.server.set_touch_mode(Touch::Never);
     setup.piv.set_scheduler(sched.clone());
     set_test_hook(Some(sched.clone()));
     set_io_hooks(Some(sched.clone()));
+    let device = device_name(DeviceFamily::YubiKey, "88888888");
     let answers = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..CLIENTS)
             .map(|c| {
-                let (sched, piv) = (&sched, &setup.piv);
-                scope.spawn(move || {
-                    sched.run_client(c, || {
-                        let mut s = session(piv);
-                        if c < 2 {
-                            (0..2)
-                                .map(|_| answer(s.fetch("a", Some(PIN), None), "fetched"))
-                                .collect::<Vec<_>>()
-                        } else {
-                            (0..3)
-                                .map(|_| answer(s.refresh(None), "refreshed"))
-                                .collect::<Vec<_>>()
-                        }
-                    })
-                })
+                let (sched, piv, device) = (&sched, &setup.piv, &device);
+                scope.spawn(move || sched.run_client(c, || client(c, sched, piv, device)))
             })
             .collect();
         sched.release(CLIENTS);
@@ -172,25 +177,72 @@ fn run(setup: &Setup, seed: u64, turn: bool) -> Run {
     }
 }
 
+fn client(c: usize, sched: &Scheduler, piv: &Arc<VirtualPiv>, device: &str) -> Vec<String> {
+    if c == 4 {
+        // Admin: the use lock alone, then its device work in a turn.
+        return (0..2)
+            .map(|round| {
+                sched.idle(c, 5 + 10 * round);
+                Use::alone(device)
+            })
+            .map(|taken| match taken {
+                Ok(_admin) => {
+                    let done = Turn::take_here()
+                        .and_then(|_turn| piv.read_object(&piv.reader_name(), 0x5F_0000));
+                    answer(done.map(|_| ()), "admin")
+                }
+                Err(e) => format!("admin {:?}", kind_of(&e).0),
+            })
+            .collect();
+    }
+    let mut s = match StoreSession::with_backend(
+        piv.clone() as Arc<dyn PivBackend>,
+        SessionOptions::default(),
+    ) {
+        Ok(s) => s,
+        Err(e) => return vec![format!("open {:?}", kind_of(&e).0)],
+    };
+    match c {
+        0 | 1 => (0..2)
+            .map(|_| answer(s.fetch("a", Some(PIN), None), "fetched"))
+            .collect(),
+        2 => (0..3)
+            .map(|_| answer(s.refresh(None), "refreshed"))
+            .collect(),
+        _ => {
+            // A yb command: no PIN given, asked after PinRequired.
+            let first = answer(s.fetch("a", None, None), "fetched");
+            sched.typing(c, 3);
+            vec![first, answer(s.fetch("a", Some(PIN), None), "fetched")]
+        }
+    }
+}
+
 #[test]
 fn sessions_take_turns_and_nothing_crosses_a_touch() {
     let setup = Setup::new();
-    let mut overlaps = 0;
+    let (mut admin_ran, mut admin_refused) = (0, 0);
     for seed in 0..10 {
-        let first = run(&setup, seed, true);
+        let first = run(&setup, seed, ON);
+        admin_ran += first.answers[4].iter().filter(|a| *a == "admin").count();
+        admin_refused += first.answers[4]
+            .iter()
+            .filter(|a| *a == "admin Busy")
+            .count();
         assert!(
             first.violations.is_empty(),
             "seed {seed}: {:#?}\n{:#?}",
             first.violations,
             first.trace
         );
-        let second = run(&setup, seed, true);
+        let second = run(&setup, seed, ON);
         assert_eq!(first.trace, second.trace, "seed {seed}: the trace differs");
         assert_eq!(
             first.answers, second.answers,
             "seed {seed}: the answers differ"
         );
-        // A fetch succeeds exactly when its touch was given.
+        // A fetch succeeds only if its touch was given (a crash may end
+        // one after its touch).
         let touched = first
             .trace
             .iter()
@@ -202,14 +254,44 @@ fn sessions_take_turns_and_nothing_crosses_a_touch() {
             .flatten()
             .filter(|a| *a == "fetched")
             .count();
-        assert_eq!(touched, fetched, "seed {seed}: {:#?}", first.trace);
-        overlaps += first.trace.iter().filter(|e| e.contains("during")).count();
+        assert!(fetched <= touched, "seed {seed}: {:#?}", first.trace);
+        // The yb command's first call asked nothing of the key, unless
+        // admin held the key when it opened (Busy, at once).
+        assert!(
+            ["PinRequired", "open Busy"].contains(&first.answers[3][0].as_str()),
+            "seed {seed}: {:?}",
+            first.answers[3]
+        );
     }
-    assert_eq!(overlaps, 0, "an exchange during another's touch");
 
-    // Without the turn, some seed breaks a guarantee.
+    // The seeds reached both sides of the use lock.
+    assert!(
+        admin_ran > 0 && admin_refused > 0,
+        "admin ran {admin_ran} times, was refused {admin_refused} times"
+    );
+
+    // Without the turn, some seed breaks 0027 or 0036.
+    let no_turn = Config { turn: false, ..ON };
     let broken = (0..10)
-        .filter(|&seed| !run(&setup, seed, false).violations.is_empty())
+        .filter(|&seed| !run(&setup, seed, no_turn).violations.is_empty())
         .count();
     assert!(broken > 0, "without the turn, no seed broke a guarantee");
+
+    // Without the use lock, some seed runs admin beside a session (0037).
+    let no_use = Config {
+        use_lock: false,
+        ..ON
+    };
+    let beside = (0..10)
+        .filter(|&seed| {
+            run(&setup, seed, no_use)
+                .violations
+                .iter()
+                .any(|v| v.contains("0037"))
+        })
+        .count();
+    assert!(
+        beside > 0,
+        "without the use lock, admin never ran beside a session"
+    );
 }

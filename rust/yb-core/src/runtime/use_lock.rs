@@ -44,7 +44,9 @@ impl std::error::Error for InUse {}
 /// The use lock, held until dropped.
 pub struct Use {
     #[cfg(unix)]
-    _file: std::fs::File,
+    _file: Option<std::fs::File>,
+    /// Held through a test's scheduler instead: the device and the mode.
+    hooked: Option<(String, bool)>,
 }
 
 impl Use {
@@ -52,13 +54,31 @@ impl Use {
     /// `yb fsck` on `device` (its name in the runtime directory).
     /// [`Busy::Admin`](super::Busy::Admin) while admin runs on it.
     pub fn shared(device: &str) -> anyhow::Result<Use> {
-        Self::take(device, false)
+        Self::hooked(device, false).unwrap_or_else(|| Self::take(device, false))
     }
 
     /// The use lock alone, for admin on `device`.  [`InUse`] while a
     /// session, a mount or a yb data command uses it.
     pub fn alone(device: &str) -> anyhow::Result<Use> {
-        Self::take(device, true)
+        Self::hooked(device, true).unwrap_or_else(|| Self::take(device, true))
+    }
+
+    /// Through a test's scheduler, when one orders the turn (spec 0066
+    /// S3.13.1).
+    fn hooked(device: &str, alone: bool) -> Option<anyhow::Result<Use>> {
+        let hook = super::turn::test_hook()?;
+        Some(hook.use_take(device, alone).map(|()| {
+            event(if alone {
+                Event::UseAlone
+            } else {
+                Event::UseShared
+            });
+            Use {
+                #[cfg(unix)]
+                _file: None,
+                hooked: Some((device.to_owned(), alone)),
+            }
+        }))
     }
 
     #[cfg(unix)]
@@ -102,7 +122,10 @@ impl Use {
         } else {
             Event::UseShared
         });
-        Ok(Use { _file: file })
+        Ok(Use {
+            _file: Some(file),
+            hooked: None,
+        })
     }
 
     #[cfg(not(unix))]
@@ -112,7 +135,7 @@ impl Use {
         } else {
             Event::UseShared
         });
-        Ok(Use {})
+        Ok(Use { hooked: None })
     }
 }
 
@@ -120,5 +143,10 @@ impl Drop for Use {
     fn drop(&mut self) {
         // "Released" is written before the lock is released.
         event(Event::UseReleased);
+        if let Some((device, alone)) = self.hooked.take() {
+            if let Some(hook) = super::turn::test_hook() {
+                hook.use_release(&device, alone);
+            }
+        }
     }
 }
