@@ -1964,7 +1964,12 @@ Each is a chosen behavior, defined above; none is left open.
       changes they need in the same series: the mount and the guided
       format stop keeping a FIDO2 device open, and the admin commands
       take the use lock (otherwise a real mount would hold the turn for
-      its life in between);
+      its life in between).  Done on 2027-01-01, with the card lock on
+      a helper thread and libfido2's lock probed; checked on a YubiKey
+      and an eToken.  The scheduler's hooks for the turn and the use
+      lock come with the session layer, which takes them on simulated
+      devices (step 4); the Flatpak check of S3.9.3 is still to be run
+      (until then, a Flatpak is "not detected");
    4. the session layer (S3.11), with the fuzzer extended (S3.13.1);
    5. `yubiblob`'s Rust API, then C ABI 4;
    6. yb: `ls`, `fetch`, `store` and `rm` onto the session layer, one at
