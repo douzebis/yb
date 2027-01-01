@@ -199,8 +199,13 @@ fn read(ctx: &Context) -> Result<(Store, Option<VerifyingKey>, Option<usize>)> {
             .ok()
             .map(|pk| VerifyingKey::from(&pk))
     };
-    let free_memory = piv.memory(&ctx.reader).ok().flatten().map(|m| m.free);
-    Ok((store, verifying_key, free_memory))
+    Ok((store, verifying_key, free_memory(ctx)))
+}
+
+/// The free memory of a token that reports it (an eToken).
+fn free_memory(ctx: &Context) -> Option<usize> {
+    let memory = ctx.piv.memory(&ctx.reader).ok().flatten();
+    memory.map(|m| m.free)
 }
 
 /// The session's reader still holds its device (family and serial),
@@ -327,22 +332,20 @@ impl StoreSession {
         ctx.allow_low_pin_attempts = options.allow_low_pin_attempts;
         // The use lock, shared, from now to close (spec 0066 S3.9.2).
         #[cfg(unix)]
-        let (use_lock, device) = {
+        let use_lock = {
             let device = crate::runtime::device_name(ctx.family(), &ctx.device.serial);
-            let lock = if locks || crate::runtime::turn::test_hook_installed() {
+            if locks || crate::runtime::turn::test_hook_installed() {
                 Some(Use::shared(&device)?)
             } else {
                 None
-            };
-            (lock, device)
+            }
         };
         #[cfg(not(unix))]
         let use_lock = None;
         // This session's writes count in the device's change counter.
         #[cfg(unix)]
         if locks {
-            crate::runtime::register_device(&ctx.reader, ctx.family(), &device);
-            let _ = &device;
+            crate::runtime::register_device(&ctx.reader, ctx.family(), &ctx.device.serial);
         }
         let (copy, verifying_key, free_memory) = call(options.wait, locks, cancel, || read(&ctx))?;
         Ok(Self {
@@ -412,6 +415,13 @@ impl StoreSession {
     /// memory as last read.
     pub fn room_for(&self, name: &str, encrypt: bool) -> u64 {
         room_for(&self.copy, self.free_memory, name, encrypt) as u64
+    }
+
+    /// Whether storing `entries` (names and sizes) in order would fit, all
+    /// of them, from the copy: else `StoreFull`, before anything is
+    /// written (`yb store` of several files).
+    pub fn check_room(&self, entries: &[(&str, usize)], encrypt: bool) -> Result<()> {
+        check_room(&self.copy, self.free_memory, entries, encrypt)
     }
 
     /// An unencrypted blob's content without any PIN or touch (spec 0044),
@@ -654,6 +664,14 @@ impl StoreSession {
         let (wait, locks) = (self.wait, self.locks);
         let result = call(wait, locks, cancel, || {
             check_identity(&self.ctx)?;
+            // The token's memory now, before the PIN and the touch; sizes
+            // before compression, as an upper bound.
+            check_memory(
+                &self.copy,
+                free_memory(&self.ctx),
+                &[(name, data.len())],
+                options.encrypt,
+            )?;
             let mut working = self.copy.clone();
             let check = options
                 .if_unchanged
@@ -827,7 +845,11 @@ impl StoreSession {
     /// read (spec 0066 S3.5).
     fn settle(&mut self, working: Store, failed: Option<Kind>) {
         match failed {
-            None => self.copy = working,
+            None => {
+                self.copy = working;
+                // The write took memory: read what an eToken has left.
+                self.free_memory = free_memory(&self.ctx);
+            }
             Some(kind) if kind == Kind::Changed || !nothing_written(kind) => {
                 if let Ok((copy, key, memory)) = read(&self.ctx) {
                     self.copy = copy;
@@ -999,6 +1021,67 @@ impl Drop for PinScope<'_> {
     fn drop(&mut self) {
         self.0.clear_secrets();
     }
+}
+
+/// Whether `entries` fit, stored in order: each new copy in the objects
+/// free at that point, an old copy freed only after its replacement is
+/// written (spec 0031), and in the token's memory.
+pub fn check_room(
+    store: &Store,
+    free_memory: Option<usize>,
+    entries: &[(&str, usize)],
+    encrypt: bool,
+) -> Result<()> {
+    // Objects each name occupies, as the stores replayed so far leave it.
+    let mut occupied = std::collections::HashMap::new();
+    let mut free = store.free_count();
+    for &(name, len) in entries {
+        let needed = crate::orchestrator::objects_for(store, name, len, encrypt);
+        if needed > free {
+            return Err(refused(
+                Kind::StoreFull,
+                format!(
+                    "not enough room for '{name}' (need {needed} object(s), {free} free); \
+                     nothing was stored"
+                ),
+            ));
+        }
+        let old = occupied.insert(name, needed).unwrap_or_else(|| {
+            store
+                .find_head(name)
+                .map_or(0, |head| store.chunk_chain(head.index()).len())
+        });
+        free = free - needed + old;
+    }
+    check_memory(store, free_memory, entries, encrypt)
+}
+
+/// The memory part of [`check_room`].  An old copy's memory isn't counted
+/// as coming back: a token may keep it (spec 0054).
+fn check_memory(
+    store: &Store,
+    free_memory: Option<usize>,
+    entries: &[(&str, usize)],
+    encrypt: bool,
+) -> Result<()> {
+    use crate::orchestrator::{bytes_for, MEMORY_MARGIN};
+    let Some(mut free) = free_memory else {
+        return Ok(());
+    };
+    for &(name, len) in entries {
+        let needed = bytes_for(store, name, len, encrypt);
+        if needed + MEMORY_MARGIN > free {
+            return Err(refused(
+                Kind::StoreFull,
+                format!(
+                    "not enough memory on the token for '{name}' (need about {needed} bytes, \
+                     {free} free, {MEMORY_MARGIN} kept in reserve); nothing was stored"
+                ),
+            ));
+        }
+        free -= needed;
+    }
+    Ok(())
 }
 
 /// The largest content that fits `store` now, stored as is: objects, and

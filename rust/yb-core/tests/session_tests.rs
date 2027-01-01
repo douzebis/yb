@@ -245,3 +245,36 @@ fn a_wrong_pin_tells_the_tries_left() {
         b"secret words"
     );
 }
+
+/// Several stores are checked together, before the first: objects, old
+/// copies freed only after their replacement, and a token's memory.
+#[test]
+fn several_blobs_fit_together_or_not_at_all() {
+    use yb_core::session::{check_room, room_for};
+    let card = Card::new();
+    let s = card.session();
+    let before = card.commands();
+    let free = s.store().free_count();
+    let names: Vec<String> = (0..=free).map(|i| format!("n{i}")).collect();
+    let all: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), 1)).collect();
+    s.check_room(&all[..free], false).unwrap();
+    assert_eq!(kind(s.check_room(&all, false)), Kind::StoreFull);
+    // The same blob again and again needs one spare object only.
+    s.check_room(&vec![("same", 1); free + 3], false).unwrap();
+    assert_eq!(card.commands(), before, "answered from the copy");
+
+    // A token's memory: one blob fits, two together don't.
+    let memory = Some(2_000);
+    let len = room_for(s.store(), memory, "x", false);
+    assert!(len > 0 && len < room_for(s.store(), None, "x", false));
+    check_room(s.store(), memory, &[("x", len)], false).unwrap();
+    assert_eq!(
+        kind(check_room(
+            s.store(),
+            memory,
+            &[("x", len), ("y", len)],
+            false
+        )),
+        Kind::StoreFull
+    );
+}
