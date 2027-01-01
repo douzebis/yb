@@ -1981,8 +1981,11 @@ Each is a chosen behavior, defined above; none is left open.
    5. `yubiblob`'s Rust API, then C ABI 4;
    6. yb: `ls`, `fetch`, `store` and `rm` onto the session layer, one at
       a time;
-   7. `yb self-test --jobs N` and the end-to-end runs (S3.13.3);
-   8. KeePassYB to ABI 4.
+   7. RustPass's security-key support (spec 0065), on a git dependency:
+      the first program on the Rust API, so that what it finds is fixed
+      before the release (moved up on 2027-01-01);
+   8. KeePassYB to ABI 4;
+   9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).
 
 Each part is its own commit series, with local CI green, and GitHub CI
 green before the next part is pushed.  One release takes all three: yb

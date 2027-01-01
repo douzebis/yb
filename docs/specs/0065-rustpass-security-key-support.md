@@ -78,8 +78,12 @@ What stands in the way:
 - G6. **Mergeable if he wants it:** the fork follows RustPass's
   `AGENTS.md`, and its commits form a series of scoped steps (B11), the
   first of which change nothing for users.
-- G7. **Order of work:** yb's spec 0066 first (all three parts), then
-  this spec.
+- G7. **Order of work:** yb's spec 0066 up to the Rust API and yb's own
+  commands on the session layer (its steps 1 to 6 of Part 3), then this
+  spec's fork on a git dependency, then the rest of 0066 and the release
+  of yb; the fork then moves to the published crate.  (Decided
+  2027-01-01: the fork is the first program on the Rust API, and what it
+  finds is fixed before the release.)
 
 ## Non-goals
 
