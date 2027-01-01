@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -435,4 +435,56 @@ fn a_deactivated_key_is_detected_and_not_tried() {
         .count();
     assert_eq!(tries, 0, "no authentication attempted");
     assert!(!token().management_key_deactivated(READER));
+}
+
+/// Whether a reader saw two objects from different writes, on seed `seed`
+/// of the fuzzer's scheduler: a writer replaces both under the card lock,
+/// a reader reads both under it.
+fn a_torn_read(seed: u64, locking: bool) -> bool {
+    use yb_core::test_utils::fuzz::Scheduler;
+    const A: u32 = 0x5F_FF20;
+    const B: u32 = 0x5F_FF21;
+    let piv = token();
+    piv.write_object(READER, A, b"0", KEY).unwrap();
+    piv.write_object(READER, B, b"0", KEY).unwrap();
+    let sched = Scheduler::new(seed, 2, 0.0, locking);
+    piv.set_scheduler(sched.clone());
+    std::thread::scope(|scope| {
+        let (piv, sched) = (&piv, &*sched);
+        let writer = scope.spawn(move || {
+            sched.run_client(0, || {
+                for v in 1..=4u8 {
+                    let _lock = piv.exclusive(READER).unwrap();
+                    piv.write_object(READER, A, &[b'0' + v], KEY).unwrap();
+                    piv.write_object(READER, B, &[b'0' + v], KEY).unwrap();
+                }
+            })
+        });
+        let reader = scope.spawn(move || {
+            sched.run_client(1, || {
+                (0..6).any(|_| {
+                    let _lock = piv.exclusive(READER).unwrap();
+                    let a = piv.read_object(READER, A).unwrap();
+                    let b = piv.read_object(READER, B).unwrap();
+                    a != b
+                })
+            })
+        });
+        sched.release(2);
+        writer.join().unwrap();
+        reader.join().unwrap()
+    })
+}
+
+/// Spec 0066 S3.11: the virtual eToken has a card lock, held by each
+/// connection as PC/SC's transaction is, and the fuzzer's scheduler
+/// orders its clients at each command.  Without the lock, some seed tears
+/// a read: the test can fail.
+#[test]
+fn the_virtual_etoken_s_card_lock_orders_its_clients() {
+    for seed in 0..30 {
+        assert!(!a_torn_read(seed, true), "seed {seed}: a torn read");
+    }
+    let torn = (0..30).filter(|&seed| a_torn_read(seed, false)).count();
+    assert!(torn > 0, "without the lock, no read was torn");
 }

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -131,6 +131,16 @@ impl SimulatedLock {
         CardLock::new(move || scheduler.unlock())
     }
 
+    /// A connection's hold on the lock, as a real connection holds PC/SC's
+    /// transaction while open (the virtual eToken): a sequence, released
+    /// when dropped.
+    pub(crate) fn connection(&self) -> HeldConnection {
+        let scheduler = self.scheduler();
+        scheduler.lock();
+        scheduler.sequence();
+        HeldConnection { scheduler }
+    }
+
     /// One command: the lock for its duration, and the scheduler's turn.
     pub(crate) fn command(&self) -> Result<CardLock<'static>> {
         let scheduler = self.scheduler();
@@ -141,6 +151,19 @@ impl SimulatedLock {
         });
         scheduler.command()?;
         Ok(lock)
+    }
+}
+
+/// A connection's hold on a [`SimulatedLock`], from
+/// [`SimulatedLock::connection`]; `Send`, unlike [`CardLock`], so that a
+/// connection (a `CardTransport`) can keep it.
+pub(crate) struct HeldConnection {
+    scheduler: Arc<dyn CardScheduler>,
+}
+
+impl Drop for HeldConnection {
+    fn drop(&mut self) {
+        self.scheduler.unlock();
     }
 }
 

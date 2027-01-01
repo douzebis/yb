@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -15,6 +15,7 @@
 //! # WARNING
 //! Disposable test key material only.
 
+use crate::piv::lock::{HeldConnection, SimulatedLock};
 use crate::piv::session::CardTransport;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -329,6 +330,9 @@ pub struct VirtualETokenTransport {
     pending: Vec<u8>,
     /// The last PIN-refusal reason (`81 26`).
     refusal: u8,
+    /// The card's lock, held while connected, as PC/SC's transaction is
+    /// (`None`: a bare connection, for unit tests).
+    card: Option<(Arc<SimulatedLock>, HeldConnection)>,
 }
 
 impl VirtualETokenTransport {
@@ -348,6 +352,22 @@ impl VirtualETokenTransport {
             chain: Vec::new(),
             pending: Vec::new(),
             refusal: 0,
+            card: None,
+        }
+    }
+
+    /// A connection that records every APDU in `log` and holds `card`'s
+    /// lock while open; each command is a point where the lock's scheduler
+    /// may let another client run.
+    pub(crate) fn with_lock(
+        state: Arc<Mutex<VirtualETokenState>>,
+        log: Arc<Mutex<Vec<Vec<u8>>>>,
+        card: Arc<SimulatedLock>,
+    ) -> Self {
+        let held = card.connection();
+        Self {
+            card: Some((card, held)),
+            ..Self::with_log(state, log)
         }
     }
 
@@ -847,6 +867,10 @@ impl VirtualETokenTransport {
 
 impl CardTransport for VirtualETokenTransport {
     fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>> {
+        let _command = match &self.card {
+            Some((card, _)) => Some(card.command()?),
+            None => None,
+        };
         self.log.lock().unwrap().push(apdu.to_vec());
         Ok(self.handle(apdu))
     }

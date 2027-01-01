@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -45,14 +45,19 @@ pub struct HardwarePiv {
     unavailable: Mutex<Vec<(String, super::EtokenUnavailable)>>,
     /// The virtual eToken's simulated lock-up (tests, spec 0064 S6).
     sim_lock_up: Option<Arc<Mutex<super::virtual_etoken::SimLockUp>>>,
+    /// The virtual eToken's card lock, which its connections hold as PC/SC
+    /// transactions are held (spec 0066 S3.11).
+    virtual_card: Arc<super::lock::SimulatedLock>,
 }
 
-/// A connection kept open by [`PivBackend::exclusive`].
+/// A connection kept open by [`PivBackend::exclusive`].  Only its thread
+/// uses it; it has its own lock so that a command on it doesn't hold the
+/// list of connections, which other threads read.
 struct Held {
     reader: String,
     thread: ThreadId,
     depth: usize,
-    session: PcscSession,
+    session: Arc<Mutex<PcscSession>>,
 }
 
 impl HardwarePiv {
@@ -65,6 +70,7 @@ impl HardwarePiv {
             recovery_checked: std::sync::atomic::AtomicBool::new(false),
             unavailable: Mutex::new(Vec::new()),
             sim_lock_up: None,
+            virtual_card: Arc::default(),
         }
     }
 
@@ -91,6 +97,14 @@ impl HardwarePiv {
     }
 
     /// The virtual eToken's simulated lock-up and its record (tests).
+    /// Order the virtual eToken's clients with `scheduler` (spec 0048),
+    /// for tests that choose how concurrent clients interleave, as
+    /// [`VirtualPiv::set_scheduler`](super::VirtualPiv::set_scheduler)
+    /// does for the virtual YubiKey.
+    pub fn set_scheduler(&self, scheduler: Arc<dyn super::lock::CardScheduler>) {
+        self.virtual_card.set_scheduler(scheduler);
+    }
+
     pub fn virtual_etoken_lock_up(&self) -> Option<super::virtual_etoken::SimLockUp> {
         self.sim_lock_up.as_ref().map(|l| l.lock().unwrap().clone())
     }
@@ -162,9 +176,10 @@ impl HardwarePiv {
     fn connect(&self, reader: &str) -> Result<PcscSession> {
         match &self.virtual_etoken {
             Some(state) if reader == VIRTUAL_ETOKEN_READER => {
-                PcscSession::with_transport(Box::new(VirtualETokenTransport::with_log(
+                PcscSession::with_transport(Box::new(VirtualETokenTransport::with_lock(
                     Arc::clone(state),
                     Arc::clone(&self.virtual_log),
+                    Arc::clone(&self.virtual_card),
                 )))
             }
             Some(_) => Err(CardError::Pcsc {
@@ -216,13 +231,12 @@ impl HardwarePiv {
         reader: &str,
         f: impl FnOnce(&mut PcscSession) -> Result<T>,
     ) -> Result<T> {
-        {
-            let mut held = self.held.lock().unwrap();
-            if let Some(h) = find_held(&mut held, reader) {
-                return f(&mut h.session);
-            }
+        let mine =
+            find_held(&mut self.held.lock().unwrap(), reader).map(|h| Arc::clone(&h.session));
+        match mine {
+            Some(session) => f(&mut session.lock().unwrap()),
+            None => f(&mut self.open(reader)?),
         }
-        f(&mut self.open(reader)?)
     }
 
     /// A new connection to `reader`.  Refused while the calling thread
@@ -276,7 +290,7 @@ impl PivBackend for HardwarePiv {
             reader: reader.to_owned(),
             thread: std::thread::current().id(),
             depth: 1,
-            session,
+            session: Arc::new(Mutex::new(session)),
         });
         Ok(CardLock::new(release))
     }
