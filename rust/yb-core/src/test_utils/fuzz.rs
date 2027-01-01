@@ -319,6 +319,12 @@ impl Scheduler {
         }
     }
 
+    /// Whether the client crashes here, as the seed decides.
+    fn crashes(s: &mut State) -> bool {
+        let crash = s.crash;
+        crash > 0.0 && s.rng.gen_bool(crash)
+    }
+
     /// Client `c` sends something to a device: check the guarantees.
     fn exchange(s: &mut State, c: usize, what: &str) {
         if let Some(t) = s.touching {
@@ -362,11 +368,13 @@ impl Scheduler {
         }
     }
 
-    /// Before client `c` writes a report: a switching point.
-    pub fn before_write(&self, c: usize) {
+    /// Before client `c` writes a report: a switching point.  `false`: the
+    /// client crashes there, the report unsent.
+    pub fn before_write(&self, c: usize) -> bool {
         let mut s = self.yield_turn(self.state(), c);
         s.trace.push(format!("{c}: fido2"));
         Self::exchange(&mut s, c, "fido2");
+        !Self::crashes(&mut s)
     }
 
     /// Before client `c` reads a report: it waits while the device serves
@@ -441,16 +449,19 @@ impl CardScheduler for Scheduler {
         }
     }
 
-    fn turn_lock(&self) {
-        let Some(c) = me() else { return };
+    fn turn_lock(&self) -> anyhow::Result<()> {
+        let Some(c) = me() else { return Ok(()) };
         let mut s = self.yield_turn(self.state(), c);
+        if Self::crashes(&mut s) {
+            anyhow::bail!("simulated crash");
+        }
         loop {
             if !s.turn_on || s.turn_owner.is_none() {
                 if s.turn_on {
                     s.turn_owner = Some(c);
                 }
                 s.trace.push(format!("{c}: turn"));
-                return;
+                return Ok(());
             }
             s.turn_blocked.insert(c);
             self.schedule(&mut s);
@@ -461,6 +472,9 @@ impl CardScheduler for Scheduler {
     fn use_take(&self, device: &str, alone: bool) -> anyhow::Result<()> {
         let Some(c) = me() else { return Ok(()) };
         let mut s = self.state();
+        if Self::crashes(&mut s) {
+            anyhow::bail!("simulated crash");
+        }
         let on = s.use_on;
         let entry = s.uses.entry(device.to_owned()).or_insert((0, None));
         if alone {
@@ -517,8 +531,7 @@ impl CardScheduler for Scheduler {
         };
         s.trace.push(event);
         Self::exchange(&mut s, c, "card");
-        let crash = s.crash;
-        if crash > 0.0 && s.rng.gen_bool(crash) {
+        if Self::crashes(&mut s) {
             anyhow::bail!("simulated crash");
         }
         Ok(())
@@ -539,10 +552,8 @@ impl crate::fido2::socket::IoHooks for Scheduler {
             Scheduler::closed(self, c);
         }
     }
-    fn before_write(&self) {
-        if let Some(c) = me() {
-            Scheduler::before_write(self, c);
-        }
+    fn before_write(&self) -> bool {
+        me().is_none_or(|c| Scheduler::before_write(self, c))
     }
     fn before_read(&self, readable: &dyn Fn() -> bool) {
         if let Some(c) = me() {

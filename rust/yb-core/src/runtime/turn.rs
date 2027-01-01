@@ -307,7 +307,7 @@ impl Ticket {
         Cancel::check(cancel)?;
         let (lock, abandoned) = match test_hook() {
             Some(hook) => {
-                hook.turn_lock();
+                hook.turn_lock()?;
                 (None, None)
             }
             None => {

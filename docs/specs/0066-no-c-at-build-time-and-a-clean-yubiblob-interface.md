@@ -1970,7 +1970,14 @@ Each is a chosen behavior, defined above; none is left open.
       lock come with the session layer, which takes them on simulated
       devices (step 4); the Flatpak check of S3.9.3 is still to be run
       (until then, a Flatpak is "not detected");
-   4. the session layer (S3.11), with the fuzzer extended (S3.13.1);
+   4. the session layer (S3.11), with the fuzzer extended (S3.13.1).
+      In since 2027-01-01: `yb_core::session`; the fuzzer with the turn,
+      the use lock, touches, typing, crashes, sessions, an admin client
+      and a mount, and its negative runs (the turn, the use lock and the
+      counter off).  Of S3.13.1, still to add: a token canceled at a
+      seeded step (0033), a frozen holder (0038), two keys at once, the
+      selection touch and the eToken, a client outside, the hand-over's
+      negative run, and the new runs in `fuzz_long`;
    5. `yubiblob`'s Rust API, then C ABI 4;
    6. yb: `ls`, `fetch`, `store` and `rm` onto the session layer, one at
       a time;

@@ -729,11 +729,6 @@ fn mount_error(e: std::io::Error) -> anyhow::Error {
 
 pub fn run(ctx: &Context, args: &MountArgs) -> Result<()> {
     let mount_point = check_mount_point(&args.mountpoint)?;
-    let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())
-        .context("reading the store (set one up with `yb format`)")?;
-    if !store.kind.is_post_quantum() {
-        bail!("a legacy store: reformat it with `yb format` to mount it");
-    }
     let family = ctx.family();
     let serial = ctx.device.serial.clone();
     let device = yb_core::runtime::device_name(family, &serial);
@@ -744,6 +739,16 @@ pub fn run(ctx: &Context, args: &MountArgs) -> Result<()> {
     let _use = yb_core::runtime::real_locks()
         .then(|| yb_core::runtime::Use::shared(&device))
         .transpose()?;
+
+    // Read under the use lock, so that no admin command changes the store
+    // since; the change counter first, so that no write made from here on
+    // is missed.
+    let seen = yb_core::runtime::changes(&device);
+    let store = Store::from_device(&ctx.reader, ctx.piv.as_ref())
+        .context("reading the store (set one up with `yb format`)")?;
+    if !store.kind.is_post_quantum() {
+        bail!("a legacy store: reformat it with `yb format` to mount it");
+    }
 
     // Its start-up is a yb command's: it waits for its turn without bound.
     let (session, paired) = ctx.post_quantum_session_remembered()?;
@@ -791,6 +796,7 @@ pub fn run(ctx: &Context, args: &MountArgs) -> Result<()> {
     let mut fs = StoreFs::new(
         key,
         store,
+        seen,
         Options {
             read_only: args.read_only,
             compression: if args.no_compress {

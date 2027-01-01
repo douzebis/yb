@@ -67,8 +67,10 @@ pub trait CardScheduler: Send + Sync {
     /// The turn asked for (spec 0066 S3.9.2), when the scheduler is the
     /// turn's test hook (`runtime::turn::set_test_hook`): wait while
     /// another client holds it.  Not re-entered: the turn counts its own
-    /// depth.
-    fn turn_lock(&self) {}
+    /// depth.  An error interrupts the caller there, as a crash would.
+    fn turn_lock(&self) -> Result<()> {
+        Ok(())
+    }
     /// The turn given up.
     fn turn_unlock(&self) {}
     /// The use lock of `device` asked for, shared or `alone`, when the

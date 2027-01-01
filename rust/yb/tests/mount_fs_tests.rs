@@ -151,7 +151,13 @@ impl T {
     }
 
     fn fs_with_pin<'a>(&'a self, read_only: bool, pin: &'a str) -> StoreFs<'a> {
+        let seen = yb_core::runtime::changes(&self.device());
         let store = Store::from_device(&self.reader, &self.piv).unwrap();
+        self.fs_of(store, seen, read_only, pin)
+    }
+
+    /// The filesystem of `store`, read when the change counter was `seen`.
+    fn fs_of<'a>(&'a self, store: Store, seen: u64, read_only: bool, pin: &'a str) -> StoreFs<'a> {
         let key = Key {
             piv: &self.piv,
             reader: &self.reader,
@@ -168,6 +174,7 @@ impl T {
         StoreFs::new(
             key,
             store,
+            seen,
             Options {
                 read_only,
                 compression: Compression::None,
@@ -309,6 +316,20 @@ fn another_program_s_write_is_seen_at_the_next_open() {
     assert_eq!(read_all(&mut fs, "doc"), b"v2", "not counted: not seen yet");
     fs.reload().unwrap();
     assert_eq!(read_all(&mut fs, "doc"), b"v3");
+}
+
+/// A write between the mount's first read and its first request (while the
+/// user types the PIN) is seen at the next open.
+#[test]
+fn a_write_during_the_mount_s_start_up_is_seen() {
+    let t = T::new(16);
+    t.external_store("doc", b"v1", false);
+    let seen = yb_core::runtime::changes(&t.device());
+    let store = Store::from_device(&t.reader, &t.piv).unwrap();
+    t.external_store("doc", b"v2", false);
+    let mut fs = t.fs_of(store, seen, false, PIN);
+    fs.unlock().unwrap();
+    assert_eq!(read_all(&mut fs, "doc"), b"v2");
 }
 
 #[test]
@@ -479,6 +500,7 @@ fn a_deactivated_etoken_management_key_refuses_before_any_touch() {
     let mut fs = StoreFs::new(
         key,
         store,
+        0,
         Options {
             read_only: false,
             compression: Compression::None,

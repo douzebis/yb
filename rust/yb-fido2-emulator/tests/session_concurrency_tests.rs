@@ -10,9 +10,11 @@
 //! the turn, some seed breaks them: the checks can fail.  (One test:
 //! `YB_FIDO2_SOCKET` is process-wide.)
 
+mod held;
+
+use held::ServerTouches;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use yb_core::fido2::socket::{set_io_hooks, SOCKET_ENV, SOCKET_IO};
 use yb_core::fido2::Device;
 use yb_core::orchestrator::post_quantum::create_post_quantum_store;
@@ -21,7 +23,7 @@ use yb_core::piv::{DeviceFamily, MgmtAlgo, PivBackend, VirtualPiv};
 use yb_core::runtime::turn::set_test_hook;
 use yb_core::runtime::{device_name, Turn, Use};
 use yb_core::session::{kind_of, PutOptions, SessionOptions, StoreSession};
-use yb_core::test_utils::fuzz::{Ending, HeldTouches, Scheduler};
+use yb_core::test_utils::fuzz::Scheduler;
 use yb_fido2_emulator::server::Server;
 use yb_fido2_emulator::Touch;
 
@@ -29,40 +31,6 @@ const PIN: &str = "654321";
 const FACTORY_MGMT: &str = "010203040506070801020304050607080102030405060708";
 const MGMT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718";
 const SECRET: &[u8] = b"the secret of blob a";
-
-/// The emulator holds a request that waits for a touch until the
-/// scheduler ends it.
-struct ServerTouches(Arc<Server>);
-
-impl HeldTouches for ServerTouches {
-    fn endings(&self) -> &'static [Ending] {
-        if cfg!(target_os = "linux") {
-            &[Ending::Touched, Ending::TimedOut, Ending::Canceled]
-        } else {
-            &[Ending::Touched, Ending::TimedOut]
-        }
-    }
-
-    fn pending(&self) -> bool {
-        self.0.pending_since().is_some()
-    }
-
-    fn end(&self, ending: Ending) {
-        let server = &self.0;
-        match ending {
-            Ending::Touched => server.set_touch_mode(Touch::At(Instant::now())),
-            Ending::TimedOut => server.set_token_timeout(Some(Duration::ZERO)),
-            Ending::Canceled => assert!(yb_core::fido2::cancel_touch(), "no touch request"),
-        }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while server.pending_since().is_some() {
-            assert!(Instant::now() < deadline, "the emulator kept the request");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        server.set_touch_mode(Touch::Never);
-        server.set_token_timeout(None);
-    }
-}
 
 struct Setup {
     piv: Arc<VirtualPiv>,

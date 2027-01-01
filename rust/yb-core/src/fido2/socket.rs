@@ -52,7 +52,8 @@ pub trait IoHooks: Send + Sync {
     /// A connection closed: the server serves the next.
     fn closed(&self);
     /// A report about to be written: a point where another client may run.
-    fn before_write(&self);
+    /// `false`: the client crashes there, and the write fails.
+    fn before_write(&self) -> bool;
     /// A report about to be read; `readable` says whether the reply is
     /// there.
     fn before_read(&self, readable: &dyn Fn() -> bool);
@@ -110,8 +111,8 @@ unsafe extern "C" fn io_close(handle: *mut c_void) {
 // Shared, not `&mut`: yb's timer writes a cancel from another thread while
 // a request is pending (spec 0063 S1); `&UnixStream` reads and writes.
 unsafe extern "C" fn io_write(handle: *mut c_void, buf: *const u8, len: usize) -> c_int {
-    if let Some(h) = hooks() {
-        h.before_write();
+    if hooks().is_some_and(|h| !h.before_write()) {
+        return -1;
     }
     let mut stream = &*handle.cast::<UnixStream>();
     let data = std::slice::from_raw_parts(buf, len);
@@ -166,8 +167,8 @@ impl SocketChannel {
 
 impl ReportChannel for SocketChannel {
     fn write_report(&mut self, report: &[u8; REPORT_LEN]) -> Result<()> {
-        if let Some(h) = hooks() {
-            h.before_write();
+        if hooks().is_some_and(|h| !h.before_write()) {
+            bail!("simulated crash");
         }
         let mut buf = [0u8; REPORT_LEN + 1];
         buf[1..].copy_from_slice(report);

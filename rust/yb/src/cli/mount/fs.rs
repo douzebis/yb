@@ -248,15 +248,12 @@ fn protection<'b>(
 
 impl<'a> StoreFs<'a> {
     /// The filesystem of `store`, a post-quantum store read from the key.
-    pub fn new(key: Key<'a>, store: Store, options: Options) -> Result<Self> {
+    /// `seen` is the change counter read before the store was: a write
+    /// made since then is seen at the next `open`.
+    pub fn new(key: Key<'a>, store: Store, seen: u64, options: Options) -> Result<Self> {
         let Some(descriptor) = store.descriptor().cloned() else {
             anyhow::bail!("a legacy store: reformat it with `yb format` to mount it");
         };
-        let seen = key
-            .device
-            .as_deref()
-            .map(yb_core::runtime::changes)
-            .unwrap_or(0);
         let key_pin = key.pin.to_owned();
         let mut fs = Self {
             key,
@@ -323,7 +320,10 @@ impl<'a> StoreFs<'a> {
 
     /// Whether the key is still the one mounted (invariant 0007).
     fn check_present(&self) -> Result<(), Errno> {
-        let devices = self.key.piv.list_devices().map_err(|_| libc::EIO)?;
+        // It reads the key: inside a turn (spec 0066 S3.9.7).
+        let devices = Turn::take_here()
+            .and_then(|_turn| self.key.piv.list_devices())
+            .map_err(|e| self.errno(&e, "looking for the security key"))?;
         if devices
             .iter()
             .any(|d| d.reader == self.key.reader && d.serial == self.key.serial)
