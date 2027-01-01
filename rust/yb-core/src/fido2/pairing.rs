@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -244,7 +244,17 @@ pub fn open_yubikey(
 ) -> Result<Device> {
     #[cfg(all(unix, feature = "test-fixture"))]
     if let Some(path) = super::socket::socket_path() {
-        return open_emulator(serial, &path);
+        let open = || Device::open_with_io_path(&path, &super::socket::SOCKET_IO);
+        return match decide(serial, &[emulator_probe(&path)?], piv_yubikeys) {
+            Pairing::Device(_) => open(),
+            Pairing::NotFound => Err(super::Fido2Error::NoDevice.into()),
+            Pairing::Touch(_) => {
+                let dev = open()?;
+                on_touch_select();
+                touch_select(std::slice::from_ref(&dev), Duration::from_secs(30))?;
+                Ok(dev)
+            }
+        };
     }
     let candidates = yubikeys()?;
     if candidates.is_empty() {
@@ -273,7 +283,13 @@ pub fn open_yubikey(
 fn open_without_touch(serial: u32, piv_yubikeys: usize) -> Result<Option<Device>> {
     #[cfg(all(unix, feature = "test-fixture"))]
     if let Some(path) = super::socket::socket_path() {
-        return open_emulator(serial, &path).map(Some);
+        return match decide(serial, &[emulator_probe(&path)?], piv_yubikeys) {
+            Pairing::Device(_) => {
+                Device::open_with_io_path(&path, &super::socket::SOCKET_IO).map(Some)
+            }
+            Pairing::NotFound => Err(super::Fido2Error::NoDevice.into()),
+            Pairing::Touch(_) => Ok(None),
+        };
     }
     let candidates = yubikeys()?;
     if candidates.is_empty() {
@@ -287,16 +303,16 @@ fn open_without_touch(serial: u32, piv_yubikeys: usize) -> Result<Option<Device>
     }
 }
 
-/// The emulator of the command-line tests, checked by serial as a
-/// YubiKey is.
+/// The serial probe of the command-line tests' emulator, the only FIDO2
+/// candidate: paired by [`decide`] as a YubiKey is, so that an emulator
+/// started without a serial asks the selection touch (spec 0066 S3.11).
 #[cfg(all(unix, feature = "test-fixture"))]
-fn open_emulator(serial: u32, path: &str) -> Result<Device> {
+fn emulator_probe(path: &str) -> Result<SerialProbe> {
     let mut ch = super::socket::SocketChannel::open(path)?;
-    if super::hid::read_serial(&mut ch)? != Some(serial) {
-        return Err(super::Fido2Error::NoDevice.into());
-    }
-    drop(ch);
-    Device::open_with_io_path(path, &super::socket::SOCKET_IO)
+    Ok(match super::hid::read_serial(&mut ch)? {
+        Some(serial) => SerialProbe::Is(serial),
+        None => SerialProbe::Unknown,
+    })
 }
 
 #[cfg(test)]
