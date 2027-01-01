@@ -1,27 +1,25 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
 //! Specs 0048 and 0049 — concurrent access.
 //!
-//! Several clients use one simulated YubiKey at once.  A seeded scheduler
-//! (`Scheduler`) chooses which client runs at each card command and each
-//! request for the card lock, so a seed replays the same interleaving; it
-//! can also interrupt a client at a command, as a crash would.  Each
-//! operation's position is the lock it took last (the order of the card
-//! lock).  An oracle replays the operations in that order on a model (name
-//! → content) and checks every answer and the final store: yb's operations
-//! are serializable (invariant 0020), and snapshot sessions answer as of
-//! their snapshot and detect conflicts exactly (invariant 0021).
+//! Several clients use one simulated YubiKey at once, ordered by the
+//! seeded scheduler of `yb_core::test_utils::fuzz`, which can also
+//! interrupt a client at a command, as a crash would.  Each operation's
+//! position is the lock it took last (the order of the card lock).  The
+//! oracle replays the operations in that order on a model and checks every
+//! answer and the final store: yb's operations are serializable
+//! (invariant 0020), and snapshot sessions answer as of their snapshot and
+//! detect conflicts exactly (invariant 0021).
 
 use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
-use yb_core::piv::{CardScheduler, VirtualPiv};
+use yb_core::piv::VirtualPiv;
 use yb_core::store::Store;
+use yb_core::test_utils::fuzz::{check, Op, Outcome, Record, Scheduler, Stats};
 use yb_core::{
     fetch_blob, list_blobs, remove_blobs, store_blob, store_blob_checked, unchanged_since,
     BlobChanged, Compression, Encryption, StoreOptions,
@@ -33,229 +31,8 @@ const NAMES: [&str; 4] = ["a", "b", "c", "vault"];
 const SIZES: [usize; 6] = [1, 40, 300, 1500, 3500, 7000];
 
 // ---------------------------------------------------------------------------
-// The scheduler
+// Clients
 // ---------------------------------------------------------------------------
-
-thread_local! {
-    static CLIENT: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-fn me() -> Option<usize> {
-    CLIENT.with(Cell::get)
-}
-
-struct State {
-    rng: SmallRng,
-    /// The client whose turn it is.
-    running: Option<usize>,
-    /// Clients waiting for their turn.
-    ready: BTreeSet<usize>,
-    /// Clients waiting for the card lock.
-    blocked: BTreeSet<usize>,
-    owner: Option<usize>,
-    depth: Vec<usize>,
-    /// The lock order: how many outermost locks were taken so far.
-    seq: u64,
-    /// Each client's last outermost lock.
-    last: Vec<u64>,
-    /// The chance that a command interrupts its client.
-    crash: f64,
-    /// Whether the lock excludes anyone (off: a test that the oracle can
-    /// fail).
-    locking: bool,
-}
-
-/// A deterministic [`CardScheduler`]: one client runs at a time, and the
-/// seeded generator picks the next one at every command and lock request.
-struct Scheduler {
-    state: Mutex<State>,
-    turn: Condvar,
-}
-
-impl Scheduler {
-    fn new(seed: u64, clients: usize, crash: f64, locking: bool) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(State {
-                rng: SmallRng::seed_from_u64(seed),
-                running: None,
-                ready: BTreeSet::new(),
-                blocked: BTreeSet::new(),
-                owner: None,
-                depth: vec![0; clients],
-                seq: 0,
-                last: vec![0; clients],
-                crash,
-                locking,
-            }),
-            turn: Condvar::new(),
-        })
-    }
-
-    /// Give the turn to a ready client, chosen by the generator.
-    fn schedule(s: &mut State) {
-        let ready: Vec<usize> = s.ready.iter().copied().collect();
-        s.running = if ready.is_empty() {
-            assert!(s.blocked.is_empty(), "every client waits for the lock");
-            None
-        } else {
-            let next = ready[s.rng.gen_range(0..ready.len())];
-            s.ready.remove(&next);
-            Some(next)
-        };
-    }
-
-    fn wait_turn<'a>(
-        &'a self,
-        mut s: std::sync::MutexGuard<'a, State>,
-        c: usize,
-    ) -> std::sync::MutexGuard<'a, State> {
-        self.turn.notify_all();
-        while s.running != Some(c) {
-            s = self.turn.wait(s).unwrap();
-        }
-        s
-    }
-
-    /// Let another ready client run, then wait for the turn again.
-    fn yield_turn<'a>(
-        &'a self,
-        mut s: std::sync::MutexGuard<'a, State>,
-        c: usize,
-    ) -> std::sync::MutexGuard<'a, State> {
-        s.ready.insert(c);
-        Self::schedule(&mut s);
-        self.wait_turn(s, c)
-    }
-
-    /// Run `body` as client `c`: it starts on its turn, and gives the turn
-    /// away when done.
-    fn run_client<T>(&self, c: usize, body: impl FnOnce() -> T) -> T {
-        CLIENT.with(|cell| cell.set(Some(c)));
-        {
-            let mut s = self.state.lock().unwrap();
-            s.ready.insert(c);
-            drop(self.wait_turn(s, c));
-        }
-        let result = body();
-        let mut s = self.state.lock().unwrap();
-        assert_eq!(s.depth[c], 0, "client {c} ended holding the lock");
-        Self::schedule(&mut s);
-        self.turn.notify_all();
-        result
-    }
-
-    fn last_lock(&self, c: usize) -> u64 {
-        self.state.lock().unwrap().last[c]
-    }
-
-    /// Give the first turn, once all `clients` are ready.
-    fn release(&self, clients: usize) {
-        loop {
-            let mut s = self.state.lock().unwrap();
-            if s.ready.len() == clients {
-                Self::schedule(&mut s);
-                self.turn.notify_all();
-                return;
-            }
-            drop(s);
-            std::thread::yield_now();
-        }
-    }
-}
-
-impl CardScheduler for Scheduler {
-    fn lock(&self) {
-        let Some(c) = me() else { return };
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
-        loop {
-            if !s.locking || s.owner.is_none() || s.owner == Some(c) {
-                if s.locking {
-                    s.owner = Some(c);
-                }
-                s.depth[c] += 1;
-                return;
-            }
-            s.blocked.insert(c);
-            Self::schedule(&mut s);
-            s = self.wait_turn(s, c);
-        }
-    }
-
-    /// An outermost lock for a sequence (a whole read, a write): the
-    /// operation's position in lock order.
-    fn sequence(&self) {
-        let Some(c) = me() else { return };
-        let mut s = self.state.lock().unwrap();
-        if s.depth[c] == 1 {
-            s.seq += 1;
-            s.last[c] = s.seq;
-        }
-    }
-
-    fn unlock(&self) {
-        let Some(c) = me() else { return };
-        let mut s = self.state.lock().unwrap();
-        s.depth[c] -= 1;
-        if s.depth[c] == 0 && s.owner == Some(c) {
-            s.owner = None;
-            let blocked = std::mem::take(&mut s.blocked);
-            s.ready.extend(blocked);
-        }
-    }
-
-    fn command(&self) -> anyhow::Result<()> {
-        let Some(c) = me() else { return Ok(()) };
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
-        let crash = s.crash;
-        if crash > 0.0 && s.rng.gen_bool(crash) {
-            anyhow::bail!("simulated crash");
-        }
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Clients and their log
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-enum Op {
-    Store(String, Vec<u8>),
-    Remove(String),
-    Fetch(String),
-    List,
-    /// Snapshot sessions (spec 0049): refresh the snapshot.
-    Refresh,
-    /// A question to the snapshot: the blob's content.
-    SnapFetch(String),
-    /// A store from the snapshot, with or without `IF_UNCHANGED`.
-    SnapStore(String, Vec<u8>, bool),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Outcome {
-    Stored,
-    Full,
-    Removed(usize),
-    Content(Option<Vec<u8>>),
-    Names(Vec<String>),
-    Changed,
-    Refreshed,
-    /// Interrupted (a simulated crash): took effect or not.
-    Interrupted,
-    Failed(String),
-}
-
-#[derive(Clone, Debug)]
-struct Record {
-    client: usize,
-    op: Op,
-    outcome: Outcome,
-    /// The op's last outermost lock (0: it took none).
-    pos: u64,
-    /// For a snapshot op: the position of the snapshot it used.
-    snap_pos: u64,
-}
 
 fn plain() -> StoreOptions<'static> {
     StoreOptions {
@@ -372,202 +149,6 @@ impl Session<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// The oracle
-// ---------------------------------------------------------------------------
-
-/// What a blob may hold: several candidates after an interrupted write
-/// (old or new), one otherwise.  Each candidate carries the version (the
-/// count of writes to the blob) that made it.
-type Candidates = Vec<(Option<Vec<u8>>, u32)>;
-
-#[derive(Clone, Default, Debug)]
-struct Model {
-    blobs: BTreeMap<String, Candidates>,
-}
-
-impl Model {
-    fn get(&mut self, name: &str) -> &mut Candidates {
-        self.blobs
-            .entry(name.to_owned())
-            .or_insert_with(|| vec![(None, 0)])
-    }
-
-    /// Keep the candidates that `keep` accepts; none left is a violation.
-    fn observe(
-        &mut self,
-        name: &str,
-        what: &str,
-        keep: impl Fn(&Option<Vec<u8>>) -> bool,
-    ) -> Result<(), String> {
-        let c = self.get(name);
-        c.retain(|(v, _)| keep(v));
-        if c.is_empty() {
-            return Err(format!("{what}: no serial order explains '{name}'"));
-        }
-        Ok(())
-    }
-
-    fn version(&mut self, name: &str) -> u32 {
-        self.get(name).iter().map(|(_, v)| *v).max().unwrap_or(0)
-    }
-
-    fn set(&mut self, name: &str, content: Option<Vec<u8>>) {
-        let v = self.version(name) + 1;
-        *self.get(name) = vec![(content, v)];
-    }
-
-    fn maybe(&mut self, name: &str, content: Option<Vec<u8>>) {
-        let v = self.version(name) + 1;
-        self.get(name).push((content, v));
-    }
-
-    /// What `IF_UNCHANGED` must answer between two states, if certain
-    /// (spec 0049, S4): it compares the blob as it is, so a blob that
-    /// changed and came back (created, then removed) may pass either way.
-    fn conflict(a: &mut Model, b: &mut Model, name: &str) -> Option<bool> {
-        let (va, vb) = (a.get(name).clone(), b.get(name).clone());
-        if va.len() != 1 || vb.len() != 1 {
-            return None;
-        }
-        let ((ca, na), (cb, nb)) = (&va[0], &vb[0]);
-        if ca != cb {
-            Some(true)
-        } else if na == nb {
-            Some(false)
-        } else {
-            None
-        }
-    }
-}
-
-fn short(op: &Op) -> String {
-    match op {
-        Op::Store(n, d) => format!("store {n} ({} bytes)", d.len()),
-        Op::SnapStore(n, d, f) => {
-            format!("snapshot store {n} ({} bytes, if unchanged: {f})", d.len())
-        }
-        other => format!("{other:?}"),
-    }
-}
-
-/// Replay `log` in lock order on the model; check every answer and the
-/// final store `end` (name → content).
-fn check(log: &[Record], end: &BTreeMap<String, Vec<u8>>) -> Result<Stats, String> {
-    let mut stats = Stats::default();
-    let mut ops: Vec<&Record> = log
-        .iter()
-        .filter(|r| r.pos != 0 || r.snap_pos != 0)
-        .collect();
-    // A snapshot question is answered at its snapshot's position.
-    ops.sort_by_key(|r| match r.op {
-        Op::SnapFetch(_) => r.snap_pos,
-        _ => r.pos,
-    });
-    let mut model = Model::default();
-    let mut history: BTreeMap<u64, Model> = BTreeMap::new();
-    history.insert(0, model.clone());
-    let trace = std::env::var_os("YB_FUZZ_TRACE").is_some();
-    for r in ops {
-        if trace {
-            eprintln!(
-                "lock {:3} snap {:3} client {} {} -> {:?}",
-                r.pos,
-                r.snap_pos,
-                r.client,
-                short(&r.op),
-                match &r.outcome {
-                    Outcome::Content(Some(c)) => format!("{} bytes", c.len()),
-                    o => format!("{o:?}"),
-                }
-            );
-        }
-        let at = |what: &str| {
-            format!(
-                "{what} (client {}, {}, lock {})",
-                r.client,
-                short(&r.op),
-                r.pos
-            )
-        };
-        if let Outcome::Failed(e) = &r.outcome {
-            return Err(at(&format!("unexpected error: {e}")));
-        }
-        match (&r.op, &r.outcome) {
-            (_, Outcome::Interrupted) => {
-                stats.interrupted += 1;
-                match &r.op {
-                    Op::Store(n, d) | Op::SnapStore(n, d, _) => model.maybe(n, Some(d.clone())),
-                    Op::Remove(n) => model.maybe(n, None),
-                    _ => {}
-                }
-            }
-            (Op::Store(n, d) | Op::SnapStore(n, d, _), Outcome::Stored) => {
-                if let Op::SnapStore(_, _, true) = &r.op {
-                    let mut then = history.range(..=r.snap_pos).last().unwrap().1.clone();
-                    if Model::conflict(&mut then, &mut model, n) == Some(true) {
-                        return Err(at("stored despite IF_UNCHANGED, though the blob changed"));
-                    }
-                }
-                stats.stored += 1;
-                model.set(n, Some(d.clone()));
-            }
-            (Op::Store(..) | Op::SnapStore(..), Outcome::Full) => stats.full += 1,
-            (Op::SnapStore(n, _, true), Outcome::Changed) => {
-                let mut then = history.range(..=r.snap_pos).last().unwrap().1.clone();
-                if Model::conflict(&mut then, &mut model, n) == Some(false) {
-                    return Err(at("CHANGED, though the blob did not change"));
-                }
-                stats.changed += 1;
-            }
-            (Op::Remove(n), Outcome::Removed(k)) => {
-                model.observe(n, &at("remove"), |v| v.is_some() == (*k == 1))?;
-                // Removing an absent blob writes nothing.
-                if *k == 1 {
-                    model.set(n, None);
-                }
-            }
-            (Op::Fetch(n), Outcome::Content(got)) => {
-                model.observe(n, &at("fetch"), |v| v == got)?;
-                stats.reads += 1;
-            }
-            (Op::SnapFetch(n), Outcome::Content(got)) => {
-                let mut then = history.range(..=r.snap_pos).last().unwrap().1.clone();
-                then.observe(n, &at("snapshot fetch"), |v| v == got)?;
-                stats.reads += 1;
-            }
-            (Op::List, Outcome::Names(names)) => {
-                for n in NAMES {
-                    let present = names.iter().any(|x| x == n);
-                    model.observe(n, &at("list"), |v| v.is_some() == present)?;
-                }
-                stats.reads += 1;
-            }
-            (Op::Refresh, Outcome::Refreshed) => {}
-            (op, out) => return Err(format!("unexpected outcome {out:?} for {op:?}")),
-        }
-        let key = match r.op {
-            Op::SnapFetch(_) => continue,
-            _ => r.pos,
-        };
-        history.insert(key, model.clone());
-    }
-    for n in NAMES {
-        let got = end.get(n).cloned();
-        model.observe(n, "the final store", |v| *v == got)?;
-    }
-    Ok(stats)
-}
-
-#[derive(Default, Debug)]
-struct Stats {
-    stored: usize,
-    full: usize,
-    changed: usize,
-    interrupted: usize,
-    reads: usize,
-}
-
-// ---------------------------------------------------------------------------
 // A run
 // ---------------------------------------------------------------------------
 
@@ -675,20 +256,14 @@ fn run(cfg: &Run) -> Result<Stats, String> {
             .expect("listed");
         end.insert(b.name, data);
     }
-    check(&log, &end)
+    check(&log, &end, &NAMES)
 }
 
 fn run_seeds(seeds: std::ops::Range<u64>, cfg: impl Fn(u64) -> Run) -> Stats {
     let mut total = Stats::default();
     for seed in seeds {
         match run(&cfg(seed)) {
-            Ok(s) => {
-                total.stored += s.stored;
-                total.full += s.full;
-                total.changed += s.changed;
-                total.interrupted += s.interrupted;
-                total.reads += s.reads;
-            }
+            Ok(s) => total.add(&s),
             Err(e) => panic!("seed {seed}: {e}"),
         }
     }

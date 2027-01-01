@@ -1,8 +1,9 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
-//! Test primitives: `ToyFilesystem` and `OperationGenerator`.
+//! Test primitives: `ToyFilesystem` and `OperationGenerator`; the seeded
+//! scheduler and the oracle of the concurrency tests ([`fuzz`]).
 //!
 //! Available under `#[cfg(any(test, feature = "test-utils"))]` and also
 //! re-exported from the crate root when the `test-utils` feature is enabled,
@@ -11,6 +12,8 @@
 use std::collections::{HashMap, HashSet};
 
 use rand::{rngs::SmallRng, Rng, SeedableRng};
+
+pub mod fuzz;
 
 // ---------------------------------------------------------------------------
 // ToyFilesystem

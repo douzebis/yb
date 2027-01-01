@@ -1,0 +1,618 @@
+// SPDX-FileCopyrightText: 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+//
+// SPDX-License-Identifier: MIT
+
+//! The seeded scheduler and the oracle of the concurrency tests (specs
+//! 0048 and 0049; spec 0066 S3.13.1).
+//!
+//! Several clients, each on its own thread, use one simulated device.  The
+//! [`Scheduler`] runs one client at a time and lets a seeded generator
+//! choose who runs next at every point where another client may run: each
+//! card command and each request for the card lock ([`CardScheduler`]),
+//! and, when the test plugs a FIDO2 device in, each report written to it.
+//! A seed therefore replays the same interleaving.
+//!
+//! A FIDO2 device serves one client at a time (as one device does); a
+//! request that waits for a touch is held by the device, and the scheduler
+//! ends it at a seeded step ([`HeldTouches`]), with a touch, the token's
+//! timeout or a cancel.  The test's libfido2 I/O functions call
+//! [`Scheduler::opened`], [`Scheduler::closed`], [`Scheduler::before_write`]
+//! and [`Scheduler::before_read`].  Reads are not switching points: how
+//! many keepalives a held request gets depends on time.
+//!
+//! The oracle ([`check`]) replays the operations in the order of the card
+//! lock on a model (name → content) and checks every answer and the final
+//! store: operations are serializable (invariant 0020), and snapshot
+//! sessions answer as of their snapshot and detect conflicts exactly
+//! (invariant 0021).
+
+use crate::piv::CardScheduler;
+use rand::rngs::SmallRng;
+use rand::{Rng, SeedableRng};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+// ---------------------------------------------------------------------------
+// The scheduler
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static CLIENT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The calling thread's client, if it is one.
+pub fn me() -> Option<usize> {
+    CLIENT.with(Cell::get)
+}
+
+/// How the scheduler ends a held touch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The user touches.
+    Touched,
+    /// The token's own timeout.
+    TimedOut,
+    /// The request is canceled (`yb_core::fido2::cancel_touch`).
+    Canceled,
+}
+
+/// The FIDO2 device of a run, which holds the requests that wait for a
+/// touch until the scheduler ends them.
+pub trait HeldTouches: Send + Sync {
+    /// Whether a request waits for a touch.
+    fn pending(&self) -> bool;
+    /// End the waiting request, and return once the device has answered.
+    fn end(&self, ending: Ending);
+}
+
+struct State {
+    rng: SmallRng,
+    /// The client whose turn it is.
+    running: Option<usize>,
+    /// Clients waiting for their turn.
+    ready: BTreeSet<usize>,
+    /// Clients waiting for the card lock.
+    blocked: BTreeSet<usize>,
+    owner: Option<usize>,
+    depth: Vec<usize>,
+    /// The lock order: how many outermost locks were taken so far.
+    seq: u64,
+    /// Each client's last outermost lock.
+    last: Vec<u64>,
+    /// The chance that a command interrupts its client.
+    crash: f64,
+    /// Whether the lock excludes anyone (off: a test that the oracle can
+    /// fail).
+    locking: bool,
+    /// The client whose touch request the device holds.
+    touching: Option<usize>,
+    /// The FIDO2 connections, in the order the device serves them.
+    conns: VecDeque<usize>,
+    /// Clients whose connection waits for the device.
+    device_blocked: BTreeSet<usize>,
+    /// What happened, in order: the same for the same seed.
+    trace: Vec<String>,
+}
+
+/// A deterministic [`CardScheduler`]: one client runs at a time, and the
+/// seeded generator picks the next one at every switching point.
+pub struct Scheduler {
+    state: Mutex<State>,
+    turn: Condvar,
+    touches: Option<Arc<dyn HeldTouches>>,
+}
+
+impl Scheduler {
+    /// A scheduler for `clients` clients on a PIV device.  `crash` is the
+    /// chance that a card command interrupts its client; `locking` off
+    /// lets clients ignore the card lock.
+    pub fn new(seed: u64, clients: usize, crash: f64, locking: bool) -> Arc<Self> {
+        Self::build(seed, clients, crash, locking, None)
+    }
+
+    /// The same, with a FIDO2 device whose touches the scheduler ends.
+    pub fn with_touches(
+        seed: u64,
+        clients: usize,
+        crash: f64,
+        locking: bool,
+        touches: Arc<dyn HeldTouches>,
+    ) -> Arc<Self> {
+        Self::build(seed, clients, crash, locking, Some(touches))
+    }
+
+    fn build(
+        seed: u64,
+        clients: usize,
+        crash: f64,
+        locking: bool,
+        touches: Option<Arc<dyn HeldTouches>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                rng: SmallRng::seed_from_u64(seed),
+                running: None,
+                ready: BTreeSet::new(),
+                blocked: BTreeSet::new(),
+                owner: None,
+                depth: vec![0; clients],
+                seq: 0,
+                last: vec![0; clients],
+                crash,
+                locking,
+                touching: None,
+                conns: VecDeque::new(),
+                device_blocked: BTreeSet::new(),
+                trace: Vec::new(),
+            }),
+            turn: Condvar::new(),
+            touches,
+        })
+    }
+
+    /// Choose what happens next: a ready client runs, or the held touch
+    /// ends and its client runs.
+    fn schedule(&self, s: &mut State) {
+        let ready: Vec<usize> = s.ready.iter().copied().collect();
+        let choices = ready.len() + usize::from(s.touching.is_some());
+        if choices == 0 {
+            assert!(
+                s.blocked.is_empty() && s.device_blocked.is_empty(),
+                "every client waits: {:?}",
+                s.trace.last()
+            );
+            s.running = None;
+            return;
+        }
+        let pick = s.rng.gen_range(0..choices);
+        if pick < ready.len() {
+            let next = ready[pick];
+            s.ready.remove(&next);
+            s.running = Some(next);
+            return;
+        }
+        let c = s.touching.take().expect("a held touch");
+        let ending = match s.rng.gen_range(0..3) {
+            0 => Ending::Touched,
+            1 => Ending::TimedOut,
+            _ => Ending::Canceled,
+        };
+        s.trace.push(format!("{c}: touch ends, {ending:?}"));
+        self.touches.as_ref().expect("a FIDO2 device").end(ending);
+        s.running = Some(c);
+    }
+
+    fn wait_turn<'a>(&'a self, mut s: MutexGuard<'a, State>, c: usize) -> MutexGuard<'a, State> {
+        self.turn.notify_all();
+        while s.running != Some(c) {
+            s = self.turn.wait(s).unwrap();
+        }
+        s
+    }
+
+    /// Let another ready client run, then wait for the turn again.
+    fn yield_turn<'a>(&'a self, mut s: MutexGuard<'a, State>, c: usize) -> MutexGuard<'a, State> {
+        s.ready.insert(c);
+        self.schedule(&mut s);
+        self.wait_turn(s, c)
+    }
+
+    /// Run `body` as client `c`: it starts on its turn, and gives the turn
+    /// away when done.
+    pub fn run_client<T>(&self, c: usize, body: impl FnOnce() -> T) -> T {
+        CLIENT.with(|cell| cell.set(Some(c)));
+        {
+            let mut s = self.state.lock().unwrap();
+            s.ready.insert(c);
+            drop(self.wait_turn(s, c));
+        }
+        let result = body();
+        let mut s = self.state.lock().unwrap();
+        assert_eq!(s.depth[c], 0, "client {c} ended holding the lock");
+        s.trace.push(format!("{c}: done"));
+        self.schedule(&mut s);
+        self.turn.notify_all();
+        result
+    }
+
+    /// Client `c`'s last outermost lock (0: none yet).
+    pub fn last_lock(&self, c: usize) -> u64 {
+        self.state.lock().unwrap().last[c]
+    }
+
+    /// Give the first turn, once all `clients` are ready: the run then
+    /// depends on the seed only.
+    pub fn release(&self, clients: usize) {
+        loop {
+            let mut s = self.state.lock().unwrap();
+            if s.ready.len() == clients {
+                self.schedule(&mut s);
+                self.turn.notify_all();
+                return;
+            }
+            drop(s);
+            std::thread::yield_now();
+        }
+    }
+
+    /// What happened so far, in order.
+    pub fn trace(&self) -> Vec<String> {
+        self.state.lock().unwrap().trace.clone()
+    }
+
+    // --- The FIDO2 hooks, called by the test's libfido2 I/O functions ---
+
+    /// Client `c` opened a connection to the device.
+    pub fn opened(&self, c: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.conns.push_back(c);
+        s.trace.push(format!("{c}: opens"));
+    }
+
+    /// Client `c` closed its connection: the next one is served.
+    pub fn closed(&self, c: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.conns.retain(|&x| x != c);
+        s.trace.push(format!("{c}: closes"));
+        if let Some(&next) = s.conns.front() {
+            if s.device_blocked.remove(&next) {
+                s.ready.insert(next);
+            }
+        }
+    }
+
+    /// Before client `c` writes a report: a switching point.
+    pub fn before_write(&self, c: usize) {
+        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
+        s.trace.push(format!("{c}: fido2"));
+    }
+
+    /// Before client `c` reads a report: it waits while the device serves
+    /// another client, leaves the running clients while its request waits
+    /// for a touch, and goes on once `readable` says the reply is there.
+    pub fn before_read(&self, c: usize, readable: impl Fn() -> bool) {
+        let touches = self.touches.as_ref().expect("a FIDO2 device");
+        let mut s = self.state.lock().unwrap();
+        if s.conns.front() != Some(&c) {
+            s.trace.push(format!("{c}: waits for the device"));
+            s.device_blocked.insert(c);
+            self.schedule(&mut s);
+            s = self.wait_turn(s, c);
+        }
+        drop(s);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if touches.pending() {
+                let mut s = self.state.lock().unwrap();
+                s.trace.push(format!("{c}: touch pending"));
+                s.touching = Some(c);
+                self.schedule(&mut s);
+                drop(self.wait_turn(s, c));
+                continue;
+            }
+            if readable() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no reply from the device");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl CardScheduler for Scheduler {
+    fn lock(&self) {
+        let Some(c) = me() else { return };
+        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
+        loop {
+            if !s.locking || s.owner.is_none() || s.owner == Some(c) {
+                if s.locking {
+                    s.owner = Some(c);
+                }
+                s.depth[c] += 1;
+                return;
+            }
+            s.blocked.insert(c);
+            self.schedule(&mut s);
+            s = self.wait_turn(s, c);
+        }
+    }
+
+    /// An outermost lock for a sequence (a whole read, a write): the
+    /// operation's position in lock order.
+    fn sequence(&self) {
+        let Some(c) = me() else { return };
+        let mut s = self.state.lock().unwrap();
+        if s.depth[c] == 1 {
+            s.seq += 1;
+            s.last[c] = s.seq;
+        }
+    }
+
+    fn unlock(&self) {
+        let Some(c) = me() else { return };
+        let mut s = self.state.lock().unwrap();
+        s.depth[c] -= 1;
+        if s.depth[c] == 0 && s.owner == Some(c) {
+            s.owner = None;
+            let blocked = std::mem::take(&mut s.blocked);
+            s.ready.extend(blocked);
+        }
+    }
+
+    fn command(&self) -> anyhow::Result<()> {
+        let Some(c) = me() else { return Ok(()) };
+        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
+        let event = match s.touching {
+            Some(t) => format!("{c}: card (during {t}'s touch)"),
+            None => format!("{c}: card"),
+        };
+        s.trace.push(event);
+        let crash = s.crash;
+        if crash > 0.0 && s.rng.gen_bool(crash) {
+            anyhow::bail!("simulated crash");
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The operations and their log
+// ---------------------------------------------------------------------------
+
+/// A client's operation.
+#[derive(Clone, Debug)]
+pub enum Op {
+    Store(String, Vec<u8>),
+    Remove(String),
+    Fetch(String),
+    List,
+    /// Snapshot sessions (spec 0049): refresh the snapshot.
+    Refresh,
+    /// A question to the snapshot: the blob's content.
+    SnapFetch(String),
+    /// A store from the snapshot, with or without `IF_UNCHANGED`.
+    SnapStore(String, Vec<u8>, bool),
+}
+
+/// What an operation answered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Stored,
+    Full,
+    Removed(usize),
+    Content(Option<Vec<u8>>),
+    Names(Vec<String>),
+    Changed,
+    Refreshed,
+    /// Interrupted (a simulated crash): took effect or not.
+    Interrupted,
+    Failed(String),
+}
+
+/// One operation of one client, with its place in lock order.
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub client: usize,
+    pub op: Op,
+    pub outcome: Outcome,
+    /// The op's last outermost lock (0: it took none).
+    pub pos: u64,
+    /// For a snapshot op: the position of the snapshot it used.
+    pub snap_pos: u64,
+}
+
+// ---------------------------------------------------------------------------
+// The oracle
+// ---------------------------------------------------------------------------
+
+/// What a blob may hold: several candidates after an interrupted write
+/// (old or new), one otherwise.  Each candidate carries the version (the
+/// count of writes to the blob) that made it.
+type Candidates = Vec<(Option<Vec<u8>>, u32)>;
+
+#[derive(Clone, Default, Debug)]
+struct Model {
+    blobs: BTreeMap<String, Candidates>,
+}
+
+impl Model {
+    fn get(&mut self, name: &str) -> &mut Candidates {
+        self.blobs
+            .entry(name.to_owned())
+            .or_insert_with(|| vec![(None, 0)])
+    }
+
+    /// Keep the candidates that `keep` accepts; none left is a violation.
+    fn observe(
+        &mut self,
+        name: &str,
+        what: &str,
+        keep: impl Fn(&Option<Vec<u8>>) -> bool,
+    ) -> Result<(), String> {
+        let c = self.get(name);
+        c.retain(|(v, _)| keep(v));
+        if c.is_empty() {
+            return Err(format!("{what}: no serial order explains '{name}'"));
+        }
+        Ok(())
+    }
+
+    fn version(&mut self, name: &str) -> u32 {
+        self.get(name).iter().map(|(_, v)| *v).max().unwrap_or(0)
+    }
+
+    fn set(&mut self, name: &str, content: Option<Vec<u8>>) {
+        let v = self.version(name) + 1;
+        *self.get(name) = vec![(content, v)];
+    }
+
+    fn maybe(&mut self, name: &str, content: Option<Vec<u8>>) {
+        let v = self.version(name) + 1;
+        self.get(name).push((content, v));
+    }
+
+    /// What `IF_UNCHANGED` must answer between two states, if certain
+    /// (spec 0049, S4): it compares the blob as it is, so a blob that
+    /// changed and came back (created, then removed) may pass either way.
+    fn conflict(a: &mut Model, b: &mut Model, name: &str) -> Option<bool> {
+        let (va, vb) = (a.get(name).clone(), b.get(name).clone());
+        if va.len() != 1 || vb.len() != 1 {
+            return None;
+        }
+        let ((ca, na), (cb, nb)) = (&va[0], &vb[0]);
+        if ca != cb {
+            Some(true)
+        } else if na == nb {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+fn short(op: &Op) -> String {
+    match op {
+        Op::Store(n, d) => format!("store {n} ({} bytes)", d.len()),
+        Op::SnapStore(n, d, f) => {
+            format!("snapshot store {n} ({} bytes, if unchanged: {f})", d.len())
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// What a run exercised.
+#[derive(Default, Debug)]
+pub struct Stats {
+    pub stored: usize,
+    pub full: usize,
+    pub changed: usize,
+    pub interrupted: usize,
+    pub reads: usize,
+}
+
+impl Stats {
+    /// Add another run's figures.
+    pub fn add(&mut self, other: &Stats) {
+        self.stored += other.stored;
+        self.full += other.full;
+        self.changed += other.changed;
+        self.interrupted += other.interrupted;
+        self.reads += other.reads;
+    }
+}
+
+/// Replay `log` in lock order on the model; check every answer and the
+/// final store `end` (name → content).  `names` are the blob names the
+/// clients use (a listing is checked for each).  `YB_FUZZ_TRACE` prints
+/// the replay.
+pub fn check(
+    log: &[Record],
+    end: &BTreeMap<String, Vec<u8>>,
+    names: &[&str],
+) -> Result<Stats, String> {
+    let mut stats = Stats::default();
+    let mut ops: Vec<&Record> = log
+        .iter()
+        .filter(|r| r.pos != 0 || r.snap_pos != 0)
+        .collect();
+    // A snapshot question is answered at its snapshot's position.
+    ops.sort_by_key(|r| match r.op {
+        Op::SnapFetch(_) => r.snap_pos,
+        _ => r.pos,
+    });
+    let mut model = Model::default();
+    let mut history: BTreeMap<u64, Model> = BTreeMap::new();
+    history.insert(0, model.clone());
+    let trace = std::env::var_os("YB_FUZZ_TRACE").is_some();
+    for r in ops {
+        if trace {
+            eprintln!(
+                "lock {:3} snap {:3} client {} {} -> {:?}",
+                r.pos,
+                r.snap_pos,
+                r.client,
+                short(&r.op),
+                match &r.outcome {
+                    Outcome::Content(Some(c)) => format!("{} bytes", c.len()),
+                    o => format!("{o:?}"),
+                }
+            );
+        }
+        let at = |what: &str| {
+            format!(
+                "{what} (client {}, {}, lock {})",
+                r.client,
+                short(&r.op),
+                r.pos
+            )
+        };
+        if let Outcome::Failed(e) = &r.outcome {
+            return Err(at(&format!("unexpected error: {e}")));
+        }
+        match (&r.op, &r.outcome) {
+            (_, Outcome::Interrupted) => {
+                stats.interrupted += 1;
+                match &r.op {
+                    Op::Store(n, d) | Op::SnapStore(n, d, _) => model.maybe(n, Some(d.clone())),
+                    Op::Remove(n) => model.maybe(n, None),
+                    _ => {}
+                }
+            }
+            (Op::Store(n, d) | Op::SnapStore(n, d, _), Outcome::Stored) => {
+                if let Op::SnapStore(_, _, true) = &r.op {
+                    let mut then = history.range(..=r.snap_pos).last().unwrap().1.clone();
+                    if Model::conflict(&mut then, &mut model, n) == Some(true) {
+                        return Err(at("stored despite IF_UNCHANGED, though the blob changed"));
+                    }
+                }
+                stats.stored += 1;
+                model.set(n, Some(d.clone()));
+            }
+            (Op::Store(..) | Op::SnapStore(..), Outcome::Full) => stats.full += 1,
+            (Op::SnapStore(n, _, true), Outcome::Changed) => {
+                let mut then = history.range(..=r.snap_pos).last().unwrap().1.clone();
+                if Model::conflict(&mut then, &mut model, n) == Some(false) {
+                    return Err(at("CHANGED, though the blob did not change"));
+                }
+                stats.changed += 1;
+            }
+            (Op::Remove(n), Outcome::Removed(k)) => {
+                model.observe(n, &at("remove"), |v| v.is_some() == (*k == 1))?;
+                // Removing an absent blob writes nothing.
+                if *k == 1 {
+                    model.set(n, None);
+                }
+            }
+            (Op::Fetch(n), Outcome::Content(got)) => {
+                model.observe(n, &at("fetch"), |v| v == got)?;
+                stats.reads += 1;
+            }
+            (Op::SnapFetch(n), Outcome::Content(got)) => {
+                let mut then = history.range(..=r.snap_pos).last().unwrap().1.clone();
+                then.observe(n, &at("snapshot fetch"), |v| v == got)?;
+                stats.reads += 1;
+            }
+            (Op::List, Outcome::Names(listed)) => {
+                for n in names {
+                    let present = listed.iter().any(|x| x == n);
+                    model.observe(n, &at("list"), |v| v.is_some() == present)?;
+                }
+                stats.reads += 1;
+            }
+            (Op::Refresh, Outcome::Refreshed) => {}
+            (op, out) => return Err(format!("unexpected outcome {out:?} for {op:?}")),
+        }
+        let key = match r.op {
+            Op::SnapFetch(_) => continue,
+            _ => r.pos,
+        };
+        history.insert(key, model.clone());
+    }
+    for n in names {
+        let got = end.get(*n).cloned();
+        model.observe(n, "the final store", |v| *v == got)?;
+    }
+    Ok(stats)
+}

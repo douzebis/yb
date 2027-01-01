@@ -2,53 +2,36 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! Spec 0066 S3.13.1, step 3.2 of its order of work: the prototype of the
-//! fuzzer's FIDO2 part.
+//! Spec 0066 S3.13.1 — concurrent access with the FIDO2 side.
 //!
-//! The question: can a seed replay when a client is blocked inside
-//! libfido2 during a touch?  Today's scheduler (`yb-core/tests/
-//! concurrency_tests.rs`) runs one client at a time and switches at card
-//! commands; a client waiting for a touch waits inside libfido2, where no
-//! card hook runs.
+//! The clients share one simulated YubiKey: its PIV side (`VirtualPiv`)
+//! and its FIDO2 side, the emulator's server, in process, which serves one
+//! connection at a time, as one device does.  The seeded scheduler of
+//! `yb_core::test_utils::fuzz` orders them: the clients' libfido2 talks to
+//! the emulator through I/O functions of this file, which call its FIDO2
+//! hooks.  A request that waits for a touch is held (`Touch::Never`) until
+//! the scheduler ends it at a seeded step, with a touch, the token's
+//! timeout, or a cancel (`yb_core::fido2::cancel_touch`).
 //!
-//! How this prototype answers it:
-//!
-//! - one emulator for every client: the emulator's server
-//!   (`yb_fido2_emulator::server`), in process, which serves one
-//!   connection at a time, first come first served, as one device would;
-//! - the clients' libfido2 talks to it through I/O functions of this file,
-//!   which are the FIDO2 hooks: each report written is a point where the
-//!   scheduler may switch; a read finds the reply, or the request pending
-//!   for a touch, or the device serving another client;
-//! - a pending touch is held (`Touch::Never`) until the scheduler ends it,
-//!   at a seeded step, with a touch, the token's timeout, or a cancel
-//!   (`yb_core::fido2::cancel_touch`, as a cancel token will); it then
-//!   waits until the emulator has answered, and resumes the client alone;
-//! - reads are not switching points: the keepalives a held request gets
-//!   depend on time, so the number of reads does too.
-//!
-//! The test runs each seed twice and asks for the same trace and the same
-//! answers, then checks that the seeds reached the cases that matter: a
-//! PIV client running during a touch, a client waiting for the device, and
-//! each way a touch ends.
+//! The first test is the prototype of step 3.2 of spec 0066's order of
+//! work: a seed replays when a client is blocked inside libfido2 during a
+//! touch.  `YB_FUZZ_TRACE` prints each seed's trace.
 
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
-use std::cell::Cell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yb_core::fido2::ffi::FidoDevIo;
 use yb_core::fido2::Device;
 use yb_core::orchestrator::post_quantum::{create_post_quantum_store, PostQuantumProtection};
 use yb_core::orchestrator::{store_blob_with_options, WriteOptions};
-use yb_core::piv::{CardScheduler, MgmtAlgo, PivBackend, VirtualPiv};
+use yb_core::piv::{MgmtAlgo, PivBackend, VirtualPiv};
 use yb_core::store::Store;
+use yb_core::test_utils::fuzz::{me, Ending, HeldTouches, Scheduler};
 use yb_core::{list_blobs, Compression};
 use yb_fido2_emulator::server::Server;
 use yb_fido2_emulator::Touch;
@@ -60,16 +43,8 @@ const SECRET: &[u8] = b"the secret of blob a";
 const REPORT_LEN: usize = 64;
 
 // ---------------------------------------------------------------------------
-// The scheduler
+// The emulator's touches, held for the scheduler
 // ---------------------------------------------------------------------------
-
-thread_local! {
-    static CLIENT: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-fn me() -> Option<usize> {
-    CLIENT.with(Cell::get)
-}
 
 /// The scheduler of the running seed, for the I/O functions (C callbacks
 /// with no context).
@@ -79,237 +54,29 @@ fn current() -> Option<Arc<Scheduler>> {
     CURRENT.lock().unwrap().clone()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ending {
-    Touched,
-    TimedOut,
-    Canceled,
-}
+/// The emulator's server holds a request that waits for a touch
+/// (`Touch::Never`) until the scheduler ends it.
+struct ServerTouches(Arc<Server>);
 
-struct State {
-    rng: StdRng,
-    running: Option<usize>,
-    ready: BTreeSet<usize>,
-    /// Clients waiting for the card lock.
-    card_blocked: BTreeSet<usize>,
-    card_owner: Option<usize>,
-    depth: Vec<usize>,
-    /// The client whose touch request is pending, held by the emulator.
-    touching: Option<usize>,
-    /// The FIDO2 connections, in the order the emulator serves them.
-    conns: VecDeque<usize>,
-    /// Clients whose connection waits for the emulator.
-    device_blocked: BTreeSet<usize>,
-    trace: Vec<String>,
-}
-
-struct Scheduler {
-    state: Mutex<State>,
-    turn: Condvar,
-    server: Arc<Server>,
-}
-
-impl Scheduler {
-    fn new(seed: u64, clients: usize, server: Arc<Server>) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(State {
-                rng: StdRng::seed_from_u64(seed),
-                running: None,
-                ready: BTreeSet::new(),
-                card_blocked: BTreeSet::new(),
-                card_owner: None,
-                depth: vec![0; clients],
-                touching: None,
-                conns: VecDeque::new(),
-                device_blocked: BTreeSet::new(),
-                trace: Vec::new(),
-            }),
-            turn: Condvar::new(),
-            server,
-        })
+impl HeldTouches for ServerTouches {
+    fn pending(&self) -> bool {
+        self.0.pending_since().is_some()
     }
 
-    /// Choose what happens next: a ready client runs, or the pending touch
-    /// ends (and its client runs).
-    fn schedule(&self, s: &mut State) {
-        let ready: Vec<usize> = s.ready.iter().copied().collect();
-        let choices = ready.len() + usize::from(s.touching.is_some());
-        if choices == 0 {
-            assert!(
-                s.card_blocked.is_empty() && s.device_blocked.is_empty(),
-                "every client waits: {:?}",
-                s.trace
-            );
-            s.running = None;
-            return;
-        }
-        let pick = s.rng.gen_range(0..choices);
-        if pick < ready.len() {
-            let next = ready[pick];
-            s.ready.remove(&next);
-            s.running = Some(next);
-            return;
-        }
-        let c = s.touching.take().unwrap();
-        let ending = match s.rng.gen_range(0..3) {
-            0 => Ending::Touched,
-            1 => Ending::TimedOut,
-            _ => Ending::Canceled,
-        };
-        s.trace.push(format!("{c}: touch ends, {ending:?}"));
-        self.end_touch(ending);
-        s.running = Some(c);
-    }
-
-    /// End the held request, and wait until the emulator has answered it.
-    fn end_touch(&self, ending: Ending) {
+    fn end(&self, ending: Ending) {
+        let server = &self.0;
         match ending {
-            Ending::Touched => self.server.set_touch_mode(Touch::At(Instant::now())),
-            Ending::TimedOut => self.server.set_token_timeout(Some(Duration::ZERO)),
+            Ending::Touched => server.set_touch_mode(Touch::At(Instant::now())),
+            Ending::TimedOut => server.set_token_timeout(Some(Duration::ZERO)),
             Ending::Canceled => assert!(yb_core::fido2::cancel_touch(), "no touch request"),
         }
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.server.pending_since().is_some() {
+        while server.pending_since().is_some() {
             assert!(Instant::now() < deadline, "the emulator kept the request");
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.server.set_touch_mode(Touch::Never);
-        self.server.set_token_timeout(None);
-    }
-
-    fn wait_turn<'a>(&'a self, mut s: MutexGuard<'a, State>, c: usize) -> MutexGuard<'a, State> {
-        self.turn.notify_all();
-        while s.running != Some(c) {
-            s = self.turn.wait(s).unwrap();
-        }
-        s
-    }
-
-    fn yield_turn<'a>(&'a self, mut s: MutexGuard<'a, State>, c: usize) -> MutexGuard<'a, State> {
-        s.ready.insert(c);
-        self.schedule(&mut s);
-        self.wait_turn(s, c)
-    }
-
-    fn run_client<T>(&self, c: usize, body: impl FnOnce() -> T) -> T {
-        CLIENT.with(|cell| cell.set(Some(c)));
-        {
-            let mut s = self.state.lock().unwrap();
-            s.ready.insert(c);
-            drop(self.wait_turn(s, c));
-        }
-        let result = body();
-        let mut s = self.state.lock().unwrap();
-        s.trace.push(format!("{c}: done"));
-        assert_eq!(s.depth[c], 0, "client {c} ended holding the card lock");
-        self.schedule(&mut s);
-        self.turn.notify_all();
-        result
-    }
-
-    fn release(&self, clients: usize) {
-        loop {
-            let mut s = self.state.lock().unwrap();
-            if s.ready.len() == clients {
-                self.schedule(&mut s);
-                self.turn.notify_all();
-                return;
-            }
-            drop(s);
-            std::thread::yield_now();
-        }
-    }
-
-    // --- The FIDO2 hooks -------------------------------------------------
-
-    fn opened(&self, c: usize) {
-        let mut s = self.state.lock().unwrap();
-        s.conns.push_back(c);
-        s.trace.push(format!("{c}: opens"));
-    }
-
-    fn closed(&self, c: usize) {
-        let mut s = self.state.lock().unwrap();
-        s.conns.retain(|&x| x != c);
-        s.trace.push(format!("{c}: closes"));
-        if let Some(&next) = s.conns.front() {
-            if s.device_blocked.remove(&next) {
-                s.ready.insert(next);
-            }
-        }
-    }
-
-    fn before_write(&self, c: usize) {
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
-        s.trace.push(format!("{c}: fido2"));
-    }
-
-    /// Before a read: wait for the device, or hold the touch, or go on
-    /// once the reply is there.
-    fn before_read(&self, c: usize, stream: &UnixStream) {
-        let mut s = self.state.lock().unwrap();
-        if s.conns.front() != Some(&c) {
-            s.trace.push(format!("{c}: waits for the device"));
-            s.device_blocked.insert(c);
-            self.schedule(&mut s);
-            s = self.wait_turn(s, c);
-        }
-        drop(s);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if self.server.pending_since().is_some() {
-                let mut s = self.state.lock().unwrap();
-                s.trace.push(format!("{c}: touch pending"));
-                s.touching = Some(c);
-                self.schedule(&mut s);
-                drop(self.wait_turn(s, c));
-                continue;
-            }
-            if readable(stream) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "no reply from the emulator");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-}
-
-impl CardScheduler for Scheduler {
-    fn lock(&self) {
-        let Some(c) = me() else { return };
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
-        loop {
-            if s.card_owner.is_none() || s.card_owner == Some(c) {
-                s.card_owner = Some(c);
-                s.depth[c] += 1;
-                return;
-            }
-            s.card_blocked.insert(c);
-            self.schedule(&mut s);
-            s = self.wait_turn(s, c);
-        }
-    }
-
-    fn unlock(&self) {
-        let Some(c) = me() else { return };
-        let mut s = self.state.lock().unwrap();
-        s.depth[c] -= 1;
-        if s.depth[c] == 0 && s.card_owner == Some(c) {
-            s.card_owner = None;
-            let blocked = std::mem::take(&mut s.card_blocked);
-            s.ready.extend(blocked);
-        }
-    }
-
-    fn command(&self) -> anyhow::Result<()> {
-        let Some(c) = me() else { return Ok(()) };
-        let mut s = self.yield_turn(self.state.lock().unwrap(), c);
-        let during = match s.touching {
-            Some(t) => format!(" (during {t}'s touch)"),
-            None => String::new(),
-        };
-        s.trace.push(format!("{c}: card{during}"));
-        Ok(())
+        server.set_touch_mode(Touch::Never);
+        server.set_token_timeout(None);
     }
 }
 
@@ -365,7 +132,7 @@ unsafe extern "C" fn io_write(handle: *mut c_void, buf: *const u8, len: usize) -
 unsafe extern "C" fn io_read(handle: *mut c_void, buf: *mut u8, len: usize, ms: c_int) -> c_int {
     let mut stream = &*handle.cast::<UnixStream>();
     if let (Some(c), Some(sched)) = (me(), current()) {
-        sched.before_read(c, stream);
+        sched.before_read(c, || readable(stream));
     }
     let timeout = (ms > 0).then(|| Duration::from_millis(ms as u64));
     if stream.set_read_timeout(timeout).is_err() {
@@ -503,7 +270,8 @@ impl Setup {
 fn run(setup: &Setup, seed: u64) -> (Vec<String>, Vec<Vec<String>>) {
     const CLIENTS: usize = 3;
     const OPS: usize = 3;
-    let sched = Scheduler::new(seed, CLIENTS, Arc::clone(&setup.server));
+    let touches = Arc::new(ServerTouches(Arc::clone(&setup.server)));
+    let sched = Scheduler::with_touches(seed, CLIENTS, 0.0, true, touches);
     setup.piv.set_scheduler(sched.clone());
     *CURRENT.lock().unwrap() = Some(sched.clone());
     let answers = std::thread::scope(|scope| {
@@ -526,7 +294,7 @@ fn run(setup: &Setup, seed: u64) -> (Vec<String>, Vec<Vec<String>>) {
             .collect::<Vec<_>>()
     });
     *CURRENT.lock().unwrap() = None;
-    let trace = std::mem::take(&mut sched.state.lock().unwrap().trace);
+    let trace = sched.trace();
     (trace, answers)
 }
 
@@ -542,7 +310,7 @@ fn a_seed_replays_with_a_client_blocked_in_libfido2_during_a_touch() {
         assert_eq!(first.0, second.0, "seed {seed}: the trace differs");
         assert_eq!(first.1, second.1, "seed {seed}: the answers differ");
         let trace = &first.0;
-        if std::env::var_os("YB_PROTOTYPE_TRACE").is_some() {
+        if std::env::var_os("YB_FUZZ_TRACE").is_some() {
             eprintln!("seed {seed}: {trace:#?}\n{:#?}", first.1);
         }
         seen_touch_overlap |= trace.iter().any(|e| e.contains("during"));
