@@ -37,6 +37,34 @@ const INTERRUPTED: u32 = 0x1_0000;
 
 /// The touch request's state: `IDLE`, `PENDING`, or `INTERRUPTED | signo`.
 static STATE: AtomicU32 = AtomicU32::new(IDLE);
+thread_local! {
+    /// The token of the call that runs on this thread (spec 0066 S3.8):
+    /// its touch requests end early when it is canceled (Linux).
+    static TOUCH_CANCEL: std::cell::RefCell<Option<crate::cancel::Cancel>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with `cancel` as the token of this thread's touch requests: a
+/// request doesn't start under a canceled token, and on Linux a pending
+/// one is ended when it is canceled (spec 0066 S3.8).
+pub fn with_touch_cancel<T>(cancel: Option<&crate::cancel::Cancel>, f: impl FnOnce() -> T) -> T {
+    let before = TOUCH_CANCEL.with(|t| t.replace(cancel.cloned()));
+    struct Restore(Option<crate::cancel::Cancel>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            TOUCH_CANCEL.with(|t| *t.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(before);
+    f()
+}
+
+/// This thread's touch token, if any.
+pub(crate) fn touch_token() -> Option<crate::cancel::Cancel> {
+    TOUCH_CANCEL.with(|t| t.borrow().clone())
+}
+
 /// Whether the timer threads take SIGINT, SIGTERM and SIGHUP.
 static ON_SIGNALS: AtomicBool = AtomicBool::new(false);
 /// One touch request at a time (spec 0063 S2).
@@ -187,8 +215,8 @@ impl Drop for SignalBlock {
 }
 
 /// The timer of one call: cancels it at `cancel_at` (never before `hold`),
-/// or as soon as the request is interrupted (after `hold`), then every
-/// 100 ms until the call returns.
+/// or as soon as the request is interrupted or its call's token canceled
+/// (after `hold`), then every 100 ms until the call returns.
 #[cfg(target_os = "linux")]
 fn timer(
     handle: CancelHandle,
@@ -196,6 +224,7 @@ fn timer(
     start: Instant,
     hold: Duration,
     cancel_at: Option<Duration>,
+    token: Option<crate::cancel::Cancel>,
 ) {
     #[cfg(target_os = "linux")]
     if ON_SIGNALS.load(SeqCst) {
@@ -204,7 +233,13 @@ fn timer(
     let mut last_cancel: Option<Instant> = None;
     while !done.load(SeqCst) {
         let elapsed = start.elapsed();
-        let due = elapsed >= hold && (interrupted() || cancel_at.is_some_and(|c| elapsed >= c));
+        // The process-wide interrupt, the call's token (spec 0066 S3.8),
+        // or an eToken's cycle.
+        let canceled = token
+            .as_ref()
+            .is_some_and(crate::cancel::Cancel::is_canceled);
+        let due = elapsed >= hold
+            && (interrupted() || canceled || cancel_at.is_some_and(|c| elapsed >= c));
         if due && last_cancel.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
             handle.cancel();
             last_cancel = Some(Instant::now());
@@ -230,6 +265,8 @@ impl Device {
     /// Run a touch request: `call` is one libfido2 call (spec 0063).
     pub(super) fn touch_request<T>(&self, call: impl Fn() -> Result<T>) -> Result<T> {
         use crate::trace::{event, Event};
+        // A request under a canceled token doesn't start.
+        crate::cancel::Cancel::check(touch_token().as_ref())?;
         event(Event::TouchStart);
         self.record_touch(true);
         let result = self.run_touch_request(call);
@@ -272,9 +309,10 @@ impl Device {
         let start = Instant::now();
         let hold = self.timing().hold;
         let handle = CancelHandle(self.dev);
+        let token = touch_token();
         std::thread::scope(|s| {
             let done = &done;
-            s.spawn(move || timer(handle, done, start, hold, cancel_at));
+            s.spawn(move || timer(handle, done, start, hold, cancel_at, token));
             let r = call();
             done.store(true, SeqCst);
             r
@@ -291,7 +329,7 @@ impl Device {
             let r = self.one_call(call, Some(timing.cycle));
             match r.as_ref().err().and_then(code_of) {
                 Some(super::ffi::FIDO_ERR_KEEPALIVE_CANCEL) => {
-                    if interrupted() {
+                    if interrupted() || touch_token().is_some_and(|t| t.is_canceled()) {
                         return r;
                     }
                     if started.elapsed() >= timing.limit {

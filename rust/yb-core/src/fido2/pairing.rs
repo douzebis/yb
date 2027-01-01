@@ -116,17 +116,21 @@ pub fn touch_select(devices: &[Device], timeout: Duration) -> Result<usize> {
     // pending blocks an eToken (spec 0063).
     let mut begun = 0;
     let result = (|| {
+        crate::cancel::Cancel::check(super::touch::touch_token().as_ref())?;
         for dev in devices {
             dev.touch_begin()?;
             begun += 1;
         }
         let start = Instant::now();
+        let token = super::touch::touch_token();
         loop {
             for (i, dev) in devices.iter().enumerate() {
                 if dev.touched(50)? {
                     return Ok(i);
                 }
             }
+            // The call's token, on every platform (spec 0066 S3.8).
+            crate::cancel::Cancel::check(token.as_ref())?;
             if start.elapsed() >= timeout {
                 return Err(super::Fido2Error::NoTouch.into());
             }

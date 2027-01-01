@@ -29,11 +29,12 @@
 //! On Windows the turn is a mutex inside the process (spec 0066 S3.9.8).
 
 use crate::cancel::{Cancel, Canceled};
+use crate::piv::CardScheduler;
 use crate::trace::{event, Event};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::marker::PhantomData;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -132,8 +133,31 @@ pub(crate) struct Ticket {
 
 struct Held {
     depth: usize,
-    lock: imp::Locked,
+    /// The turn's file (`None`: held through the test hook).
+    lock: Option<imp::Locked>,
     abandoned: Option<AbandonedTouch>,
+}
+
+/// A test's scheduler, which orders the turn instead of its file.
+static TEST_HOOK: Mutex<Option<Arc<dyn CardScheduler>>> = Mutex::new(None);
+
+fn test_hook() -> Option<Arc<dyn CardScheduler>> {
+    TEST_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Let `hook` order the turn in this process instead of its file (the
+/// seeded fuzzer, spec 0066 S3.13.1), or stop (`None`).  While a hook is
+/// installed, sessions on simulated devices take the turn too.
+pub fn set_test_hook(hook: Option<Arc<dyn CardScheduler>>) {
+    *TEST_HOOK.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// Whether a test's scheduler orders the turn.
+pub fn test_hook_installed() -> bool {
+    test_hook().is_some()
 }
 
 /// Who holds the turn in this process, by thread.
@@ -281,8 +305,17 @@ impl Ticket {
             return Ok(Ticket { owner });
         }
         Cancel::check(cancel)?;
-        let start = Instant::now();
-        let (lock, abandoned) = crate::piv::lock::waiting(|| acquire(wait, cancel, start))?;
+        let (lock, abandoned) = match test_hook() {
+            Some(hook) => {
+                hook.turn_lock();
+                (None, None)
+            }
+            None => {
+                let start = Instant::now();
+                let (lock, abandoned) = crate::piv::lock::waiting(|| acquire(wait, cancel, start))?;
+                (Some(lock), abandoned)
+            }
+        };
         event(Event::TurnTaken);
         holders().insert(
             owner,
@@ -303,7 +336,9 @@ impl Ticket {
 
     pub(crate) fn record_touch(&self, device: Option<&str>) {
         if let Some(held) = holders().get_mut(&self.owner) {
-            held.lock.record_touch(device);
+            if let Some(lock) = held.lock.as_mut() {
+                lock.record_touch(device);
+            }
         }
     }
 }
@@ -318,7 +353,13 @@ impl Drop for Ticket {
         if held.depth == 0 {
             // "Released" is written before the lock is released.
             event(Event::TurnReleased);
-            holders.remove(&self.owner);
+            let held = holders.remove(&self.owner);
+            drop(holders);
+            if held.is_some_and(|h| h.lock.is_none()) {
+                if let Some(hook) = test_hook() {
+                    hook.turn_unlock();
+                }
+            }
             if std::thread::current().id() == self.owner {
                 LAST_RELEASE.with(|t| t.set(Some(Instant::now())));
             }

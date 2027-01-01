@@ -27,7 +27,8 @@ use std::sync::Once;
 pub(crate) use touch::SignalBlock;
 use touch::TouchTiming;
 pub use touch::{
-    cancel_touch, cancel_touch_by_signal, cancel_touch_on_signals, touch_pending, TouchInterrupted,
+    cancel_touch, cancel_touch_by_signal, cancel_touch_on_signals, touch_pending,
+    with_touch_cancel, TouchInterrupted,
 };
 use zeroize::Zeroizing;
 

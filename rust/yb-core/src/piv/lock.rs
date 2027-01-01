@@ -64,6 +64,13 @@ pub trait CardScheduler: Send + Sync {
     /// another client may run.  An error interrupts the caller there, as
     /// a crash or a YubiKey pulled out would.
     fn command(&self) -> Result<()>;
+    /// The turn asked for (spec 0066 S3.9.2), when the scheduler is the
+    /// turn's test hook (`runtime::turn::set_test_hook`): wait while
+    /// another client holds it.  Not re-entered: the turn counts its own
+    /// depth.
+    fn turn_lock(&self) {}
+    /// The turn given up.
+    fn turn_unlock(&self) {}
 }
 
 /// The default [`CardScheduler`]: a re-entrant lock per thread, the

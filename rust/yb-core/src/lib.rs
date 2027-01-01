@@ -54,6 +54,7 @@ pub mod policy;
 pub mod report;
 // yb's runtime directory, its locks and files (spec 0062, spec 0066).
 pub mod runtime;
+pub mod session;
 pub mod store;
 pub(crate) mod sys;
 pub mod trace;

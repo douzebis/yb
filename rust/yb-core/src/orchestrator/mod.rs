@@ -16,10 +16,12 @@ mod compression;
 #[cfg(not(windows))]
 pub mod post_quantum;
 mod protection;
+mod room;
 mod signature;
 mod types;
 
 pub use protection::{BlobMeta, LegacyProtection, Protected, Protection};
+pub use room::{bytes_for, objects_for, MEMORY_MARGIN};
 pub use signature::{check_blob_signature, collect_blob_chain, SigVerdict, SIG_TRAILER_LEN};
 pub(crate) use types::BLOB_SIZE_C_BIT;
 pub use types::{BlobInfo, Compression, Encryption, StoreOptions};
@@ -536,6 +538,26 @@ pub fn fetch_unencrypted(
     reader: &str,
     name: &str,
 ) -> Result<Option<(Vec<u8>, SigVerdict)>> {
+    let verifying_key = if store.kind.is_post_quantum() {
+        None
+    } else {
+        piv.read_public_key(reader, store.store_key_slot)
+            .ok()
+            .map(|pk| p256::ecdsa::VerifyingKey::from(&pk))
+    };
+    fetch_unencrypted_with_key(store, piv, reader, name, verifying_key.as_ref())
+}
+
+/// [`fetch_unencrypted`], a legacy blob's signature checked with
+/// `verifying_key` (the slot's key, read before): nothing is sent to the
+/// device (a session answers from its copy, spec 0066 S3.5).
+pub fn fetch_unencrypted_with_key(
+    store: &Store,
+    piv: &dyn PivBackend,
+    reader: &str,
+    name: &str,
+    verifying_key: Option<&p256::ecdsa::VerifyingKey>,
+) -> Result<Option<(Vec<u8>, SigVerdict)>> {
     let Some(head) = store.find_head(name) else {
         return Ok(None);
     };
@@ -551,11 +573,7 @@ pub fn fetch_unencrypted(
         #[cfg(windows)]
         bail!("this store is not supported on Windows yet (only legacy stores are)");
     }
-    let verifying_key = piv
-        .read_public_key(reader, store.store_key_slot)
-        .ok()
-        .map(|pk| p256::ecdsa::VerifyingKey::from(&pk));
-    let verdict = check_blob_signature(head, store, verifying_key.as_ref());
+    let verdict = check_blob_signature(head, store, verifying_key);
     if verdict == SigVerdict::Corrupted {
         return Err(NoPinFetchError::Corrupted(name.to_owned()).into());
     }
