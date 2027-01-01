@@ -73,6 +73,22 @@ pub fn yubikeys() -> Result<Vec<DeviceInfo>> {
         .collect())
 }
 
+/// The candidates no other program holds (spec 0066 S3.9.2 rule 3):
+/// `NoDevice` when there are none, `Busy` when others hold them all.
+fn free(candidates: Vec<DeviceInfo>) -> Result<Vec<DeviceInfo>> {
+    if candidates.is_empty() {
+        return Err(super::Fido2Error::NoDevice.into());
+    }
+    let free: Vec<DeviceInfo> = candidates
+        .into_iter()
+        .filter(|c| !super::probe::held_elsewhere(&c.path))
+        .collect();
+    if free.is_empty() {
+        return Err(crate::runtime::Busy::Fido2Held.into());
+    }
+    Ok(free)
+}
+
 /// Read a device's serial, where the platform allows it.
 pub fn probe_serial(info: &DeviceInfo) -> SerialProbe {
     #[cfg(target_os = "linux")]
@@ -243,6 +259,11 @@ fn open_etoken_device(device: &PivDevice, piv_etokens: usize) -> Result<Device> 
         .into_iter()
         .filter(|d| vendors.contains(&d.vendor_id))
         .collect();
+    let candidates = if candidates.is_empty() {
+        candidates
+    } else {
+        free(candidates)?
+    };
     let serials: Vec<Option<String>> = candidates.iter().map(usb_serial).collect();
     match decide_by_usb_serial(device.usb_serial.as_deref(), &serials, piv_etokens) {
         Some(i) => Device::open(&candidates[i].path),
@@ -326,10 +347,7 @@ pub fn open_yubikey(
             }
         };
     }
-    let candidates = yubikeys()?;
-    if candidates.is_empty() {
-        return Err(super::Fido2Error::NoDevice.into());
-    }
+    let candidates = free(yubikeys()?)?;
     let probes: Vec<SerialProbe> = candidates.iter().map(probe_serial).collect();
     match decide(serial, &probes, piv_yubikeys) {
         Pairing::Device(i) => Device::open(&candidates[i].path),
@@ -361,10 +379,7 @@ fn open_without_touch(serial: u32, piv_yubikeys: usize) -> Result<Option<Device>
             Pairing::Touch(_) => Ok(None),
         };
     }
-    let candidates = yubikeys()?;
-    if candidates.is_empty() {
-        return Err(super::Fido2Error::NoDevice.into());
-    }
+    let candidates = free(yubikeys()?)?;
     let probes: Vec<SerialProbe> = candidates.iter().map(probe_serial).collect();
     match decide(serial, &probes, piv_yubikeys) {
         Pairing::Device(i) => Device::open(&candidates[i].path).map(Some),

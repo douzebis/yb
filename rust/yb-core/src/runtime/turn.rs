@@ -147,8 +147,16 @@ fn holders() -> MutexGuard<'static, HashMap<ThreadId, Held>> {
 
 thread_local! {
     static LAST_RELEASE: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// How this thread's doors wait, when a caller says ([`with_wait`]).
-    static SCOPED: RefCell<Option<(Wait, Option<Cancel>)>> = const { RefCell::new(None) };
+    /// How this thread's doors wait, when a caller says ([`with_wait`]),
+    /// and since when (a bound covers the turn and the card, in all).
+    static SCOPED: RefCell<Option<Scope>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone)]
+struct Scope {
+    wait: Wait,
+    cancel: Option<Cancel>,
+    since: Instant,
 }
 
 /// How doors wait when no caller says: a library's bound, until a yb
@@ -164,8 +172,13 @@ pub fn set_default_wait(wait: Wait) {
 /// Run `f` with this thread's doors waiting as `wait` says, with `cancel`
 /// (a mount's operation: bounded; its start-up: as a yb command).
 pub fn with_wait<T>(wait: Wait, cancel: Option<&Cancel>, f: impl FnOnce() -> T) -> T {
-    let before = SCOPED.with(|s| s.replace(Some((wait, cancel.cloned()))));
-    struct Restore(Option<(Wait, Option<Cancel>)>);
+    let scope = Scope {
+        wait,
+        cancel: cancel.cloned(),
+        since: Instant::now(),
+    };
+    let before = SCOPED.with(|s| s.replace(Some(scope)));
+    struct Restore(Option<Scope>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
@@ -180,13 +193,32 @@ pub fn with_wait<T>(wait: Wait, cancel: Option<&Cancel>, f: impl FnOnce() -> T) 
 /// 1), waiting as this thread's caller says, else as the process's
 /// default.  Reentrant: a thread that holds the turn goes on.
 pub(crate) fn door() -> anyhow::Result<Ticket> {
-    let (wait, cancel) = SCOPED.with(|s| s.borrow().clone()).unwrap_or_else(|| {
-        (
-            *DEFAULT_WAIT.lock().unwrap_or_else(PoisonError::into_inner),
-            None,
-        )
-    });
-    Ticket::take(wait, cancel.as_ref())
+    let scope = current_scope(Instant::now());
+    Ticket::take(scope.wait, scope.cancel.as_ref())
+}
+
+fn current_scope(now: Instant) -> Scope {
+    SCOPED
+        .with(|s| s.borrow().clone())
+        .unwrap_or_else(|| Scope {
+            wait: *DEFAULT_WAIT.lock().unwrap_or_else(PoisonError::into_inner),
+            cancel: None,
+            since: now,
+        })
+}
+
+/// How long a door crossed at `door_started` may still wait for the card,
+/// and with which token: `None` for a yb command, which waits without
+/// bound (spec 0066 S3.9.2, "the card lock, bounded").
+pub(crate) fn card_bound(door_started: Instant) -> Option<(Instant, Option<Cancel>)> {
+    let scope = current_scope(door_started);
+    match scope.wait {
+        Wait::Bounded(bound) => Some((scope.since + bound, scope.cancel)),
+        // A taker that doesn't wait for the turn (a blink, completion)
+        // still gives a free card the moment it takes.
+        Wait::Never => Some((door_started + Duration::from_secs(1), scope.cancel)),
+        Wait::Unbounded => None,
+    }
 }
 
 /// The turn at a door that never waits (a blink): `None` when it is taken.

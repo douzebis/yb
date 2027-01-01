@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -433,6 +433,18 @@ pub(crate) mod real {
         fn dev(t: &UsbToken) -> Option<Device> {
             device(Path::new(&t.handle))
         }
+    }
+
+    /// The FIDO2 node (`hidraw`) of the eToken whose USB serial is in
+    /// `reader`'s name, if one is plugged in.
+    pub(crate) fn etoken_fido2_node(reader: &str) -> Option<String> {
+        use super::Ops;
+        RealOps::default()
+            .tokens()
+            .into_iter()
+            .find(|t| reader.contains(&t.serial))
+            .and_then(|t| RealOps::dev(&t))
+            .and_then(|d| d.hidraw)
     }
 
     impl super::Ops for RealOps {

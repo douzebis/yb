@@ -164,6 +164,15 @@ pub trait PivBackend: Send + Sync {
         None
     }
 
+    /// Why the last listing left a reader out because another program was
+    /// in the way (its FIDO2 side held, the reader held exclusively, the
+    /// card held: spec 0066 S3.9.6), for the error of a command that then
+    /// finds no security key.  The default: none.
+    #[doc(hidden)]
+    fn busy_reader(&self) -> Option<crate::runtime::Busy> {
+        None
+    }
+
     /// The family of the device on `reader` (spec 0054 S13.2).  The default
     /// is a YubiKey, for backends that model one.
     fn family(&self, reader: &str) -> DeviceFamily {

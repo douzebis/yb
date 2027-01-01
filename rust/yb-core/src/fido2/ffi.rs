@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -35,6 +35,9 @@ pub const COSE_ES256: c_int = -7;
 pub const FIDO_OK: c_int = 0x00;
 /// A receive error, or libfido2's own timeout (`fido_dev_set_timeout`).
 pub const FIDO_ERR_RX: c_int = -2;
+/// libfido2's catch-all; also an open that timed out on another
+/// program's lock of the node (spec 0066 S3.9.2 rule 3).
+pub const FIDO_ERR_INTERNAL: c_int = -9;
 /// A request ended by `CTAPHID_CANCEL`.
 pub const FIDO_ERR_KEEPALIVE_CANCEL: c_int = 0x2d;
 pub const FIDO_ERR_OPERATION_DENIED: c_int = 0x27;

@@ -43,6 +43,8 @@ pub struct HardwarePiv {
     /// it couldn't fix, by USB serial.
     recovery_checked: std::sync::atomic::AtomicBool,
     unavailable: Mutex<Vec<(String, super::EtokenUnavailable)>>,
+    /// Readers the last listing left out: another program in the way.
+    busy: Mutex<Vec<(String, crate::runtime::Busy)>>,
     /// The virtual eToken's simulated lock-up (tests, spec 0064 S6).
     sim_lock_up: Option<Arc<Mutex<super::virtual_etoken::SimLockUp>>>,
     /// The virtual eToken's card lock, which its connections hold as PC/SC
@@ -69,6 +71,7 @@ impl HardwarePiv {
             virtual_log: Arc::default(),
             recovery_checked: std::sync::atomic::AtomicBool::new(false),
             unavailable: Mutex::new(Vec::new()),
+            busy: Mutex::new(Vec::new()),
             sim_lock_up: None,
             virtual_card: Arc::default(),
         }
@@ -323,15 +326,36 @@ impl PivBackend for HardwarePiv {
     }
 
     fn list_devices(&self) -> Result<Vec<DeviceInfo>> {
+        use crate::runtime::{Busy, Unavailable};
         let readers = self.list_readers()?;
         let mut devices = Vec::new();
+        let mut busy = Vec::new();
         for reader in &readers {
-            // A reader holding no supported token is ignored, as before.
-            if let Ok(info) = self.with_session(reader, |s| identify(s, reader)) {
-                devices.push(info);
+            match self.with_session(reader, |s| identify(s, reader)) {
+                Ok(info) => devices.push(info),
+                // No turn, or no runtime directory: nothing can be listed.
+                Err(e)
+                    if e.downcast_ref::<Busy>() == Some(&Busy::Turn)
+                        || e.downcast_ref::<crate::cancel::Canceled>().is_some()
+                        || e.downcast_ref::<Unavailable>().is_some() =>
+                {
+                    return Err(e);
+                }
+                // Another program in the way of this one: left out, and
+                // said if the command then finds no security key.
+                Err(e) if e.downcast_ref::<Busy>().is_some() => {
+                    busy.push((reader.clone(), e.downcast_ref::<Busy>().unwrap().clone()));
+                }
+                // A reader holding no supported token is ignored, as before.
+                Err(_) => {}
             }
         }
+        *self.busy.lock().unwrap() = busy;
         Ok(devices)
+    }
+
+    fn busy_reader(&self) -> Option<crate::runtime::Busy> {
+        self.busy.lock().unwrap().first().map(|(_, b)| b.clone())
     }
 
     fn save_fixture(&self, path: &std::path::Path) -> Result<()> {
@@ -960,7 +984,8 @@ fn etoken_flash_loop(reader: &str, stop: &AtomicBool) {
             Ok(mut session) => {
                 let _ = session.transmit_raw(&GET_EMPTY);
             }
-            Err(e) if e.downcast_ref::<Busy>() == Some(&Busy::Turn) => {}
+            // The turn or the card taken: no blink this time.
+            Err(e) if e.downcast_ref::<Busy>().is_some() => {}
             Err(_) => return,
         }
         for _ in 0..25 {

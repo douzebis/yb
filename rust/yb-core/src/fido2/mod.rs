@@ -12,6 +12,7 @@
 pub mod ffi;
 pub mod hid;
 pub mod pairing;
+pub(crate) mod probe;
 mod touch;
 // The emulator's socket, for the command-line tests (invariant 0012).
 #[cfg(all(unix, feature = "test-fixture"))]
@@ -233,6 +234,13 @@ impl Device {
             None => Some(crate::runtime::turn::door()?),
             Some(_) => None,
         };
+        // Another program holding the node: Busy, not libfido2's 21 s wait
+        // (spec 0066 S3.9.2 rule 3).
+        let real = io.is_none();
+        if real && probe::held_elsewhere(path) {
+            return Err(crate::runtime::Busy::Fido2Held.into());
+        }
+        let node = path.to_owned();
         let path = CString::new(path)?;
         // SAFETY: the device is allocated, configured before it is opened,
         // and freed on failure (or by Drop).
@@ -250,7 +258,15 @@ impl Device {
             }
             if r != ffi::FIDO_OK {
                 ffi::fido_dev_free(&mut dev);
+                // An open that lost the race after the probe: libfido2's
+                // catch-all, after its retries; probed again.
+                if real && r == ffi::FIDO_ERR_INTERNAL && probe::held_elsewhere(&node) {
+                    return Err(crate::runtime::Busy::Fido2Held.into());
+                }
                 return Err(Fido2Error::from_code(r).into());
+            }
+            if real {
+                probe::opened(&node);
             }
             crate::trace::event(crate::trace::Event::Fido2Open);
             Ok(Self {
@@ -589,6 +605,9 @@ impl Drop for Device {
         unsafe {
             ffi::fido_dev_close(self.dev);
             ffi::fido_dev_free(&mut self.dev);
+        }
+        if self.turn.is_some() {
+            probe::closed(&self.path);
         }
         crate::trace::event(crate::trace::Event::Fido2Close);
     }

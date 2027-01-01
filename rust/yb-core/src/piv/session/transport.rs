@@ -100,8 +100,27 @@ impl PcscSession {
         // Nothing was done yet: connect again (spec 0048).
         let mut attempts = 0;
         loop {
+            let started = std::time::Instant::now();
             let turn = door(reader)?;
-            let card = connect_reader_mode(&ctx, reader, mode)?;
+            let card = match crate::runtime::turn::card_bound(started) {
+                // A yb command waits for the card without bound, here.
+                None => connect_reader_mode(&ctx, reader, mode)?,
+                // A library call or a mount's operation: on a helper
+                // thread, within its bound (spec 0066 S3.9.2).
+                Some((deadline, cancel)) => {
+                    let owned = reader.to_owned();
+                    card_helpers().wait(
+                        reader,
+                        move || {
+                            let ctx = pcsc::Context::establish(pcsc::Scope::User)
+                                .map_err(|e| CardError::pcsc(PcscOp::Establish, e))?;
+                            connect_reader_mode(&ctx, &owned, mode)
+                        },
+                        deadline,
+                        cancel.as_ref(),
+                    )?
+                }
+            };
             match Self::with_transport(Box::new(PcscTransport::new(card, turn))) {
                 Ok(session) => return Ok(session),
                 Err(e) if attempts < RESET_RETRIES && is_reset(&e) => attempts += 1,
@@ -260,12 +279,30 @@ pub(crate) const SELECT_PIV_FULL: &[u8] = &[
     0x00,
 ];
 
+/// The helpers that take the card lock for bounded callers, by reader.
+fn card_helpers() -> &'static std::sync::Arc<super::helper::Helpers<pcsc::Card>> {
+    static HELPERS: std::sync::OnceLock<std::sync::Arc<super::helper::Helpers<pcsc::Card>>> =
+        std::sync::OnceLock::new();
+    HELPERS.get_or_init(|| std::sync::Arc::new(super::helper::Helpers::new()))
+}
+
 /// The turn at the door of a PC/SC connection to `reader` (spec 0066
 /// S3.9.2 rule 1), before the card lock.  If a holder of the turn died
 /// during a touch on this token, its request is left to end first: PIV
 /// traffic to an eToken during a pending touch locks it up (spec 0063).
 fn door(reader: &str) -> Result<crate::runtime::turn::Ticket> {
     let turn = crate::runtime::turn::door()?;
+    // A program outside the boundary holding an eToken's FIDO2 side may be
+    // waiting for a touch: PIV traffic then locks the token up (spec 0066
+    // S3.9.6).  Its FIDO2 node is probed first (rule 3).
+    #[cfg(target_os = "linux")]
+    if reader.contains("eToken") {
+        if let Some(node) = crate::piv::recovery::real::etoken_fido2_node(reader) {
+            if crate::fido2::probe::held_elsewhere(&node) {
+                return Err(crate::runtime::Busy::Fido2Held.into());
+            }
+        }
+    }
     if let Some(abandoned) = turn.abandoned_touch() {
         if abandoned.device == reader {
             std::thread::sleep(abandoned.remaining);
@@ -305,7 +342,14 @@ pub(crate) fn connect_reader_mode(
     crate::piv::lock::waiting(|| {
         let mut card = ctx
             .connect(&cstring, mode, pcsc::Protocols::ANY)
-            .map_err(|e| CardError::pcsc(PcscOp::Connect, e))?;
+            .map_err(|e| match e {
+                // Another program holds the reader for itself (spec 0066
+                // S3.9.6).
+                pcsc::Error::SharingViolation => {
+                    anyhow::Error::from(crate::runtime::Busy::ExclusiveReader)
+                }
+                e => CardError::pcsc(PcscOp::Connect, e).into(),
+            })?;
         // A program that resets the card when it closes its connection (yb
         // does, after verifying the PIN) makes the connections opened
         // before then reconnect.  Each reset means another program got its
