@@ -1092,20 +1092,25 @@ and `yb self-test`'s own device work.
    checking its serial, so a later call asks no selection touch again.
 3. **libfido2's own lock** (Linux).  libfido2 1.17 takes an exclusive
    `flock` on the device node when it opens it, retrying for about 21 s,
-   and keeps it until it closes the device (read from its binary;
-   checked on hardware first, S3.14):
+   and keeps it until it closes the device (`src/hid_linux.c:257-300`;
+   checked on 2026-12-31, S3.13.3):
    - yb probes that lock before it opens the FIDO2 side, and before PIV
      work on an eToken (S3.9.6).  It releases its probe before
      `fido_dev_open`, so libfido2 never waits on yb's own probe;
-   - an open that loses a race after the probe ends with libfido2's
-     error after its retries; yb maps it to `Busy`;
+   - an open that loses a race after the probe ends after the retries
+     with `FIDO_ERR_INTERNAL`, a code libfido2 also gives for other
+     failures.  yb then probes the lock again: held gives `Busy`, free
+     gives `Internal`;
    - the nodes probed: the session's node when it is known; during
      pairing, each candidate.  A candidate locked by another program is
      left out; if no candidate is left, the call gives `Busy`;
-   - if the hardware check shows that the lock doesn't last while the
-     device is open, the probe and that cause of `Busy` go, S3.9.6's two
-     rows read "not detected", and rule 2 still stands: it orders yb's
-     own programs.
+   - libfido2 opens the node without `O_CLOEXEC`: a child process
+     started while a device is open inherits the lock and holds it as
+     long as it lives.  Rule 2 keeps that window to one device call
+     (S3.14);
+   - on macOS libfido2 opens the device exclusively
+     (`kIOHIDOptionsTypeSeizeDevice`, `src/hid_osx.c:451`), with no
+     `flock`: yb has no probe there, and a second open fails (S3.14).
 
 **How the turn is built.**
 
@@ -1281,7 +1286,7 @@ named error, or documented with its consequence.
 | **Formats the store** (another user's yb, an older yb) | Detected at the next write, under the card lock. | A session: `Changed`, the copy read again, or `NoStore` if there is none now.  A mount: its commits fail with `EIO`. |
 | **Changes the management key** (ykman; another user's `yb management-key set`) | Detected: the card refuses the key the session holds. | A session: `Tampered`, the key dropped.  After `refresh`, a call with the PIN works if the store was rewrapped by yb, and gives `Tampered` again otherwise (a reset, or a key changed without yb).  A mount: writes refused until unmount (spec 0062 S8a). |
 | **Changes the PIN** (ykman, SafeNet Authentication Client) | Not preventable. | `WrongPin` for the old PIN, a try spent on a value the user gave.  A mount drops its PIN and asks again (spec 0062 S8a). |
-| **Has the FIDO2 side open through libfido2** (ssh, pam-u2f, an older yb for a whole command, an older `yb mount` for its whole life) | Detected on Linux, if the hardware check confirms libfido2's lock (S3.9.2 rule 3): before it opens the FIDO2 side, yb probes that lock on the device node; on an eToken it does so before any PIV exchange too.  If the check doesn't confirm it: not detected. | Confirmed: `Busy`, nothing written; on an eToken yb then sends no PIV command while such a program may be waiting for a touch.  Not confirmed: as the next two rows. |
+| **Has the FIDO2 side open through libfido2** (ssh, pam-u2f, an older yb for a whole command, an older `yb mount` for its whole life) | Detected on Linux by libfido2's lock (S3.9.2 rule 3): before it opens the FIDO2 side, yb probes that lock on the device node; on an eToken it does so before any PIV exchange too. | `Busy`, nothing written; on an eToken yb then sends no PIV command while such a program may be waiting for a touch. |
 | **Waits for a touch without that lock** (a browser's WebAuthn) on a **YubiKey** | Not detected.  PIV traffic is harmless there.  A FIDO2 request of yb's collides with it. | yb's PIV work proceeds.  yb's assertion fails (`NoFido2Access`, `NoTouch`, or `Internal` for a libfido2 code yb doesn't know), nothing written; the browser's request may fail instead. |
 | The same on an **eToken** | Not detectable, and not yb's doing: pcscd's own poll locks the token up after a few seconds (spec 0063), with or without yb. | The token is locked up.  yb's next listing recovers it with yb's udev rule, or says `Replug` (spec 0064). |
 | **Sends PIV commands during yb's touch** on an eToken (pcscd's poll, SafeNet, another user's yb) | yb's cycles (Linux): each such command is answered within 2.0 s. | No lock-up.  That program is slow for the length of the touch.  Off Linux there are no cycles: unverified, as spec 0063 says. |
@@ -1369,9 +1374,9 @@ named error, or documented with its consequence.
   holds it);
 - `open`: yb is formatting the key or changing its keys;
 - a program outside the boundary holds the reader exclusively;
-- a program outside the boundary has the key's FIDO2 side open (Linux,
-  if the hardware check confirms libfido2's lock), found by the probe or
-  by an open that lost the race.
+- a program outside the boundary has the key's FIDO2 side open (Linux),
+  found by the probe, or by an open that lost the race and a second
+  probe.
 
 "Nothing was written": a `Busy` met after the identity check or a touch
 comes after traffic, never after a write.
@@ -1487,7 +1492,7 @@ It holds, once:
 | The doors take the turn: every PC/SC connection where it takes the card lock, an open FIDO2 device, eToken recovery, the raw serial probe, the blink loops (`Wait::Never`) | `piv/session/transport.rs:274-293`; `fido2/mod.rs:220-247`; `piv/recovery.rs`, `piv/hardware.rs:140-159`, :286; `fido2/pairing.rs:77-88`; `piv/hardware.rs:845-930` | Rule 1, for code that isn't rewritten. |
 | On simulated devices the turn, the use lock and the counter are off unless the test opts in: in process, by installing the scheduler; across processes, by a variable of `test-fixture` builds with a private `XDG_RUNTIME_DIR` | `runtime.rs`, `piv/lock.rs` | The existing suites run in parallel on one simulated serial, in the developer's own directory: real locks by default would queue them behind the developer's touches. |
 | The card lock taken on a helper thread for library calls and the mount, one per reader, bounded and cancelable (S3.9.2) | `piv/session/transport.rs:274-293` | No unbounded wait in a library call. |
-| Before opening the FIDO2 side, and before PIV work on an eToken: probe libfido2's lock on the device node (Linux), released before `fido_dev_open`; an open that loses the race maps to `Busy` | `fido2/mod.rs:85` (today `Other`, so `Internal`), `piv/hardware.rs`; the node is found as `piv/recovery.rs` finds it | `Busy` for a program outside that holds it (S3.9.6).  Dropped if the hardware check doesn't confirm the lock. |
+| Before opening the FIDO2 side, and before PIV work on an eToken: probe libfido2's lock on the device node (Linux), released before `fido_dev_open`; an open that fails with `FIDO_ERR_INTERNAL` probes again, and maps to `Busy` if the lock is held | `fido2/mod.rs:85` (today `Other`, so `Internal`), `piv/hardware.rs`; the node is found as `piv/recovery.rs` finds it | `Busy` for a program outside that holds it (S3.9.6). |
 | Pairing's rules for several candidates, with locked candidates left out, as a pure function with unit tests, as `decide` has | `fido2/pairing.rs:253-261`, :302-343 | S3.9.2 rule 3. |
 | `Context`'s FIDO2 session asks the PIN before it opens the device | `context.rs:429-440` | Rule 2: nothing open while waiting for typing. |
 | The four callbacks gain `+ Send` | `context.rs:195-208` | `Session: Send`.  The other fields are already `Send` (checked: `PivBackend: Send + Sync`, `piv/mod.rs:139`; `FlashHandle: Send`, :36). |
@@ -1773,11 +1778,26 @@ separate scheme.
     and the mount stream run there.
   - A negative run, with the turn switched off by a variable read only
     in `test-fixture` builds: the checker finds a violation.
-- **By hand, on the YubiKey 32283437,** with the user's go, the trace
-  checked the same way.  First of all, libfido2's lock (S3.9.2 rule 3):
-  two processes opening the FIDO2 side at once, and a `yb store -e`
-  beside a running `yb mount` before this change; the outcome is
-  recorded in this spec and decides S3.9.6's rows.  Then:
+- **libfido2's lock (S3.9.2 rule 3), checked on 2026-12-31** with
+  libfido2 1.17 from nixpkgs, first on a simulated CTAPHID device (a
+  pseudo-terminal), then on the YubiKey 23028855 (firmware 5.4.3), with
+  the same results:
+  - while a process has the device open, another finds the node locked;
+    after `fido_dev_close`, it is free;
+  - a second open while the first stays open retries for 21.0 s, then
+    fails with `FIDO_ERR_INTERNAL`;
+  - a second open while the first closes after 5 s succeeds at 5.5 s;
+  - an outside `flock` held 2 s, as yb's probe, delays an open to 2.1 s;
+  - a child forked while the parent holds the lock inherits it, so an
+    open in the child never succeeds (the node isn't opened
+    `O_CLOEXEC`).
+
+  So S3.9.6's rows hold as written.  A `yb store -e` beside a running
+  `yb mount` before this change follows from it: the mount keeps its
+  FIDO2 device open (`yb/src/cli/mount/mod.rs:736-742`), so the store's
+  open fails after 21 s.  It is run live with the checks below.
+- **By hand, on a test YubiKey** (32283437 or 23028855), the trace
+  checked the same way:
   - `yb self-test --jobs N` on a legacy store: no touch, so the long
     run;
   - a short run on a store, sized to a handful of touches: a mount, a
@@ -1860,12 +1880,19 @@ Each is a chosen behavior, defined above; none is left open.
   has a session on the key (S3.9.2): the user closes it first, as with a
   mount today.
 - **libfido2's lock on the device node** carries two rows of S3.9.6
-  (a program outside holding the FIDO2 side) and the claim that a mount
-  beside `yb store -e` fails before this change.  It is read from
-  libfido2 1.17's binary (`flock(LOCK_EX|LOCK_NB)` at open, about 21 s
-  of retries, nothing at close) and checked on the YubiKey 32283437
-  before the implementation relies on it (S3.13.3).  Both outcomes are
-  defined (S3.9.2 rule 3, S3.9.6).
+  (a program outside holding the FIDO2 side).  It was checked on
+  libfido2 1.17 (S3.13.3); another version may change it, and yb's
+  probe then finds nothing: those rows read "not detected", like the
+  browser's.  Its failure code is `FIDO_ERR_INTERNAL`, hence the second
+  probe.
+- **libfido2's descriptor is inherited** by a child process that an
+  application starts while yb has a FIDO2 device open: the child holds
+  the lock until it exits, and a later open gives `Busy` meanwhile.
+  yb can't set `O_CLOEXEC` on libfido2's descriptor; rule 2 keeps the
+  window to one device call.
+- **macOS:** libfido2 opens the device exclusively there, without a
+  `flock`; a program outside holding it makes yb's open fail at once,
+  which yb reports as `Internal`.  Unverified, as the rest of macOS.
 - **A container other than a Flatpak or a snap,** without the shared
   directory, is not detected (S3.9.3); the packaging rule covers it.
 - **Not tested:** two store-kind keys asserting at once, and
@@ -1901,8 +1928,8 @@ Each is a chosen behavior, defined above; none is left open.
 1. Part 1 (ring): small, separate.
 2. Part 2 (loading at run time and NixOS), with its CI checks.
 3. Part 3, in this order:
-   1. the hardware check of libfido2's lock (S3.13.3), with the user's
-      go, its outcome recorded here;
+   1. the check of libfido2's lock (S3.13.3): done on 2026-12-31, its
+      outcome recorded there;
    2. the fuzzer prototype with the emulator (S3.13.1), its outcome
       recorded here; then the test additions of S3.11: the scheduler's
       hooks, the virtual eToken's lock, the emulator without a serial,
@@ -1939,7 +1966,7 @@ green before the next part is pushed.  One release takes all three: yb
    the counter switched off, a violation found); `fuzz_long` covers the
    new runs.
 10. `yb self-test --jobs N` passes in CI on simulated devices, with the
-    trace checker, and by hand on the YubiKey 32283437 (S3.13.3); the
+    trace checker, and by hand on a test YubiKey (S3.13.3); the
     mount tests and the mount stream pass in the FUSE job, not skipped.
 11. The outcomes of the libfido2 check, the fuzzer prototype and the
     Flatpak check are recorded in this spec, and S3.9.6 matches them.
@@ -2040,7 +2067,7 @@ Decided 2026-12-31:
   the object counts (S3.6);
 - `Unavailable` (22) and `Busy` (26) as names (S3.10);
 - the mount and the guided format stop keeping a FIDO2 device open
-  (S3.11), after the hardware check of libfido2's lock;
+  (S3.11);
 - the tests first gain the scheduler's hooks, a `YB_FIXTURE` that
   several processes share, and the event trace (S3.13).
 - after a fourth review (Fable, 2026-12-31) and the challenges to it:
@@ -2078,5 +2105,6 @@ Decided 2026-12-31:
   wrapper (S2.1); issue 40 (RUNPATH outside the default directories).
 - nixpkgs' yb recipe, `pkgs/by-name/yb/yb/package.nix` (inputs
   `pkg-config`, `libfido2`, `pcsclite`).
-- libfido2 1.17: `flock` on the device node (`nm -D`, `strings`,
-  checked 2026-12-31).
+- libfido2 1.17: `flock` on the device node, `src/hid_linux.c:257-300`
+  (source from nixpkgs' `libfido2.src`; binary checked with `nm -D` and
+  `strings`; behavior checked on 2026-12-31, S3.13.3).
