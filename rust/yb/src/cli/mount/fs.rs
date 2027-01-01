@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -26,6 +26,7 @@ use yb_core::orchestrator::{
     chunks_needed, remove_blobs_checked, store_blob_with_options, BlobChanged, WriteOptions,
 };
 use yb_core::piv::{DeviceFamily, PivBackend};
+use yb_core::runtime::{Busy, Turn};
 use yb_core::store::{Descriptor, Object, Store};
 use yb_core::{list_blobs, BlobInfo, Compression, Zeroizing};
 
@@ -50,7 +51,9 @@ pub struct Key<'a> {
     /// The device's serial: an operation that reaches the key checks it
     /// first (invariant 0007).
     pub serial: &'a str,
-    pub fido2: &'a Device,
+    /// Opens the FIDO2 device for one operation (spec 0066 S3.9.2 rule 2:
+    /// none is kept open): the device paired at mount, checked again.
+    pub fido2: &'a dyn Fn() -> Result<Device>,
     /// The PIN given at mount; the mount keeps its own copy (S8a).
     pub pin: &'a str,
     /// Ask for the PIN again (at the terminal), after the key refused the
@@ -222,9 +225,10 @@ pub fn grouped(n: usize) -> String {
     out
 }
 
-/// The protection of the store, for one operation.
+/// The protection of the store, for one operation, through `fido2`.
 fn protection<'b>(
     key: &'b Key<'_>,
+    fido2: &'b Device,
     pin: &'b str,
     descriptor: &'b Descriptor,
     cache: &'b ManagementKeyCache,
@@ -234,7 +238,7 @@ fn protection<'b>(
         piv: key.piv,
         reader: key.reader,
         descriptor,
-        fido2: key.fido2,
+        fido2,
         pin,
         on_touch,
         on_touched: &|| {},
@@ -280,13 +284,31 @@ impl<'a> StoreFs<'a> {
         let extra = self.unread_encrypted(None).into_iter().next();
         let who = "yb mount".to_owned();
         let pin = self.pin.clone().unwrap_or_default();
+        let (_turn, dev) = self.device_for()?;
         let on_touch = || (self.key.on_touch)(&who);
-        let p = protection(&self.key, &pin, &self.descriptor, &self.cache, &on_touch);
+        let p = protection(
+            &self.key,
+            &dev,
+            &pin,
+            &self.descriptor,
+            &self.cache,
+            &on_touch,
+        );
         let opened = p.unlock(&self.store, extra.as_deref())?;
         if let (Some(name), Some(data)) = (extra, opened) {
             self.keep(&name, data);
         }
         Ok(())
+    }
+
+    /// The turn and the FIDO2 device for one operation's device work
+    /// (spec 0066 S3.9.7): the turn waits as the operation says (90 s at
+    /// most, then `Busy`), and the device is closed before the turn is
+    /// given up.
+    fn device_for(&self) -> Result<(Turn, Device)> {
+        let turn = Turn::take_here()?;
+        let dev = (self.key.fido2)()?;
+        Ok((turn, dev))
     }
 
     /// The number of files and the free bytes, for the mount's message.
@@ -314,6 +336,7 @@ impl<'a> StoreFs<'a> {
 
     /// A whole read of the store, under the card lock (S4b).
     pub fn reload(&mut self) -> Result<(), Errno> {
+        let _turn = Turn::take_here().map_err(|e| self.errno(&e, "reading the store"))?;
         self.check_present()?;
         let counter = self
             .key
@@ -434,7 +457,8 @@ impl<'a> StoreFs<'a> {
         if let Some(pin) = &self.pin {
             return Ok(pin.clone());
         }
-        match self.key.fido2.pin_retries() {
+        let retries = (self.key.fido2)().and_then(|dev| dev.pin_retries());
+        match retries {
             Ok(0) => {
                 (self.key.say)("the PIN is blocked");
                 return Err(libc::EACCES);
@@ -467,6 +491,10 @@ impl<'a> StoreFs<'a> {
     /// know.
     fn errno(&self, e: &anyhow::Error, what: &str) -> Errno {
         for c in e.chain() {
+            if c.downcast_ref::<Busy>().is_some() {
+                (self.key.say)(&format!("{what}: {c}"));
+                return libc::EBUSY;
+            }
             if c.downcast_ref::<TouchInterrupted>().is_some() {
                 (self.key.say)(&format!("{what}: interrupted"));
                 return libc::EACCES;
@@ -504,10 +532,20 @@ impl<'a> StoreFs<'a> {
         let mut retried = false;
         let got = loop {
             let pin = self.pin()?;
-            let got = {
-                let on_touch = || (self.key.on_touch)(&what);
-                let p = protection(&self.key, &pin, &self.descriptor, &self.cache, &on_touch);
-                p.fetch_batch(&self.store, &refs)
+            let got = match self.device_for() {
+                Ok((_turn, dev)) => {
+                    let on_touch = || (self.key.on_touch)(&what);
+                    let p = protection(
+                        &self.key,
+                        &dev,
+                        &pin,
+                        &self.descriptor,
+                        &self.cache,
+                        &on_touch,
+                    );
+                    p.fetch_batch(&self.store, &refs)
+                }
+                Err(e) => Err(e),
             };
             match got {
                 Err(e) if pin_refused(&e) && !retried => {
@@ -911,9 +949,19 @@ impl<'a> StoreFs<'a> {
                 }
             }
         };
+        let (_turn, dev) = self
+            .device_for()
+            .map_err(|e| Retry::Errno(self.errno(&e, &name)))?;
         let result = {
             let on_touch = || (self.key.on_touch)(what);
-            let p = protection(&self.key, pin, &self.descriptor, &self.cache, &on_touch);
+            let p = protection(
+                &self.key,
+                &dev,
+                pin,
+                &self.descriptor,
+                &self.cache,
+                &on_touch,
+            );
             store_blob_with_options(
                 &mut self.store,
                 self.key.piv,
@@ -1009,9 +1057,17 @@ impl<'a> StoreFs<'a> {
             self.check_writable()?;
             self.check_present()?;
             let pin = self.pin()?;
+            let (_turn, dev) = self.device_for().map_err(|e| self.errno(&e, name))?;
             let key = {
                 let on_touch = || (self.key.on_touch)(&format!("removing {name}"));
-                let p = protection(&self.key, &pin, &self.descriptor, &self.cache, &on_touch);
+                let p = protection(
+                    &self.key,
+                    &dev,
+                    &pin,
+                    &self.descriptor,
+                    &self.cache,
+                    &on_touch,
+                );
                 p.management_key()
             }
             .map_err(|e| self.errno(&e, name))?;
@@ -1095,9 +1151,17 @@ impl<'a> StoreFs<'a> {
             }
         };
         let also: Vec<&str> = if src_on_key { vec![from] } else { vec![] };
+        let (_turn, dev) = self.device_for().map_err(|e| self.errno(&e, to))?;
         let result = {
             let on_touch = || (self.key.on_touch)(&what);
-            let p = protection(&self.key, &pin, &self.descriptor, &self.cache, &on_touch);
+            let p = protection(
+                &self.key,
+                &dev,
+                &pin,
+                &self.descriptor,
+                &self.cache,
+                &on_touch,
+            );
             store_blob_with_options(
                 &mut self.store,
                 self.key.piv,

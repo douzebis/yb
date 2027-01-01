@@ -220,7 +220,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     ctx.allow_low_pin_attempts = cli.allow_low_pin_attempts;
     #[cfg(unix)]
-    mount_guard(&ctx, &cli.command)?;
+    let _use = mount_guard(&ctx, &cli.command)?;
     let result = match cli.command {
         // Bare `yb format` from a terminal is guided (spec 0023 §3).
         Commands::Format(args)
@@ -262,9 +262,14 @@ fn run(cli: Cli) -> Result<()> {
 /// Spec 0062 S4b, S8a: count this command's writes in the device's change
 /// counter (not on a simulated device), and refuse the commands that would
 /// destroy the store or change the management key under a running
-/// `yb mount`, before anything is sent to the key.
+/// `yb mount`, before anything is sent to the key.  Then the use lock
+/// (spec 0066 S3.9.2), held for the command's life: alone for the admin
+/// commands, which refuse while a session, a mount or a data command uses
+/// the key; shared for the data commands and `yb fsck`, which refuse while
+/// admin runs.  The mount takes its own; `yb self-test` holds it only
+/// around its own device work.
 #[cfg(unix)]
-fn mount_guard(ctx: &Context, command: &Commands) -> Result<()> {
+fn mount_guard(ctx: &Context, command: &Commands) -> Result<Option<yb_core::runtime::Use>> {
     use yb_core::runtime;
     let serial = &ctx.device.serial;
     if yb_core::fixture_path().is_none() {
@@ -277,16 +282,31 @@ fn mount_guard(ctx: &Context, command: &Commands) -> Result<()> {
         _ => false,
     };
     if refused {
+        // No serial in the message (invariant 0011).
         if let Some(m) = runtime::mounted(&runtime::device_name(ctx.family(), serial)) {
             anyhow::bail!(
-                "{} {serial} is mounted at {} (yb mount, process {}): unmount it first",
+                "this {} is mounted at {} (yb mount, process {}): unmount it first",
                 cli::text::short_name(ctx.family()),
                 m.mount_point,
                 m.pid
             );
         }
     }
-    Ok(())
+    if !runtime::real_locks() {
+        return Ok(None);
+    }
+    let device = runtime::device_name(ctx.family(), serial);
+    Ok(match command {
+        Commands::Format(_) | Commands::RotateManagementKey(_) | Commands::ManagementKey(_) => {
+            Some(runtime::Use::alone(&device)?)
+        }
+        Commands::List(_)
+        | Commands::Fetch(_)
+        | Commands::Store(_)
+        | Commands::Remove(_)
+        | Commands::Fsck(_) => Some(runtime::Use::shared(&device)?),
+        _ => None,
+    })
 }
 
 /// The progress bar of store writes (yb-core only reports the progress).

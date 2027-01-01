@@ -209,6 +209,15 @@ impl Turn {
         })
     }
 
+    /// Take the turn waiting as this thread's caller says ([`with_wait`]),
+    /// else as the process's default ([`set_default_wait`]).
+    pub fn take_here() -> anyhow::Result<Turn> {
+        Ok(Turn {
+            ticket: door()?,
+            _not_send: PhantomData,
+        })
+    }
+
     /// Whether the calling thread holds the turn.
     pub fn held() -> bool {
         holders().contains_key(&std::thread::current().id())

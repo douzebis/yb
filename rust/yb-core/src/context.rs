@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -139,6 +139,12 @@ pub struct PostQuantumSession {
 impl PostQuantumSession {
     pub fn pin(&self) -> &str {
         &self.pin
+    }
+
+    /// The PIN alone, the device closed (a mount opens it for each
+    /// assertion, spec 0066 S3.9.7).
+    pub fn into_pin(self) -> Zeroizing<String> {
+        self.pin
     }
 
     /// The protection of `descriptor`'s store, through this session.
@@ -424,19 +430,31 @@ impl Context {
 
     /// What a command needs for a post-quantum store (spec 0028): the
     /// FIDO2 device of the selected YubiKey (paired as in "Finding the
-    /// FIDO2 side"), its attempts checked, and the FIDO2 PIN.
+    /// FIDO2 side"), its attempts checked, and the FIDO2 PIN.  The PIN is
+    /// asked first: no device is open while the user types (spec 0066
+    /// S3.9.2 rule 2).
     #[cfg(not(windows))]
     pub fn post_quantum_session(&self) -> Result<PostQuantumSession> {
-        let device = crate::fido2::pairing::open_paired(
+        Ok(self.post_quantum_session_remembered()?.0)
+    }
+
+    /// [`post_quantum_session`](Self::post_quantum_session), and how to
+    /// open the same FIDO2 device again, without a selection touch (a
+    /// mount opens it for each assertion, spec 0066 S3.9.7).
+    #[cfg(not(windows))]
+    pub fn post_quantum_session_remembered(
+        &self,
+    ) -> Result<(PostQuantumSession, crate::fido2::pairing::Paired)> {
+        let Some(pin) = self.require_fido2_pin()? else {
+            bail!("the PIN is required (prompt, --pin-stdin or YB_PIN)");
+        };
+        let (device, paired) = crate::fido2::pairing::open_paired_remembered(
             &self.device,
             self.piv_same_family(),
             &*self.on_touch,
         )?;
         self.check_fido2_pin_attempts(&device)?;
-        let Some(pin) = self.require_fido2_pin()? else {
-            bail!("the PIN is required (prompt, --pin-stdin or YB_PIN)");
-        };
-        Ok(PostQuantumSession { device, pin })
+        Ok((PostQuantumSession { device, pin }, paired))
     }
 
     /// Forget the PIN and the resolved management key, overwriting them in

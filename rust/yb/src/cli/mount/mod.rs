@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -22,6 +22,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use yb_core::runtime::turn::BOUND;
+use yb_core::runtime::{with_wait, Wait};
 use yb_core::store::Store;
 use yb_core::{Compression, Context};
 
@@ -736,12 +738,23 @@ pub fn run(ctx: &Context, args: &MountArgs) -> Result<()> {
     let serial = ctx.device.serial.clone();
     let device = yb_core::runtime::device_name(family, &serial);
     let _lock = yb_core::runtime::MountLock::acquire(&device, &mount_point.to_string_lossy())?;
+    // The use lock, shared, for the mount's life (spec 0066 S3.9.7): the
+    // admin commands refuse meanwhile, and the mount starts only when no
+    // admin runs.
+    let _use = yb_core::runtime::real_locks()
+        .then(|| yb_core::runtime::Use::shared(&device))
+        .transpose()?;
 
-    let session = ctx.post_quantum_session()?;
+    // Its start-up is a yb command's: it waits for its turn without bound.
+    let (session, paired) = ctx.post_quantum_session_remembered()?;
     if args.read_only {
         // A wrong PIN mounts nothing, read-only too (S2); no touch.
         session.device.verify_pin(session.pin())?;
     }
+    // The FIDO2 device is opened for each assertion, not kept (spec 0066
+    // S3.9.2 rule 2): the device paired now, its serial checked again.
+    let pin = session.into_pin();
+    let reopen = || yb_core::fido2::pairing::open_again(&paired);
     let quiet = ctx.quiet;
     let on_touch = move |who: &str| {
         if quiet {
@@ -767,8 +780,8 @@ pub fn run(ctx: &Context, args: &MountArgs) -> Result<()> {
         reader: &ctx.reader,
         family,
         serial: &serial,
-        fido2: &session.device,
-        pin: session.pin(),
+        fido2: &reopen,
+        pin: &pin,
         ask_pin: &ask_pin,
         allow_low_pin_attempts: ctx.allow_low_pin_attempts,
         on_touch: &on_touch,
@@ -877,13 +890,15 @@ fn main_loop(
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Event::Op(op)) => {
-                serve(fs, op);
+                // Each operation's device work waits 90 s at most for the
+                // turn and the card, then EBUSY (spec 0066 S3.9.7).
+                with_wait(Wait::Bounded(BOUND), None, || serve(fs, op));
                 if let Ok(mut d) = dirty.lock() {
                     *d = fs.dirty_names();
                 }
             }
             Ok(Event::Signal(sig)) if sig == libc::SIGUSR1 => {
-                let _ = fs.reload();
+                let _ = with_wait(Wait::Bounded(BOUND), None, || fs.reload());
             }
             Ok(Event::Signal(_)) => return Ending::Asked,
             Ok(Event::Ended) => return Ending::External,

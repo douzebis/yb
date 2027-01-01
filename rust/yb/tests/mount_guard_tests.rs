@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -63,7 +63,8 @@ fn store_destroying_commands_are_refused_while_mounted() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{args:?} went through");
         assert!(
-            err.contains("YubiKey 88888888 is mounted at /home/me/yb")
+            err.contains("YubiKey is mounted at /home/me/yb")
+                && !err.contains("88888888")
                 && err.contains("unmount it first"),
             "{args:?}: {err}"
         );

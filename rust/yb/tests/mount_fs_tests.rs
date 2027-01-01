@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -157,7 +157,7 @@ impl T {
             reader: &self.reader,
             family: yb_core::piv::DeviceFamily::YubiKey,
             serial: &self.serial,
-            fido2: &self.dev,
+            fido2: &|| Device::open_with_io(&IO),
             pin,
             ask_pin: &*self.ask_fn,
             allow_low_pin_attempts: false,
@@ -468,7 +468,7 @@ fn a_deactivated_etoken_management_key_refuses_before_any_touch() {
         reader,
         family: yb_core::piv::DeviceFamily::ETokenFusion,
         serial: &serial,
-        fido2: &dev,
+        fido2: &|| Device::open_with_io(&IO),
         pin: PIN,
         ask_pin: &|| None,
         allow_low_pin_attempts: false,

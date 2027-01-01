@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 - 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2025-2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -252,7 +252,9 @@ const FACTORY_PIN: &str = "123456";
 const FACTORY_PUK: &str = "12345678";
 
 const OBJECT_COUNT: u8 = 20;
-const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Above a library's 90 s bound on the turn (spec 0066 S3.11): a child may
+/// wait for another program's device call before its own.
+const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     let serial = ctx.serial().to_owned();
@@ -326,15 +328,18 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         },
         None => ResetCredentials::default(),
     };
+    let admin = admin_lock(ctx)?;
     piv.reset_piv(reader, &credentials)?;
     piv.change_reference(reader, PinRef::Pin, FACTORY_PIN, PIN)?;
     piv.change_reference(reader, PinRef::Puk, FACTORY_PUK, PUK)?;
+    drop(admin);
     say(&format!("PIN set to {PIN}, PUK to {PUK}."));
     executor.run_checked(&["--quiet", "rotate-management-key"])?;
     say(&format!(
         "Management key kept on the {family}, unlocked by the PIN."
     ));
 
+    let admin = admin_lock(ctx)?;
     let mgmt_key = read_printed_keys(reader, piv, PIN)?
         .current
         .ok_or_else(|| anyhow!("the management key is not kept on the {family}"))?;
@@ -367,6 +372,8 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         Ok(Some(free))
     };
     let free_after_format = measure("after format (baseline)")?;
+    // The child processes below take their own locks.
+    drop(admin);
 
     // Run operations.  The generator's capacity is the store's object count:
     // beyond it, stores are refused as full, and checked (G4).
@@ -444,13 +451,22 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     // Clean up on success: remove every blob, measure the memory given
     // back, then reset the PIV application again.
     if stats.all_passed() && !args.no_cleanup {
+        let admin = admin_lock(ctx)?;
         measure("after ops")?;
+        drop(admin);
         say("Cleaning up...");
         for name in executor.list()? {
             executor.remove(&name)?;
         }
         say("Store emptied.");
         say("");
+        let _admin = match admin_lock(ctx) {
+            Ok(admin) => admin,
+            Err(e) => {
+                eprintln!("NOTE: {family} state preserved (PIN {PIN}, PUK {PUK}).");
+                return Err(e);
+            }
+        };
         if let (Some(after), Some(baseline)) = (measure("after cleanup")?, free_after_format) {
             say(&format!(
                 "NVM delta (cleanup − format): {:+} bytes.",
@@ -591,6 +607,20 @@ fn print_warning(family: yb_core::piv::DeviceFamily, serial: &str, version: &str
     eprintln!("(e.g. SSH or signing keys in slots 9a, 9c), not only yb's store.");
     eprintln!("OTP, FIDO2 and OATH are not affected.");
     eprintln!();
+}
+
+/// The use lock alone, around the self-test's own device work (spec 0066
+/// S3.9.2): refused while a session, a mount or a data command uses the
+/// key; never held while the child processes run.  None on a simulated
+/// device unless a test asks, and on Windows.
+fn admin_lock(ctx: &Context) -> Result<Option<yb_core::runtime::Use>> {
+    #[cfg(unix)]
+    if yb_core::runtime::real_locks() {
+        let device = yb_core::runtime::device_name(ctx.family(), &ctx.device.serial);
+        return Ok(Some(yb_core::runtime::Use::alone(&device)?));
+    }
+    let _ = ctx;
+    Ok(None)
 }
 
 /// A legacy store of [`OBJECT_COUNT`] objects, with a new key in the

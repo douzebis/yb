@@ -140,6 +140,68 @@ pub fn open_paired(
     }
 }
 
+/// How to open again the FIDO2 device a pairing found, without asking a
+/// selection touch again (spec 0066 S3.9.2 rule 2): its node, checked by
+/// its serial before it is used.
+#[derive(Clone, Debug)]
+pub struct Paired {
+    device: PivDevice,
+    path: String,
+}
+
+/// [`open_paired`], and how to open the same device again.
+pub fn open_paired_remembered(
+    device: &PivDevice,
+    piv_same_family: usize,
+    on_touch_select: &dyn Fn(),
+) -> Result<(Device, Paired)> {
+    let dev = open_paired(device, piv_same_family, on_touch_select)?;
+    let paired = Paired {
+        device: device.clone(),
+        path: dev.path().to_owned(),
+    };
+    Ok((dev, paired))
+}
+
+/// Open again the device of `paired`, after checking that its node is
+/// still that key's: a YubiKey's serial, an eToken's USB serial, where the
+/// platform tells them (else the node alone, which stays the key's while
+/// it is plugged in).  `NoDevice` when it isn't.
+pub fn open_again(paired: &Paired) -> Result<Device> {
+    #[cfg(all(unix, feature = "test-fixture"))]
+    if super::socket::socket_path().is_some() {
+        // The tests' emulator: paired by its serial again, never by touch.
+        return open_paired(&paired.device, 1, &|| {});
+    }
+    let info = DeviceInfo {
+        path: paired.path.clone(),
+        vendor_id: 0,
+        product_id: 0,
+    };
+    match paired.device.family {
+        DeviceFamily::YubiKey => {
+            let serial = yubikey_serial(&paired.device)?;
+            if let SerialProbe::Is(s) = probe_serial(&info) {
+                if s != serial {
+                    return Err(super::Fido2Error::NoDevice.into());
+                }
+            }
+            Device::open(&paired.path)
+        }
+        DeviceFamily::ETokenFusion => {
+            if let (Some(seen), Some(want)) = (usb_serial(&info), &paired.device.usb_serial) {
+                if &seen != want {
+                    return Err(super::Fido2Error::NoDevice.into());
+                }
+            }
+            let dev = Device::open(&paired.path)?;
+            dev.mark_etoken();
+            dev.set_piv_reader(&paired.device.reader);
+            Ok(dev)
+        }
+    }
+}
+
 /// [`open_paired`] when the device is identified without a touch; `None`
 /// when a touch would be needed to choose.  For reports that must not ask
 /// anything (`yb fsck`, spec 0045).

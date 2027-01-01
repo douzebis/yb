@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -193,12 +193,15 @@ pub(crate) fn piv_pin(ctx: &Context, report: &CardReport, p: &mut dyn Prompter) 
 #[cfg(not(windows))]
 pub(crate) fn fido2_pin(
     ctx: &Context,
-    device: &yb_core::fido2::Device,
+    open: &dyn Fn() -> Result<yb_core::fido2::Device>,
     p: &mut dyn Prompter,
 ) -> Result<Zeroizing<String>> {
     use yb_core::fido2::Fido2Error;
     let family = ctx.family();
-    ctx.check_fido2_pin_attempts(device)
+    // The device is opened for each check and closed before each question
+    // (spec 0066 S3.9.2 rule 2).
+    open()
+        .and_then(|device| ctx.check_fido2_pin_attempts(&device))
         .with_context(|| nothing_changed(family))?;
     let mut wrong = 0;
     loop {
@@ -206,10 +209,15 @@ pub(crate) fn fido2_pin(
         if pin.is_empty() {
             continue;
         }
-        match device.verify_pin(&pin) {
+        let checked = open().map(|device| {
+            let r = device.verify_pin(&pin);
+            let left = device.pin_retries().ok();
+            (r, left)
+        });
+        let (verified, left) = checked.map_err(|e| e.context(nothing_changed(family)))?;
+        match verified {
             Ok(()) => return Ok(pin),
             Err(e) if e.downcast_ref::<Fido2Error>() == Some(&Fido2Error::PinInvalid) => {
-                let left = device.pin_retries().ok();
                 p.say(&format!("Wrong FIDO2 PIN{}.", left_text(left)));
                 wrong += 1;
                 if wrong == MAX_WRONG {

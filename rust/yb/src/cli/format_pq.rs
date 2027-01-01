@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+// SPDX-FileCopyrightText: 2026, 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
 //
 // SPDX-License-Identifier: MIT
 
@@ -191,10 +191,16 @@ pub(crate) fn run_guided(
     let report = CardReport::build(ctx, slot);
 
     // 1. The device, its store, its status, what yb makes (spec 0059 S2).
-    let device = pairing::open_paired(&ctx.device, ctx.piv_same_family(), &*ctx.on_touch)
-        .with_context(|| nothing_changed(family))?;
+    // Paired now, then closed: no device is open while the user types
+    // (spec 0066 S3.9.2 rule 2); it is opened again for each use.
+    let (device, paired) =
+        pairing::open_paired_remembered(&ctx.device, ctx.piv_same_family(), &*ctx.on_touch)
+            .with_context(|| nothing_changed(family))?;
+    let has_pin = device.has_pin();
+    drop(device);
+    let open = || pairing::open_again(&paired);
     p.say(&header(ctx, &store));
-    p.say(&status_block(ctx, &report, Some(device.has_pin())));
+    p.say(&status_block(ctx, &report, Some(has_pin)));
     p.say("");
     let pin_words = if opts.separate_pins {
         "your FIDO2 PIN"
@@ -219,8 +225,8 @@ pub(crate) fn run_guided(
         let p = &mut Section::new(p);
         let (mut credentials, must_change) = ask_piv_pin(ctx, &report, p, opts)?;
         let current_key = wizard::management_key(ctx, p)?;
-        let fido2_current = if device.has_pin() {
-            Some(wizard::fido2_pin(ctx, &device, p)?)
+        let fido2_current = if has_pin {
+            Some(wizard::fido2_pin(ctx, &open, p)?)
         } else {
             None
         };
@@ -294,6 +300,8 @@ pub(crate) fn run_guided(
     let (key, algo) = key_plan.final_key(ctx)?;
     let final_pin = Zeroizing::new(credentials.final_pin().to_owned());
     let mut done: Vec<String> = Vec::new();
+    // Confirmed: the changes, with the device open, and no more questions.
+    let device = open().with_context(|| nothing_changed(family))?;
     let touch_pin: Zeroizing<String> = match (&fido2_current, opts.separate_pins) {
         (Some(current), _) => current.clone(),
         (None, separate) => {

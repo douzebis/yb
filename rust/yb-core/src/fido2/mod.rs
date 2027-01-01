@@ -202,6 +202,8 @@ pub struct Device {
     /// The PIV reader of an eToken, named in the turn's record of a touch
     /// in progress (spec 0066 S3.9.2).
     piv_reader: Mutex<Option<String>>,
+    /// Where it was opened: its node, or the emulator's socket.
+    path: String,
 }
 
 impl Device {
@@ -257,12 +259,19 @@ impl Device {
                 timing: Mutex::new(TouchTiming::default()),
                 turn,
                 piv_reader: Mutex::new(None),
+                path: path.to_string_lossy().into_owned(),
             })
         }
     }
 
     /// Mark the device as an eToken (spec 0063): its touch requests run as
     /// cycles, and libfido2's backstop timeout is set.
+    /// Where the device was opened: its node (`/dev/hidraw3`), or the
+    /// tests' emulator.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// The PIV reader of this eToken, for the turn's record of a touch.
     pub(crate) fn set_piv_reader(&self, reader: &str) {
         *self
