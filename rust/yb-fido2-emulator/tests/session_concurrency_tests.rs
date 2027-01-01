@@ -12,73 +12,16 @@
 
 mod held;
 
-use held::ServerTouches;
-use std::path::Path;
+use held::{ServerTouches, Setup, PIN};
 use std::sync::Arc;
-use yb_core::fido2::socket::{set_io_hooks, SOCKET_ENV, SOCKET_IO};
-use yb_core::fido2::Device;
-use yb_core::orchestrator::post_quantum::create_post_quantum_store;
+use yb_core::fido2::socket::set_io_hooks;
 use yb_core::piv::lock::ThreadLock;
-use yb_core::piv::{DeviceFamily, MgmtAlgo, PivBackend, VirtualPiv};
+use yb_core::piv::{DeviceFamily, PivBackend, VirtualPiv};
 use yb_core::runtime::turn::set_test_hook;
 use yb_core::runtime::{device_name, Turn, Use};
-use yb_core::session::{kind_of, PutOptions, SessionOptions, StoreSession};
+use yb_core::session::{kind_of, SessionOptions, StoreSession};
 use yb_core::test_utils::fuzz::Scheduler;
-use yb_fido2_emulator::server::Server;
 use yb_fido2_emulator::Touch;
-
-const PIN: &str = "654321";
-const FACTORY_MGMT: &str = "010203040506070801020304050607080102030405060708";
-const MGMT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718";
-const SECRET: &[u8] = b"the secret of blob a";
-
-struct Setup {
-    piv: Arc<VirtualPiv>,
-    server: Arc<Server>,
-    _dir: tempfile::TempDir,
-}
-
-impl Setup {
-    /// A store holding the encrypted blob "a", its FIDO2 side served by
-    /// the emulator.
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let server = Arc::new(Server::start(&dir.path().join("fido2"), Some(88_888_888)).unwrap());
-        std::env::set_var(SOCKET_ENV, &server.path);
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../yb-core/tests/fixtures/with_key.yaml");
-        let piv = VirtualPiv::from_fixture(&fixture).unwrap();
-        let reader = piv.reader_name();
-        piv.set_management_key(&reader, FACTORY_MGMT, MGMT, MgmtAlgo::Tdes)
-            .unwrap();
-        {
-            let dev = Device::open_with_io_path(server.path.to_str().unwrap(), &SOCKET_IO).unwrap();
-            dev.set_pin(PIN).unwrap();
-            create_post_quantum_store(&piv, &reader, &dev, PIN, MGMT, MgmtAlgo::Tdes, 8, &|| {})
-                .unwrap();
-        }
-        let piv = Arc::new(piv);
-        let mut s = session(&piv);
-        let encrypted = PutOptions {
-            encrypt: true,
-            ..PutOptions::default()
-        };
-        s.put("a", SECRET, Some(PIN), encrypted, None).unwrap();
-        Self {
-            piv,
-            server,
-            _dir: dir,
-        }
-    }
-}
-
-fn session(piv: &Arc<VirtualPiv>) -> StoreSession {
-    StoreSession::with_backend(
-        piv.clone() as Arc<dyn PivBackend>,
-        SessionOptions::default(),
-    )
-    .unwrap()
-}
 
 fn answer<T>(r: anyhow::Result<T>, ok: &str) -> String {
     match r {
@@ -112,7 +55,10 @@ const ON: Config = Config {
 /// `PinRequired`, one is admin on the key.
 fn run(setup: &Setup, seed: u64, config: Config) -> Run {
     const CLIENTS: usize = 5;
-    let touches = Arc::new(ServerTouches(Arc::clone(&setup.server)));
+    let touches = Arc::new(ServerTouches {
+        server: Arc::clone(&setup.server),
+        cancels: true,
+    });
     let sched = Scheduler::with_touches(seed, CLIENTS, config.crash, true, touches);
     sched.use_turn(config.turn);
     sched.use_lock(config.use_lock);

@@ -78,6 +78,8 @@ impl HeldTouches for ServerTouches {
             Ending::Touched => server.set_touch_mode(Touch::At(Instant::now())),
             Ending::TimedOut => server.set_token_timeout(Some(Duration::ZERO)),
             Ending::Canceled => assert!(yb_core::fido2::cancel_touch(), "no touch request"),
+            // No client of this test has a token.
+            Ending::Token => unreachable!("no token given"),
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while server.pending_since().is_some() {

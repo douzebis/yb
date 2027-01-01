@@ -67,8 +67,15 @@ pub trait CardScheduler: Send + Sync {
     /// The turn asked for (spec 0066 S3.9.2), when the scheduler is the
     /// turn's test hook (`runtime::turn::set_test_hook`): wait while
     /// another client holds it.  Not re-entered: the turn counts its own
-    /// depth.  An error interrupts the caller there, as a crash would.
-    fn turn_lock(&self) -> Result<()> {
+    /// depth.  `wait` and `cancel` are the caller's: a wait can end with
+    /// `Busy::Turn` or `Canceled`.  Any other error interrupts the caller
+    /// there, as a crash would.
+    fn turn_lock(
+        &self,
+        wait: crate::runtime::Wait,
+        cancel: Option<&crate::cancel::Cancel>,
+    ) -> Result<()> {
+        let _ = (wait, cancel);
         Ok(())
     }
     /// The turn given up.

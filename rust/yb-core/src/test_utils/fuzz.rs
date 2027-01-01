@@ -56,6 +56,10 @@ pub enum Ending {
     TimedOut,
     /// The request is canceled (`yb_core::fido2::cancel_touch`).
     Canceled,
+    /// The client's own token was canceled: yb-core ends the request, and
+    /// the device's [`HeldTouches::end`] only waits for that.  Never
+    /// chosen from [`HeldTouches::endings`].
+    Token,
 }
 
 /// The FIDO2 device of a run, which holds the requests that wait for a
@@ -101,6 +105,14 @@ struct State {
     turn_owner: Option<usize>,
     /// Clients waiting for the turn.
     turn_blocked: BTreeSet<usize>,
+    /// Clients waiting for the turn with a bound, and those whose bound
+    /// passed.
+    bounded: BTreeSet<usize>,
+    expired: BTreeSet<usize>,
+    /// The client stopped while holding the turn.
+    frozen: Option<usize>,
+    /// The token of each client's call, canceled at a seeded step.
+    tokens: BTreeMap<usize, crate::cancel::Cancel>,
     /// Whether the turn excludes anyone (off: a test that the checks can
     /// fail).
     turn_on: bool,
@@ -169,6 +181,10 @@ impl Scheduler {
                 device_blocked: BTreeSet::new(),
                 turn_owner: None,
                 turn_blocked: BTreeSet::new(),
+                bounded: BTreeSet::new(),
+                expired: BTreeSet::new(),
+                frozen: None,
+                tokens: BTreeMap::new(),
                 turn_on: true,
                 turn_used: false,
                 uses: BTreeMap::new(),
@@ -184,8 +200,15 @@ impl Scheduler {
     /// Choose what happens next: a ready client runs, or the held touch
     /// ends and its client runs.
     fn schedule(&self, s: &mut State) {
+        self.cancel_some(s);
         let ready: Vec<usize> = s.ready.iter().copied().collect();
-        let choices = ready.len() + usize::from(s.touching.is_some());
+        let base = ready.len() + usize::from(s.touching.is_some());
+        // Behind a stopped holder: it goes on, or a waiter's bound passes.
+        let waiting: Vec<usize> = match s.frozen {
+            Some(_) => s.turn_blocked.intersection(&s.bounded).copied().collect(),
+            None => Vec::new(),
+        };
+        let choices = base + usize::from(s.frozen.is_some()) + waiting.len();
         if choices == 0 {
             assert!(
                 s.blocked.is_empty() && s.device_blocked.is_empty() && s.turn_blocked.is_empty(),
@@ -202,6 +225,20 @@ impl Scheduler {
             s.running = Some(next);
             return;
         }
+        if pick > base {
+            let c = waiting[pick - base - 1];
+            s.trace.push(format!("{c}: bound passes"));
+            s.turn_blocked.remove(&c);
+            s.expired.insert(c);
+            s.running = Some(c);
+            return;
+        }
+        if pick == base {
+            let c = s.frozen.take().expect("a stopped client");
+            s.trace.push(format!("{c}: goes on"));
+            s.running = Some(c);
+            return;
+        }
         let c = s.touching.take().expect("a held touch");
         let touches = self.touches.as_ref().expect("a FIDO2 device");
         let endings = touches.endings();
@@ -209,6 +246,55 @@ impl Scheduler {
         s.trace.push(format!("{c}: touch ends, {ending:?}"));
         touches.end(ending);
         s.running = Some(c);
+    }
+
+    /// Cancel a call's token now and then, as the seed decides.  Its
+    /// client leaves its wait for the turn, or its touch.
+    fn cancel_some(&self, s: &mut State) {
+        let live: Vec<usize> = s
+            .tokens
+            .iter()
+            .filter(|(_, t)| !t.is_canceled())
+            .map(|(c, _)| *c)
+            .collect();
+        for c in live {
+            if !s.rng.gen_bool(0.03) {
+                continue;
+            }
+            s.tokens[&c].cancel();
+            s.trace.push(format!("{c}: token canceled"));
+            if s.touching == Some(c) {
+                s.touching = None;
+                let touches = self.touches.as_ref().expect("a FIDO2 device");
+                touches.end(Ending::Token);
+                s.ready.insert(c);
+            } else if s.turn_blocked.remove(&c) {
+                s.ready.insert(c);
+            }
+        }
+    }
+
+    /// Client `c`'s next call runs with `token`, which the seed may cancel
+    /// until [`end_token`](Self::end_token).
+    pub fn give_token(&self, c: usize, token: &crate::cancel::Cancel) {
+        self.state().tokens.insert(c, token.clone());
+    }
+
+    /// Client `c`'s call is over: whether its token was canceled.
+    pub fn end_token(&self, c: usize) -> bool {
+        let token = self.state().tokens.remove(&c);
+        token.is_some_and(|t| t.is_canceled())
+    }
+
+    /// Client `c`, which holds the turn, is stopped (SIGSTOP) until the
+    /// seed lets it go on.
+    pub fn freeze(&self, c: usize) {
+        let mut s = self.state();
+        assert_eq!(s.turn_owner, Some(c), "only a holder is stopped");
+        s.trace.push(format!("{c}: stopped"));
+        s.frozen = Some(c);
+        self.schedule(&mut s);
+        drop(self.wait_turn(s, c));
     }
 
     /// The state; a client's panic doesn't poison it for the others, so
@@ -394,6 +480,11 @@ impl Scheduler {
         loop {
             if touches.pending() {
                 let mut s = self.state();
+                // Canceled while the request was being sent.
+                if s.tokens.get(&c).is_some_and(|t| t.is_canceled()) {
+                    touches.end(Ending::Token);
+                    continue;
+                }
                 s.trace.push(format!("{c}: touch pending"));
                 s.touching = Some(c);
                 self.schedule(&mut s);
@@ -449,7 +540,12 @@ impl CardScheduler for Scheduler {
         }
     }
 
-    fn turn_lock(&self) -> anyhow::Result<()> {
+    fn turn_lock(
+        &self,
+        wait: crate::runtime::Wait,
+        cancel: Option<&crate::cancel::Cancel>,
+    ) -> anyhow::Result<()> {
+        use crate::runtime::{Busy, Wait};
         let Some(c) = me() else { return Ok(()) };
         let mut s = self.yield_turn(self.state(), c);
         if Self::crashes(&mut s) {
@@ -462,6 +558,15 @@ impl CardScheduler for Scheduler {
                 }
                 s.trace.push(format!("{c}: turn"));
                 return Ok(());
+            }
+            crate::cancel::Cancel::check(cancel)?;
+            if wait == Wait::Never || s.expired.remove(&c) {
+                return Err(Busy::Turn.into());
+            }
+            if let Wait::Bounded(_) = wait {
+                s.bounded.insert(c);
+            } else {
+                s.bounded.remove(&c);
             }
             s.turn_blocked.insert(c);
             self.schedule(&mut s);

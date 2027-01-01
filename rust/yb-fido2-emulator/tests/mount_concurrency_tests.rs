@@ -14,16 +14,14 @@
 
 mod held;
 
-use held::ServerTouches;
-use std::path::Path;
+use held::{ServerTouches, Setup, PIN};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use yb::cli::mount::fs::{Key, Options, StoreFs};
-use yb_core::fido2::socket::{set_io_hooks, SOCKET_ENV, SOCKET_IO};
+use yb_core::fido2::socket::{set_io_hooks, SOCKET_IO};
 use yb_core::fido2::Device;
-use yb_core::orchestrator::post_quantum::create_post_quantum_store;
 use yb_core::piv::lock::ThreadLock;
-use yb_core::piv::{DeviceFamily, MgmtAlgo, PivBackend, VirtualPiv};
+use yb_core::piv::{DeviceFamily, PivBackend, VirtualPiv};
 use yb_core::runtime::turn::set_test_hook;
 use yb_core::runtime::{device_name, register_device, Use};
 use yb_core::session::{PutOptions, SessionOptions, StoreSession};
@@ -33,10 +31,7 @@ use yb_core::Compression;
 use yb_fido2_emulator::server::Server;
 use yb_fido2_emulator::Touch;
 
-const PIN: &str = "654321";
 const SERIAL: &str = "88888888";
-const FACTORY_MGMT: &str = "010203040506070801020304050607080102030405060708";
-const MGMT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718";
 
 fn session(piv: &Arc<VirtualPiv>) -> anyhow::Result<StoreSession> {
     StoreSession::with_backend(
@@ -128,7 +123,10 @@ fn run(piv: &Arc<VirtualPiv>, server: &Arc<Server>, seed: u64) -> (Scheduled, Se
         2,
         0.001,
         true,
-        Arc::new(ServerTouches(Arc::clone(server))),
+        Arc::new(ServerTouches {
+            server: Arc::clone(server),
+            cancels: true,
+        }),
     );
     sched.use_turn(true);
     server.set_touch_mode(Touch::Never);
@@ -177,38 +175,25 @@ struct Scheduled {
 fn a_mount_shows_every_write_that_returned_before_the_open() {
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("XDG_RUNTIME_DIR", dir.path());
-    let server = Arc::new(Server::start(&dir.path().join("fido2"), Some(88_888_888)).unwrap());
-    std::env::set_var(SOCKET_ENV, &server.path);
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../yb-core/tests/fixtures/with_key.yaml");
-    let piv = VirtualPiv::from_fixture(&fixture).unwrap();
+    let Setup { piv, server, .. } = &Setup::new();
     let reader = piv.reader_name();
-    piv.set_management_key(&reader, FACTORY_MGMT, MGMT, MgmtAlgo::Tdes)
-        .unwrap();
-    {
-        let dev = Device::open_with_io_path(server.path.to_str().unwrap(), &SOCKET_IO).unwrap();
-        dev.set_pin(PIN).unwrap();
-        create_post_quantum_store(&piv, &reader, &dev, PIN, MGMT, MgmtAlgo::Tdes, 8, &|| {})
-            .unwrap();
-    }
-    let piv = Arc::new(piv);
 
     // First without the counter (nobody registered the device): some seed
     // serves old content.
     let stale = (0..10)
-        .filter(|&seed| !run(&piv, &server, seed).1.stale.is_empty())
+        .filter(|&seed| !run(piv, server, seed).1.stale.is_empty())
         .count();
     assert!(stale > 0, "without the counter, the mount never lagged");
 
     register_device(&reader, DeviceFamily::YubiKey, SERIAL);
     let mut reads = 0;
     for seed in 0..20 {
-        let (first, seen) = run(&piv, &server, seed);
+        let (first, seen) = run(piv, server, seed);
         let mut kinds: Vec<&String> = first.violations.iter().collect();
         kinds.dedup();
         assert!(kinds.is_empty(), "seed {seed}: {kinds:#?}");
         assert!(seen.stale.is_empty(), "seed {seed}: {seen:#?}");
-        let (second, again) = run(&piv, &server, seed);
+        let (second, again) = run(piv, server, seed);
         assert_eq!(first.trace, second.trace, "seed {seed}: the trace differs");
         assert_eq!(seen, again, "seed {seed}: the reads differ");
         reads += seen.reads;
