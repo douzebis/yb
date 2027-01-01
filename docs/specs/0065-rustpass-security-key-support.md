@@ -115,7 +115,8 @@ once the validation contract (B13) passes locally.
   only on `cfg(any(target_os = "linux", target_os = "macos"))`.  Without
   it, nothing of this spec is compiled, and every `yb:` location is
   refused with "This build of RustPass has no security key support."
-- `yubiblob` is a crates.io dependency, version 0.8 or later (spec 0066:
+- `yubiblob` is a git dependency on yb until its release, then a
+  crates.io one, version 0.8 or later (spec 0066:
   the Rust API, no C library to build, libfido2 and libpcsclite loaded at
   run time).
 - **Without the libraries at run time** (G3), the security key entries
@@ -487,12 +488,15 @@ checking its state.
 
 ## Open questions
 
-1. **Automatic saves:** RustPass's `auto_save_on_change` is off by
-   default.  Should a key vault turn it on (KeePassYB saves 0.25 s after a
-   change), or keep RustPass's default?
-2. **The fork's identity:** while it is a fork waiting for Laurent's
-   answer, does it keep the name RustPass (a branch to try, not a
-   product), or need its own, as KeePassYB did (spec 0046 S4, S5)?
+None.
+
+Decided 2027-01-01:
+- **Automatic saves:** RustPass's `auto_save_on_change` keeps its default
+  (off) for key vaults too; when it is on, a burst of edits makes one
+  write (B5);
+- **The fork's identity:** it keeps the name RustPass, in the code and in
+  the window: a branch to try, not a product.  "RustPassYB" is only our
+  name for it.
 
 Decided 2026-12-30:
 - yb's side moves to spec 0066 (a safe Rust API in `yubiblob`, the C
