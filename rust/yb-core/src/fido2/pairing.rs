@@ -397,6 +397,7 @@ fn open_without_touch(serial: u32, piv_yubikeys: usize) -> Result<Option<Device>
 /// started without a serial asks the selection touch (spec 0066 S3.11).
 #[cfg(all(unix, feature = "test-fixture"))]
 fn emulator_probe(path: &str) -> Result<SerialProbe> {
+    let _turn = crate::runtime::turn::fixture_door()?;
     let mut ch = super::socket::SocketChannel::open(path)?;
     Ok(match super::hid::read_serial(&mut ch)? {
         Some(serial) => SerialProbe::Is(serial),

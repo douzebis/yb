@@ -20,7 +20,9 @@ All notable changes to yb are recorded here.  The format follows
 - **`yb self-test --jobs N`** (spec 0066; builds with the `self-test`
   feature): N streams of operations at once on one store, with an admin
   command that must be refused meanwhile, and a check of the trace of
-  every process that they took turns.
+  every process that they took turns.  `--on-store` runs on the store
+  that the security key has, without resetting anything; `--mount` adds a
+  `yb mount` beside the commands.
 
 ### Changed
 

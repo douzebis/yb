@@ -254,7 +254,8 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// Spec 0062 S4b, S8a: count this command's writes in the device's change
-/// counter (not on a simulated device), and refuse the commands that would
+/// counter (on a simulated device, only when a test asks for the locks),
+/// and refuse the commands that would
 /// destroy the store or change the management key under a running
 /// `yb mount`, before anything is sent to the key.  Then the use lock
 /// (spec 0066 S3.9.2), held for the command's life: alone for the admin
@@ -266,7 +267,7 @@ fn run(cli: Cli) -> Result<()> {
 fn mount_guard(ctx: &Context, command: &Commands) -> Result<Option<yb_core::runtime::Use>> {
     use yb_core::runtime;
     let serial = &ctx.device.serial;
-    if yb_core::fixture_path().is_none() {
+    if runtime::real_locks() {
         runtime::register_device(&ctx.reader, ctx.family(), serial);
     }
     let refused = match command {

@@ -146,6 +146,31 @@ jobs:
           cargo install cargo-c --locked --version 0.10.22
           cargo cbuild --locked --release --manifest-path rust/Cargo.toml -p yubiblob
 
+  # `yb mount` through a real FUSE, which the Nix sandbox doesn't have: its
+  # tests, and a mount beside other programs on one simulated key (spec 0066
+  # S3.13.3).  YB_REQUIRE_FUSE: a test that can't mount fails.  libfido2 and
+  # libpcsclite are loaded at run time.
+  fuse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install fusermount3 and the run-time libraries
+        run: sudo apt-get update -q && sudo apt-get install -qy fuse3 libfido2-1 libpcsclite1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.98.1" # the Nix build's; bumped with it (spec 0043 S5)
+
+      - name: Test the mount, alone and beside other programs
+        env:
+          YB_REQUIRE_FUSE: "1"
+        run: >-
+          cargo test --locked --release --manifest-path rust/Cargo.toml -p yb
+          --features self-test,test-fixture
+          --test mount_fuse_tests --test self_test_on_store_tests
+
   # Release artifacts: the crates.io packages (built and tested from the
   # .crate files alone) and the staged nixpkgs files (nixfmt, version).
   packaging:

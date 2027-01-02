@@ -152,7 +152,7 @@ impl SimulatedLock {
     /// The lock for a sequence of commands, held until the returned guard
     /// is dropped.
     pub(crate) fn exclusive(&self) -> Result<CardLock<'static>> {
-        let turn = fixture_door()?;
+        let turn = crate::runtime::turn::fixture_door()?;
         let scheduler = self.scheduler();
         scheduler.lock();
         scheduler.sequence();
@@ -166,7 +166,7 @@ impl SimulatedLock {
     /// transaction while open (the virtual eToken): a sequence, released
     /// when dropped.
     pub(crate) fn connection(&self) -> Result<HeldConnection> {
-        let turn = fixture_door()?;
+        let turn = crate::runtime::turn::fixture_door()?;
         let scheduler = self.scheduler();
         scheduler.lock();
         scheduler.sequence();
@@ -178,7 +178,7 @@ impl SimulatedLock {
 
     /// One command: the lock for its duration, and the scheduler's turn.
     pub(crate) fn command(&self) -> Result<CardLock<'static>> {
-        let turn = fixture_door()?;
+        let turn = crate::runtime::turn::fixture_door()?;
         let scheduler = self.scheduler();
         scheduler.lock();
         let lock = CardLock::new({
@@ -201,14 +201,6 @@ pub(crate) struct HeldConnection {
     scheduler: Arc<dyn CardScheduler>,
     /// Released after the lock, when this is dropped.
     _turn: Option<crate::runtime::turn::Ticket>,
-}
-
-/// The turn at a simulated device's door, as at a real one's (spec 0066
-/// S3.9.2 rule 1), when a test asks for the locks.
-fn fixture_door() -> Result<Option<crate::runtime::turn::Ticket>> {
-    crate::runtime::fixture_locks()
-        .then(crate::runtime::turn::door)
-        .transpose()
 }
 
 impl Drop for HeldConnection {

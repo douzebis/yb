@@ -791,7 +791,7 @@ pub fn run(ctx: &Context, args: &MountArgs) -> Result<()> {
         allow_low_pin_attempts: ctx.allow_low_pin_attempts,
         on_touch: &on_touch,
         say: &say,
-        device: yb_core::fixture_path().is_none().then(|| device.clone()),
+        device: yb_core::runtime::real_locks().then(|| device.clone()),
     };
     let mut fs = StoreFs::new(
         key,

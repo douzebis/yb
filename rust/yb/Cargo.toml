@@ -43,6 +43,12 @@ required-features = ["test-fixture"]
 name = "data_commands_tests"
 required-features = ["test-fixture"]
 
+# `yb self-test --jobs --on-store` beside a mount, with touches (spec 0066
+# S3.13.3).
+[[test]]
+name = "self_test_on_store_tests"
+required-features = ["self-test", "test-fixture"]
+
 [[test]]
 name = "mount_fs_tests"
 required-features = ["test-fixture"]

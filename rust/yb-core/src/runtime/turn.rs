@@ -222,6 +222,12 @@ pub(crate) fn door() -> anyhow::Result<Ticket> {
     Ticket::take(scope.wait, scope.cancel.as_ref())
 }
 
+/// The turn at a simulated device's door, as at a real one's, when a test
+/// asks for the locks (spec 0066 S3.13.3).
+pub(crate) fn fixture_door() -> anyhow::Result<Option<Ticket>> {
+    super::fixture_locks().then(door).transpose()
+}
+
 fn current_scope(now: Instant) -> Scope {
     SCOPED
         .with(|s| s.borrow().clone())

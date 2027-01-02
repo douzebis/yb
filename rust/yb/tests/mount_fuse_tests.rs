@@ -5,7 +5,8 @@
 //! Spec 0062 S10: a real `yb mount`, on a simulated eToken (`YB_FIXTURE`)
 //! whose FIDO2 side is the emulator served on a socket, used through the
 //! filesystem: create, read, list, rename, remove, `df`, Ctrl-C.  Skipped
-//! without `/dev/fuse` and `fusermount3` (CI sandboxes often lack them).
+//! without `/dev/fuse` and `fusermount3` (CI sandboxes often lack them),
+//! or failed if `YB_REQUIRE_FUSE` is set.
 
 #![cfg(target_os = "linux")]
 
@@ -26,11 +27,17 @@ const MGMT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const TIMING: &str = "300,100,8000,5000";
 
 fn fuse_available() -> bool {
-    Path::new("/dev/fuse").exists()
+    let available = Path::new("/dev/fuse").exists()
         && Command::new("fusermount3")
             .arg("-V")
             .output()
-            .is_ok_and(|o| o.status.success())
+            .is_ok_and(|o| o.status.success());
+    // The CI job that has them: a skipped test would hide a failure.
+    assert!(
+        available || std::env::var_os("YB_REQUIRE_FUSE").is_none(),
+        "YB_REQUIRE_FUSE is set, and /dev/fuse or fusermount3 is missing"
+    );
+    available
 }
 
 struct Token {

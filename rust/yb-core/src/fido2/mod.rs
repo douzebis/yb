@@ -230,10 +230,11 @@ impl Device {
 
     fn open_with(path: &str, io: Option<&ffi::FidoDevIo>) -> Result<Self> {
         init()?;
-        // A real device is opened inside the turn (spec 0066 S3.9.2).
+        // A device is opened inside the turn (spec 0066 S3.9.2); the tests'
+        // emulator, when they ask for the locks.
         let turn = match io {
             None => Some(crate::runtime::turn::door()?),
-            Some(_) => None,
+            Some(_) => crate::runtime::turn::fixture_door()?,
         };
         // Another program holding the node: Busy, not libfido2's 21 s wait
         // (spec 0066 S3.9.2 rule 3).

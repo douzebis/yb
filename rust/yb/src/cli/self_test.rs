@@ -43,6 +43,17 @@ pub struct SelfTestArgs {
     #[arg(long = "client", value_name = "PATH", requires = "jobs")]
     pub clients: Vec<PathBuf>,
 
+    /// Run on the store that the security key has (`yb format`), without
+    /// resetting anything: blobs named self-test-... are added, then
+    /// removed.  Needs --jobs; most operations take a touch.
+    #[arg(long = "on-store", requires = "jobs")]
+    pub on_store: bool,
+
+    /// One of the streams uses files of a `yb mount` (Linux; needs
+    /// --on-store).
+    #[arg(long = "mount", requires = "on_store")]
+    pub mount: bool,
+
     /// Keep blobs after a successful test (skip cleanup).
     #[arg(long = "no-cleanup")]
     pub no_cleanup: bool,
@@ -136,6 +147,7 @@ pub(crate) struct Executor<'a> {
     pub(crate) fixture: Option<PathBuf>,
     /// The file the children trace their events to.
     pub(crate) trace: Option<PathBuf>,
+    pub(crate) pin: Zeroizing<String>,
 }
 
 impl Executor<'_> {
@@ -158,7 +170,7 @@ impl Executor<'_> {
         let mut child = command
             .args(["--serial", &self.serial.to_string()])
             .args(args)
-            .env("YB_PIN", PIN)
+            .env("YB_PIN", self.pin.as_str())
             .env_remove("YB_MANAGEMENT_KEY")
             .stdin(if stdin.is_some() {
                 Stdio::piped()
@@ -294,6 +306,9 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     let family = ctx.family();
     let quiet = ctx.quiet;
     super::self_test_jobs::check_args(args)?;
+    if args.on_store {
+        return super::self_test_jobs::run_on_store(ctx, args);
+    }
     let say = |line: &str| {
         if !quiet {
             eprintln!("{line}");
@@ -347,6 +362,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         piv,
         fixture: yb_core::fixture_path(),
         trace: None,
+        pin: Zeroizing::new(PIN.to_owned()),
     };
     // NVM measurements need a real YubiKey's memory.
     let measure_nvm = executor.fixture.is_none();
@@ -707,7 +723,7 @@ fn etoken_puk() -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(FACTORY_PUK.to_owned()))
 }
 
-fn print_report(
+pub(crate) fn print_report(
     stats: &Stats,
     serial: &str,
     version: &str,

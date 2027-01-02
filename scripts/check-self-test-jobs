@@ -7,13 +7,15 @@
 # `yb self-test --jobs` with streams that use libyubiblob beside streams of
 # yb commands (spec 0066 S3.13.3), on a simulated YubiKey: each stream's
 # answers, a counter that several increment, and the trace of every process
-# are checked.  The clients, yubiblob/tests/clients/stream.rs (Rust API) and
+# are checked.  Then the same on stores made by `yb format`, with touches and
+# a `yb mount` beside them (where FUSE is available), on a simulated YubiKey
+# and a simulated eToken.  The clients, yubiblob/tests/clients/stream.rs (Rust API) and
 # yubiblob/tests/c/stream.c (C interface), are built here.
 #
 # Usage: scripts/check-self-test-jobs [SEED...]   (default: 1 2 3)
 #        COUNT=400 scripts/check-self-test-jobs   (operations per run)
 #        scripts/check-self-test-jobs --build DIR (only build yb and the
-#        clients into DIR, for a run by hand on a test YubiKey: they ignore
+#        clients into DIR, for a run by hand on a test key: they ignore
 #        YB_FIXTURE)
 #
 # Run from the repository root, in the dev shell (cargo-c, a C compiler).
@@ -70,3 +72,8 @@ for seed in "$@"; do
     fi
     sed -n '/^Duration/,$p' "$run/log"
 done
+
+echo "== stores made by yb format"
+YB_TEST_CLIENTS=$bin/stream-rust:$bin/stream-c cargo test -q --release --locked \
+    --target-dir "$target" -p yb --features self-test,test-fixture \
+    --test self_test_on_store_tests -- --nocapture --test-threads 1

@@ -1759,7 +1759,9 @@ separate scheme.
     parent sends an operation, the client answers; the client keeps its
     session and its management key between operations, and needs no
     generator or oracle;
-  - a mount stream: files read and written under a `yb mount`;
+  - a mount stream: files read and written under a `yb mount`, on a store
+    made by `yb format` (`--on-store --mount`: the key's own store, its
+    other blobs left alone);
   - an admin stream, which must be refused while the others run: the
     parent holds the use lock shared meanwhile, so that no moment between
     two yb commands lets it through.
@@ -1800,7 +1802,7 @@ separate scheme.
     the `--jobs` run has yb streams and the admin stream only: another
     program there would need a recipe edit (G3).  The client and mount
     streams run from the project's scripts.
-  - The mount stream needs `/dev/fuse`, which no CI job has today (the
+  - The mount stream needs `/dev/fuse`, which no CI job had (the
     FUSE tests skip, `yb/tests/mount_fuse_tests.rs:28-31`).  A new
     GitHub job on Ubuntu, plain cargo on current Rust, installs `fuse3`
     and sets a variable that turns "skipped" into a failure, as
@@ -1998,13 +2000,15 @@ Each is a chosen behavior, defined above; none is left open.
       key: open, save, cancel, a wrong PIN, a legacy store; on YubiKey
       23028855, a read.  CI not run yet);
    9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).  (Done
-      2027-01-02, on a simulated YubiKey: the yb, library and admin
-      streams, the trace checker, the negative run, in CI through
-      `scripts/check-self-test-jobs`.  It found `yb store` exiting with 1,
-      not 3, when another program filled the store under it: fixed.  Left:
-      the mount stream and its FUSE job; the simulated eToken; touches,
-      scripted; a stopped or killed stream, and one outside the boundary;
-      the runs by hand on a test YubiKey.)
+      2027-01-02, on a simulated YubiKey and a simulated eToken: the yb,
+      library, mount and admin streams, touches that come late, commands
+      frozen or killed beside a run, the trace checker, the negative run;
+      in CI through `scripts/check-self-test-jobs` and a FUSE job.  It
+      found `yb store` exiting with 1, not 3, when another program filled
+      the store under it: fixed.  `--on-store` was added for the mount,
+      which needs a store made by `yb format`, and for the runs by hand.
+      Left: touches refused or timed out within a run; a client outside
+      the boundary; the runs by hand.)
 
 **Before the release, found by RustPass's fork (2027-01-01):**
 `serde_yaml`, deprecated by its author, comes with yb-core into every
