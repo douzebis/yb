@@ -383,14 +383,17 @@ clippy --all-targets -- -D warnings` on its own:
 6. **Creating and Save As** (B8).
 7. **CLI** (B9).
 
-**State (2027-01-01):** the seven steps are committed on a local branch,
-with the opening half of B10.  Tried by hand: on YubiKey 23028855, open,
-save, save again without a touch, cancel; on eToken 605NBN60, a vault of
-KeePassYB's opened with its key file, the PIN and one touch, nothing
-written.  Left: creating a vault with a key file on the key, and its
-recovery copy (B10); the document (B12); a build and a trial on macOS; a
-save on an eToken.  Later: B3's way around a locked key for a KDBX 3.1
-vault, and changing how a vault on a key is unlocked.
+**State (2027-01-02):** the seven steps and B10 are committed, rebased on
+Laurent's `main`, and published on the branch `rustpassyb` of the fork
+`douzebis/RustPass`, with a Nix package that builds from GitHub.  Tried
+by hand: on YubiKey 23028855, open, save, save again without a touch,
+cancel, and create a vault with a key file on the key (the PIN once, one
+touch, no recovery copy); on eToken 605NBN60, a vault of KeePassYB's
+opened with its key file, the PIN and one touch, nothing written.  Left:
+the document (B12); a trial of the recovery copy's file dialog; a build
+and a trial on macOS; a save on an eToken.  Later: B3's way around a
+locked key for a KDBX 3.1 vault, and changing how a vault on a key is
+unlocked.
 
 Steps 1 to 3 add no dependency and no feature.  Whether 2 and 3 apply to
 files is Laurent's call; in the fork they apply only to locations that
