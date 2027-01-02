@@ -363,12 +363,12 @@ impl VirtualETokenTransport {
         state: Arc<Mutex<VirtualETokenState>>,
         log: Arc<Mutex<Vec<Vec<u8>>>>,
         card: Arc<SimulatedLock>,
-    ) -> Self {
-        let held = card.connection();
-        Self {
+    ) -> Result<Self> {
+        let held = card.connection()?;
+        Ok(Self {
             card: Some((card, held)),
             ..Self::with_log(state, log)
-        }
+        })
     }
 
     /// A reply: data and status, cut at 256 bytes with `61xx` as the token

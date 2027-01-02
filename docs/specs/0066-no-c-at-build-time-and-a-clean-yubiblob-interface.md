@@ -1760,12 +1760,14 @@ separate scheme.
     session and its management key between operations, and needs no
     generator or oracle;
   - a mount stream: files read and written under a `yb mount`;
-  - an admin stream, which must be refused while the others run.
+  - an admin stream, which must be refused while the others run: the
+    parent holds the use lock shared meanwhile, so that no moment between
+    two yb commands lets it through.
 - **The oracle, with streams that overlap:**
   - each stream owns its names and has its own `ToyFilesystem`: its
     answers are exact, whatever the others do;
-  - a shared counter blob, incremented with `if_unchanged` (for the
-    mount, its commit): at the end its value is the number of successes,
+  - a shared counter blob, incremented with `if_unchanged` by the library
+    streams, as `yb store` has no such option (for the mount, its commit): at the end its value is the number of successes,
     so no update was lost;
   - a shared blob written without it: every read is a value some stream
     wrote;
@@ -1995,7 +1997,14 @@ Each is a chosen behavior, defined above; none is left open.
       (Done 2027-01-02, in one keepassyb commit.  Tried on the simulated
       key: open, save, cancel, a wrong PIN, a legacy store; on YubiKey
       23028855, a read.  CI not run yet);
-   9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).
+   9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).  (Done
+      2027-01-02, on a simulated YubiKey: the yb, library and admin
+      streams, the trace checker, the negative run, in CI through
+      `scripts/check-self-test-jobs`.  It found `yb store` exiting with 1,
+      not 3, when another program filled the store under it: fixed.  Left:
+      the mount stream and its FUSE job; the simulated eToken; touches,
+      scripted; a stopped or killed stream, and one outside the boundary;
+      the runs by hand on a test YubiKey.)
 
 **Before the release, found by RustPass's fork (2027-01-01):**
 `serde_yaml`, deprecated by its author, comes with yb-core into every

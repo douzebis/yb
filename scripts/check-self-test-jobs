@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: 2027 Frederic Ruget <fred@atlant.is> (GitHub: @douzebis)
+#
+# SPDX-License-Identifier: MIT
+
+# `yb self-test --jobs` with streams that use libyubiblob beside streams of
+# yb commands (spec 0066 S3.13.3), on a simulated YubiKey: each stream's
+# answers, a counter that several increment, and the trace of every process
+# are checked.  The clients, yubiblob/tests/clients/stream.rs (Rust API) and
+# yubiblob/tests/c/stream.c (C interface), are built here.
+#
+# Usage: scripts/check-self-test-jobs [SEED...]   (default: 1 2 3)
+#        COUNT=400 scripts/check-self-test-jobs   (operations per run)
+#        scripts/check-self-test-jobs --build DIR (only build yb and the
+#        clients into DIR, for a run by hand on a test YubiKey: they ignore
+#        YB_FIXTURE)
+#
+# Run from the repository root, in the dev shell (cargo-c, a C compiler).
+set -euo pipefail
+cd "$(dirname "$0")/../rust"
+
+target=target/self-test-jobs
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [[ ${1:-} == --build ]]; then
+    bin=${2:?the directory to build into}
+    mkdir -p "$bin"
+    bin=$(realpath "$bin")
+    fixture=()
+else
+    bin=$work/bin
+    mkdir "$bin"
+    fixture=(test-fixture)
+fi
+join() { local IFS=,; echo "$*"; }
+
+cargo build -q --release --locked --target-dir "$target" -p yb --bin yb \
+    --features "$(join self-test "${fixture[@]}")"
+install -m755 "$target/release/yb" "$bin/yb"
+cargo build -q --release --locked --target-dir "$target" -p yubiblob --example stream \
+    --features "$(join yb-core/trace "${fixture[@]}")"
+install -m755 "$target/release/examples/stream" "$bin/stream-rust"
+cargo cinstall -p yubiblob --release --locked --target-dir "$target" \
+    --features "$(join yb-core/trace "${fixture[@]}")" \
+    --prefix "$bin/libyubiblob" --libdir lib
+read -ra flags <<<"$(PKG_CONFIG_PATH=$bin/libyubiblob/lib/pkgconfig \
+    pkg-config --cflags --libs yubiblob)"
+cc -std=c11 -Wall -Wextra -Werror yubiblob/tests/c/stream.c -o "$bin/stream-c" \
+    "${flags[@]}" -Wl,-rpath,"$bin/libyubiblob/lib"
+if [[ ${#fixture[@]} == 0 ]]; then
+    echo "Built in $bin:"
+    echo "  yb --serial SERIAL self-test --jobs 4 --client $bin/stream-rust --client $bin/stream-c"
+    exit 0
+fi
+
+[[ $# -gt 0 ]] || set -- 1 2 3
+for seed in "$@"; do
+    run=$work/$seed
+    mkdir -p "$run/runtime"
+    cp yb-core/tests/fixtures/with_key.yaml "$run/card.yaml"
+    chmod u+w "$run/card.yaml"
+    echo "== seed $seed"
+    if ! echo yes | env -u YB_PIN -u YB_MANAGEMENT_KEY YB_FIXTURE="$run/card.yaml" \
+        YB_FIXTURE_LOCKS=1 XDG_RUNTIME_DIR="$run/runtime" \
+        "$bin/yb" --quiet self-test --no-flash --count "${COUNT:-200}" --seed "$seed" \
+        --jobs 4 --client "$bin/stream-rust" --client "$bin/stream-c" 2>"$run/log"; then
+        cat "$run/log"
+        exit 1
+    fi
+    sed -n '/^Duration/,$p' "$run/log"
+done

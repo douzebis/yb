@@ -31,6 +31,18 @@ pub struct SelfTestArgs {
     #[arg(long = "seed", default_value_t = 42)]
     pub seed: u64,
 
+    /// Run this many streams of operations at once, sharing the store, with
+    /// an admin command that must be refused meanwhile; then check, from a
+    /// trace of every process, that they took turns (Linux and macOS).
+    #[arg(long = "jobs", default_value_t = 1, value_name = "N",
+          value_parser = clap::value_parser!(u8).range(1..=16))]
+    pub jobs: u8,
+
+    /// A program of yb's source tree that runs one of the streams through
+    /// libyubiblob, in place of `yb` (repeatable; at most one per stream).
+    #[arg(long = "client", value_name = "PATH", requires = "jobs")]
+    pub clients: Vec<PathBuf>,
+
     /// Keep blobs after a successful test (skip cleanup).
     #[arg(long = "no-cleanup")]
     pub no_cleanup: bool,
@@ -45,16 +57,16 @@ pub struct SelfTestArgs {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Stats {
+pub(crate) struct Stats {
     store: (usize, usize), // (total, passed)
     fetch: (usize, usize),
     remove: (usize, usize),
     list: (usize, usize),
-    failures: Vec<String>,
+    pub(crate) failures: Vec<String>,
 }
 
 impl Stats {
-    fn record(&mut self, op: &OpType, ok: bool, msg: &str) {
+    pub(crate) fn record(&mut self, op: &OpType, ok: bool, msg: &str) {
         let slot = match op {
             OpType::Store => &mut self.store,
             OpType::Fetch => &mut self.fetch,
@@ -69,7 +81,21 @@ impl Stats {
         }
     }
 
-    fn total(&self) -> usize {
+    /// Add another stream's.
+    pub(crate) fn add(&mut self, other: Stats) {
+        for (mine, theirs) in [
+            (&mut self.store, other.store),
+            (&mut self.fetch, other.fetch),
+            (&mut self.remove, other.remove),
+            (&mut self.list, other.list),
+        ] {
+            mine.0 += theirs.0;
+            mine.1 += theirs.1;
+        }
+        self.failures.extend(other.failures);
+    }
+
+    pub(crate) fn total(&self) -> usize {
         self.store.0 + self.fetch.0 + self.remove.0 + self.list.0
     }
 
@@ -87,14 +113,14 @@ impl Stats {
 // ---------------------------------------------------------------------------
 
 /// What a `yb` child process returned.
-struct Output {
-    code: i32,
+pub(crate) struct Output {
+    pub(crate) code: i32,
     stdout: Vec<u8>,
-    stderr: String,
+    pub(crate) stderr: String,
 }
 
 impl Output {
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         format!("exit status {}: {}", self.code, self.stderr.trim())
     }
 }
@@ -102,16 +128,18 @@ impl Output {
 /// Runs `yb` as a user would, on the selected YubiKey, with the self-test's
 /// PIN.  On a simulated YubiKey (`YB_FIXTURE`), which parent and children
 /// share through its file, the parent's view is saved before each child
-/// and reloaded after it.
-struct Executor<'a> {
-    yb_bin: PathBuf,
-    serial: String,
-    piv: &'a dyn PivBackend,
-    fixture: Option<PathBuf>,
+/// and reloaded after it (not while several run: each loads the file).
+pub(crate) struct Executor<'a> {
+    pub(crate) yb_bin: PathBuf,
+    pub(crate) serial: String,
+    pub(crate) piv: &'a dyn PivBackend,
+    pub(crate) fixture: Option<PathBuf>,
+    /// The file the children trace their events to.
+    pub(crate) trace: Option<PathBuf>,
 }
 
 impl Executor<'_> {
-    fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Output> {
+    pub(crate) fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Output> {
         if let Some(path) = &self.fixture {
             self.piv.save_fixture(path)?;
         }
@@ -123,7 +151,11 @@ impl Executor<'_> {
     }
 
     fn spawn(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Output> {
-        let mut child = Command::new(&self.yb_bin)
+        let mut command = Command::new(&self.yb_bin);
+        if let Some(trace) = &self.trace {
+            command.env(yb_core::trace::TRACE_FILE_ENV, trace);
+        }
+        let mut child = command
             .args(["--serial", &self.serial.to_string()])
             .args(args)
             .env("YB_PIN", PIN)
@@ -193,7 +225,7 @@ impl Executor<'_> {
     }
 
     /// `Ok(false)`: `yb` reported the store full (exit status 3).
-    fn store(&self, name: &str, payload: &[u8], encrypted: bool) -> Result<bool> {
+    pub(crate) fn store(&self, name: &str, payload: &[u8], encrypted: bool) -> Result<bool> {
         let enc_flag = if encrypted {
             "--encrypted"
         } else {
@@ -208,7 +240,7 @@ impl Executor<'_> {
     }
 
     /// `Ok(None)`: `yb` reported the blob not found (exit status 2).
-    fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let out = self.run(&["fetch", "--stdout", name], None)?;
         match out.code {
             0 => Ok(Some(out.stdout)),
@@ -218,7 +250,7 @@ impl Executor<'_> {
     }
 
     /// `Ok(false)`: `yb` reported the blob not found (exit status 2).
-    fn remove(&self, name: &str) -> Result<bool> {
+    pub(crate) fn remove(&self, name: &str) -> Result<bool> {
         let out = self.run(&["rm", name], None)?;
         match out.code {
             0 => Ok(true),
@@ -227,7 +259,7 @@ impl Executor<'_> {
         }
     }
 
-    fn list(&self) -> Result<Vec<String>> {
+    pub(crate) fn list(&self) -> Result<Vec<String>> {
         let out = self.run(&["ls"], None)?;
         if out.code != 0 {
             bail!("{}", out.describe());
@@ -246,7 +278,7 @@ impl Executor<'_> {
 // ---------------------------------------------------------------------------
 
 /// The credentials the self-test sets after the reset (spec 0032 G6).
-const PIN: &str = "654321";
+pub(crate) const PIN: &str = "654321";
 const PUK: &str = "87654321";
 const FACTORY_PIN: &str = "123456";
 const FACTORY_PUK: &str = "12345678";
@@ -254,13 +286,14 @@ const FACTORY_PUK: &str = "12345678";
 const OBJECT_COUNT: u8 = 20;
 /// Above a library's 90 s bound on the turn (spec 0066 S3.11): a child may
 /// wait for another program's device call before its own.
-const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     let serial = ctx.serial().to_owned();
     let version = ctx.firmware().to_owned();
     let family = ctx.family();
     let quiet = ctx.quiet;
+    super::self_test_jobs::check_args(args)?;
     let say = |line: &str| {
         if !quiet {
             eprintln!("{line}");
@@ -313,6 +346,7 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
         serial: serial.clone(),
         piv,
         fixture: yb_core::fixture_path(),
+        trace: None,
     };
     // NVM measurements need a real YubiKey's memory.
     let measure_nvm = executor.fixture.is_none();
@@ -378,18 +412,30 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
     // Run operations.  The generator's capacity is the store's object count:
     // beyond it, stores are refused as full, and checked (G4).
     let capacity = Store::from_device(reader, piv)?.object_count as usize;
+    let run_start = Instant::now();
+    let mut stats = Stats::default();
+    let mut completed = 0usize;
+    let mut summary = Vec::new();
+    if args.jobs > 1 {
+        say(&format!(
+            "Running {} operations in {} streams at once (seed={})...",
+            args.count, args.jobs, args.seed
+        ));
+        let outcome = super::self_test_jobs::run(ctx, &executor, args, capacity)?;
+        completed = outcome.stats.total();
+        stats = outcome.stats;
+        summary = outcome.summary;
+    }
     let mut toy = ToyFilesystem::new();
     let mut gen = OperationGenerator::new(args.seed, capacity);
-    let ops = gen.generate(args.count, 0.5);
-
-    let mut stats = Stats::default();
-    let run_start = Instant::now();
-    let mut completed = 0usize;
-
-    say(&format!(
-        "Running {} operations (seed={})...",
-        args.count, args.seed
-    ));
+    let one_stream = if args.jobs > 1 { 0 } else { args.count };
+    let ops = gen.generate(one_stream, 0.5);
+    if one_stream > 0 {
+        say(&format!(
+            "Running {} operations (seed={})...",
+            args.count, args.seed
+        ));
+    }
     say("");
 
     for (i, op) in ops.iter().enumerate() {
@@ -496,7 +542,9 @@ pub fn run(ctx: &mut Context, args: &SelfTestArgs) -> Result<()> {
 
     // Report.
     eprintln!();
-    print_report(&stats, &serial, &version, args, completed, duration);
+    print_report(
+        &stats, &serial, &version, args, completed, duration, &summary,
+    );
 
     if !stats.all_passed() {
         std::process::exit(1);
@@ -666,6 +714,7 @@ fn print_report(
     args: &SelfTestArgs,
     completed: usize,
     duration: f64,
+    summary: &[String],
 ) {
     let bar = "═".repeat(70);
     eprintln!("{bar}");
@@ -675,6 +724,9 @@ fn print_report(
     eprintln!("Device:   serial={serial}  version={version}");
     eprintln!("Seed:     {}", args.seed);
     eprintln!("Count:    {} requested, {completed} completed", args.count);
+    if args.jobs > 1 {
+        eprintln!("Streams:  {}", args.jobs);
+    }
     eprintln!("Duration: {duration:.1}s");
     eprintln!();
     eprintln!("Results:");
@@ -700,6 +752,9 @@ fn print_report(
         stats.passed(),
         stats.total() - stats.passed()
     );
+    for line in summary {
+        eprintln!("  {line}");
+    }
     eprintln!();
     if stats.all_passed() {
         eprintln!("Result: ALL TESTS PASSED");

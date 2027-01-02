@@ -17,6 +17,10 @@ All notable changes to yb are recorded here.  The format follows
 - **yubiblob has a Rust API** (spec 0066): `Session`, `devices`, `Pin`,
   `Secret`, `CancelToken`, `TouchObserver` and the rest, for Rust
   applications, on the same rules as the C library.
+- **`yb self-test --jobs N`** (spec 0066; builds with the `self-test`
+  feature): N streams of operations at once on one store, with an admin
+  command that must be refused meanwhile, and a check of the trace of
+  every process that they took turns.
 
 ### Changed
 
@@ -47,6 +51,11 @@ All notable changes to yb are recorded here.  The format follows
   wrapper (the `pcsc` crate's, by Ran Benita) is carried in yb-core as
   `yb_core::pcsc`.
 - libyubiblob's `yubiblob.pc` no longer names libfido2 or libpcsclite.
+
+### Fixed
+
+- `yb store` exits with status 3, not 1, when another program fills the
+  store between yb's own check and its write.
 
 ## [0.9.0] — 2026-12-23
 

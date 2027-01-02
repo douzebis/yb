@@ -26,3 +26,5 @@ pub mod wizard;
 
 #[cfg(feature = "self-test")]
 pub mod self_test;
+#[cfg(feature = "self-test")]
+mod self_test_jobs;

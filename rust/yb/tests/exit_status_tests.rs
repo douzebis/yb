@@ -219,3 +219,14 @@ fn no_store_says_run_format() {
         assert!(!stderr.contains("unexpected"), "{args:?}: {stderr}");
     }
 }
+
+/// A store that another program filled between yb's own check and its
+/// write is a full store too (found by `yb self-test --jobs`).
+#[test]
+fn a_store_filled_meanwhile_is_status_3() {
+    use yb_core::session::{Kind, Refused};
+    let refused = anyhow::Error::from(Refused::new(Kind::StoreFull, "not enough room"));
+    assert_eq!(yb::cli::util::exit_status(&refused), 3);
+    let wrapped = refused.context("storing blob");
+    assert_eq!(yb::cli::util::exit_status(&wrapped), 3);
+}

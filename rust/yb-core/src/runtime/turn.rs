@@ -133,7 +133,8 @@ pub(crate) struct Ticket {
 
 struct Held {
     depth: usize,
-    /// The turn's file (`None`: held through the test hook).
+    /// The turn's file (`None`: held through the test hook, or switched
+    /// off by a test).
     lock: Option<imp::Locked>,
     abandoned: Option<AbandonedTouch>,
 }
@@ -310,6 +311,7 @@ impl Ticket {
                 hook.turn_lock(wait, cancel)?;
                 (None, None)
             }
+            None if super::turn_switched_off() => (None, None),
             None => {
                 let start = Instant::now();
                 let (lock, abandoned) = crate::piv::lock::waiting(|| acquire(wait, cancel, start))?;

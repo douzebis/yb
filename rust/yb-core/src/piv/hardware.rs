@@ -164,7 +164,9 @@ impl HardwarePiv {
                 Some(lock_up) => {
                     // The simulated token's state changes under its card
                     // lock, so that a shared fixture saves it.
-                    let _hold = self.virtual_card.connection();
+                    let Ok(_hold) = self.virtual_card.connection() else {
+                        return Vec::new();
+                    };
                     super::recovery::check_all(&super::recovery::sim::SimOps::new(Arc::clone(
                         lock_up,
                     )))
@@ -195,7 +197,7 @@ impl HardwarePiv {
                     Arc::clone(state),
                     Arc::clone(&self.virtual_log),
                     Arc::clone(&self.virtual_card),
-                )))
+                )?))
             }
             Some(_) => Err(CardError::Pcsc {
                 op: PcscOp::Connect,

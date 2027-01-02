@@ -151,30 +151,42 @@ impl SimulatedLock {
 
     /// The lock for a sequence of commands, held until the returned guard
     /// is dropped.
-    pub(crate) fn exclusive(&self) -> CardLock<'static> {
+    pub(crate) fn exclusive(&self) -> Result<CardLock<'static>> {
+        let turn = fixture_door()?;
         let scheduler = self.scheduler();
         scheduler.lock();
         scheduler.sequence();
-        CardLock::new(move || scheduler.unlock())
+        Ok(CardLock::new(move || {
+            scheduler.unlock();
+            drop(turn);
+        }))
     }
 
     /// A connection's hold on the lock, as a real connection holds PC/SC's
     /// transaction while open (the virtual eToken): a sequence, released
     /// when dropped.
-    pub(crate) fn connection(&self) -> HeldConnection {
+    pub(crate) fn connection(&self) -> Result<HeldConnection> {
+        let turn = fixture_door()?;
         let scheduler = self.scheduler();
         scheduler.lock();
         scheduler.sequence();
-        HeldConnection { scheduler }
+        Ok(HeldConnection {
+            scheduler,
+            _turn: turn,
+        })
     }
 
     /// One command: the lock for its duration, and the scheduler's turn.
     pub(crate) fn command(&self) -> Result<CardLock<'static>> {
+        let turn = fixture_door()?;
         let scheduler = self.scheduler();
         scheduler.lock();
         let lock = CardLock::new({
             let scheduler = scheduler.clone();
-            move || scheduler.unlock()
+            move || {
+                scheduler.unlock();
+                drop(turn);
+            }
         });
         scheduler.command()?;
         crate::trace::event(crate::trace::Event::PivExchange);
@@ -187,6 +199,16 @@ impl SimulatedLock {
 /// connection (a `CardTransport`) can keep it.
 pub(crate) struct HeldConnection {
     scheduler: Arc<dyn CardScheduler>,
+    /// Released after the lock, when this is dropped.
+    _turn: Option<crate::runtime::turn::Ticket>,
+}
+
+/// The turn at a simulated device's door, as at a real one's (spec 0066
+/// S3.9.2 rule 1), when a test asks for the locks.
+fn fixture_door() -> Result<Option<crate::runtime::turn::Ticket>> {
+    crate::runtime::fixture_locks()
+        .then(crate::runtime::turn::door)
+        .transpose()
 }
 
 impl Drop for HeldConnection {

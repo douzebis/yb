@@ -58,3 +58,9 @@ version = "4.0.0"
 [package.metadata.capi.pkg_config]
 name        = "yubiblob"
 description = "A blob store on a YubiKey"
+
+# A stream of `yb self-test --jobs` (spec 0066 S3.13.3), built by
+# scripts/check-self-test-jobs.
+[[example]]
+name = "stream"
+path = "tests/clients/stream.rs"

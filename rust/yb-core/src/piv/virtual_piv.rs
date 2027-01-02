@@ -498,7 +498,7 @@ impl Default for VirtualPiv {
 
 impl PivBackend for VirtualPiv {
     fn exclusive(&self, reader: &str) -> Result<CardLock<'_>> {
-        let lock = self.card.exclusive();
+        let lock = self.card.exclusive()?;
         check_reader(&self.state.lock().unwrap(), reader)?;
         Ok(lock)
     }

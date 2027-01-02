@@ -60,7 +60,7 @@ impl PivBackend for EmulatedPiv {
         if reader != self.reader {
             bail!("emulated: unknown reader '{reader}'");
         }
-        Ok(self.card.exclusive())
+        self.card.exclusive()
     }
 
     fn list_readers(&self) -> Result<Vec<String>> {

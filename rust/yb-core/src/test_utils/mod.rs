@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Test primitives: `ToyFilesystem` and `OperationGenerator`; the seeded
-//! scheduler and the oracle of the concurrency tests ([`fuzz`]).
+//! scheduler and the oracle of the concurrency tests ([`fuzz`]); the checker
+//! of event traces ([`check_trace`]).
 //!
 //! Available under `#[cfg(any(test, feature = "test-utils"))]` and also
 //! re-exported from the crate root when the `test-utils` feature is enabled,
@@ -14,6 +15,8 @@ use std::collections::{HashMap, HashSet};
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 
 pub mod fuzz;
+mod trace_check;
+pub use trace_check::{check_trace, TraceSummary};
 
 // ---------------------------------------------------------------------------
 // ToyFilesystem

@@ -54,4 +54,22 @@ pub const FIXTURE_LOCKS_ENV: &str = "YB_FIXTURE_LOCKS";
 pub fn real_locks() -> bool {
     crate::piv::fixture_path().is_none() || std::env::var_os(FIXTURE_LOCKS_ENV).is_some()
 }
+
+/// Whether this process is on a simulated device and a test asks it for
+/// the locks: the device's commands then take the turn, as a real
+/// device's connections do (spec 0066 S3.13.3).
+pub(crate) fn fixture_locks() -> bool {
+    crate::piv::fixture_path().is_some() && std::env::var_os(FIXTURE_LOCKS_ENV).is_some()
+}
+
+/// The variable by which a test build's processes on a simulated device
+/// say that they take the turn without taking it: the negative run of
+/// `yb self-test --jobs`, in which the trace checker must find a violation
+/// (spec 0066 S3.13.3).  Ignored without the `test-fixture` feature.
+pub const FIXTURE_NO_TURN_ENV: &str = "YB_FIXTURE_NO_TURN";
+
+pub(crate) fn turn_switched_off() -> bool {
+    fixture_locks() && std::env::var_os(FIXTURE_NO_TURN_ENV).is_some()
+}
+
 pub use use_lock::{InUse, Use};

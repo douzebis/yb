@@ -21,7 +21,7 @@ use yb_core::session::{
 pub enum ExitStatus {
     /// A blob name or pattern matched nothing (`fetch`, `rm` without `-f`).
     NotFound = 2,
-    /// The store has no room; checked before writing (`store`).
+    /// The store has no room for the blob; it was not written (`store`).
     StoreFull = 3,
     /// An integrity check failed on a post-quantum store (spec 0028):
     /// checksum, seal or management key; nothing was returned or written.
@@ -52,11 +52,15 @@ impl StatusError {
     }
 }
 
-/// The exit status for `err`: its [`StatusError`]'s, 4 for a failed
-/// integrity check of a post-quantum store, or 1.
+/// The exit status for `err`: its [`StatusError`]'s, 3 for a store that
+/// another program filled since yb's own check, 4 for a failed integrity
+/// check of a post-quantum store, or 1.
 pub fn exit_status(err: &anyhow::Error) -> i32 {
     if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<StatusError>()) {
         return e.status as i32;
+    }
+    if kind_of(err).0 == Kind::StoreFull {
+        return ExitStatus::StoreFull as i32;
     }
     // A touch request ended by a signal: 128 + the signal (spec 0063 S2).
     // No FIDO2 on Windows.
