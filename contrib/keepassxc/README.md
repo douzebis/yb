@@ -8,8 +8,8 @@ SPDX-License-Identifier: MIT
 
 [KeePassYB](https://github.com/douzebis/keepassyb) is KeePassXC with one
 addition: it keeps your password database **on a YubiKey**, instead of in
-a file.  Opening it needs the YubiKey and the master password, and no copy
-of the database is left on the computer's disk.  It is built on
+a file.  Opening it needs the YubiKey, and its PIN and a touch or the
+master password, as you choose; no copy of the database is left on the computer's disk.  It is built on
 [yb](https://github.com/douzebis/yb) (its C library, libyubiblob).  It is
 not affiliated with or endorsed by the KeePassXC Team.
 
@@ -37,7 +37,7 @@ ninja -C build
 ```
 
 The first `nix-shell` downloads and builds its dependencies (Qt, and
-libyubiblob and the `yb` command from yb's release): it takes a while
+libyubiblob and the `yb` command): it takes a while
 once.
 
 ### Without Nix
@@ -50,7 +50,7 @@ KeePassYB:
 
 ```shell
 cargo install cargo-c --locked
-git clone --branch v0.7.0 https://github.com/douzebis/yb
+git clone https://github.com/douzebis/yb
 (cd yb/rust && cargo cinstall -p yubiblob --release --prefix ~/.local --libdir lib)
 export PKG_CONFIG_PATH=~/.local/lib/pkgconfig:$PKG_CONFIG_PATH
 
@@ -62,11 +62,10 @@ ninja -C build
 
 ## 2. Set up the YubiKey for yb
 
-You need the `yb` command, version 0.7.0 or later: older versions don't
-take the YubiKey's lock, and could disturb KeePassYB's saves.
+You need the `yb` command.
 
 - **With Nix:** the `nix-shell` of step 1 already provides it (from the
-  same yb release as libyubiblob).  In that shell:
+  same yb as libyubiblob).  In that shell:
 
   ```shell
   yb format
@@ -92,9 +91,8 @@ unlocked by your PIN.  It
 does not touch other PIV slots (e.g. an SSH key in 9a), nor other FIDO2
 credentials, OTP or OATH.
 
-A legacy store, made by an earlier yb (or by yb on Windows, for now),
-still works, but is less secure: it used ECDH, public-key cryptography
-that a future quantum computer could break.
+KeePassYB doesn't use legacy stores, made by earlier versions of yb: see
+"Moving from a legacy store" in its `KEEPASSYB.md`.
 
 ## 3. Create a database on the YubiKey
 
@@ -105,14 +103,22 @@ KeePassXC without interfering):
 ./build/src/keepassyb
 ```
 
-**Database → New Database…**, then go through the wizard as usual (name,
-encryption settings, master password).  When it saves, KeePassYB asks
-where: choose **On the YubiKey…**, accept or change the proposed name
-(`.kdbx` is added), and enter the YubiKey's FIDO2 PIN.  The database now lives
-on the YubiKey; `yb ls -l` lists it.
+**Database → New Database…**, then go through the wizard.  It asks how the
+database will be unlocked:
+
+- **With YubiKey …** (the default): KeePassYB makes a key file, kept
+  encrypted on the YubiKey, that replaces the master password.  Save the
+  recovery copy it offers: without one, losing or resetting the YubiKey
+  loses the database.
+- **With a master password:** as in KeePassXC.  When it saves, KeePassYB
+  asks where: choose the YubiKey.
+
+Enter the YubiKey's FIDO2 PIN and touch it when asked.  The database now
+lives on the YubiKey; `yb ls -l` lists it.
 
 To put an existing database on the YubiKey instead, open it, then
-**Database → Save As… → On the YubiKey…**.  Save As leaves the original
+**Database → Save As…**, and choose the
+YubiKey.  Save As leaves the original
 file where it was: keep it as a backup, or delete it.
 
 To save room, a database first saved to the YubiKey keeps no history of
@@ -123,19 +129,19 @@ copy of the database while it writes, so a database of up to about 20 KB
 is comfortable.
 
 From the command line, `./build/src/cli/keepassyb-cli db-create -p
-yubikey:/Test.kdbx` does the same (master password twice, then the PIN;
-it replaces a database of the same name without asking).
+yb:yubikey/<serial>/Test.kdbx` makes one with a master password (typed
+twice, then the PIN; it replaces a database of the same name without asking).
 
 ## 4. Use it
 
 - **Database → Open Database…** (or the button on the welcome screen):
   with the YubiKey connected, a list offers "A file…", then the databases
-  on the YubiKey, e.g. `Test.kdbx (on the YubiKey)`.  Pick one and enter
-  the master password: opening needs no PIN.  With several YubiKeys
-  connected, choose one by its serial number.
+  on it, e.g. `Test.kdbx on YubiKey 12345678`.  One that the YubiKey
+  unlocks asks for the FIDO2 PIN and a touch; its saves then need neither
+  until it is locked.  One with a master password opens without the PIN.
 - **Saving is automatic,** a quarter of a second after a change, and at
-  once when you lock or close the database, or quit.  The PIN is asked at
-  the first save, and kept until the database is locked.  Writing to the
+  once when you lock or close the database, or quit.  The PIN is asked when
+  it is needed, and kept until the database is locked.  Writing to the
   YubiKey takes a few seconds; a dialog says so, and says when to touch
   the YubiKey.  Pulling it out during a save loses nothing: the previous
   version stays.
@@ -151,17 +157,12 @@ it replaces a database of the same name without asking).
 To check: add an entry, quit KeePassYB, start it again and reopen
 `Test.kdbx` from the YubiKey: the entry is there.
 
-On a store (not a legacy one), KeePassYB can also keep the master password on
-the YubiKey ("Remember the master password on this YubiKey" in the
-unlock dialog), so that the database opens with the FIDO2 PIN and a touch
-instead (a trade-off: the master password then no longer adds a separate
-factor).
-
 ## Good to know
 
 - To get your database back as a file at any time:
-  `yb fetch -o ~/Test-copy.kdbx Test.kdbx` (it stays encrypted by its
-  master password, as any KeePassXC database).
+  `yb fetch -o ~/Test-copy.kdbx Test.kdbx` (it stays encrypted, as
+  any KeePassXC database; one that the YubiKey unlocks needs its recovery
+  copy to open).
 - `QT_LOGGING_RULES="keepassyb.yubikey=true" ./build/src/keepassyb` logs
   each YubiKey operation and its duration (no PIN, password or content).
 - What KeePassYB changes in KeePassXC:

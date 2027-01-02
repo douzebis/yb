@@ -1991,7 +1991,10 @@ Each is a chosen behavior, defined above; none is left open.
       before the release (moved up on 2027-01-01);
    8. KeePassYB to ABI 4, without legacy stores (decided 2027-01-01): it
       refuses a key that has one, and says how to get its vaults out
-      (`yb fetch`).  The library and yb keep reading and writing them;
+      (`yb fetch`).  The library and yb keep reading and writing them.
+      (Done 2027-01-02, in one keepassyb commit.  Tried on the simulated
+      key: open, save, cancel, a wrong PIN, a legacy store; on YubiKey
+      23028855, a read.  CI not run yet);
    9. `yb self-test --jobs N` and the end-to-end runs (S3.13.3).
 
 **Before the release, found by RustPass's fork (2027-01-01):**

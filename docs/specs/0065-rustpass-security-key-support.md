@@ -389,8 +389,8 @@ Laurent's `main`, and published on the branch `rustpassyb` of the fork
 by hand: on YubiKey 23028855, open, save, save again without a touch,
 cancel, and create a vault with a key file on the key (the PIN once, one
 touch, no recovery copy); on eToken 605NBN60, a vault of KeePassYB's
-opened with its key file, the PIN and one touch, nothing written.  Left:
-the document (B12); a trial of the recovery copy's file dialog; a build
+opened with its key file, the PIN and one touch, nothing written.  The
+document (B12) is written, for the user to review.  Left: a trial of the recovery copy's file dialog; a build
 and a trial on macOS; a save on an eToken.  Later: B3's way around a
 locked key for a KDBX 3.1 vault, and changing how a vault on a key is
 unlocked.

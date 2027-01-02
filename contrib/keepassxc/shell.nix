@@ -4,15 +4,16 @@
 
 # Build environment for KeePassYB, a KeePassXC with databases stored on a
 # YubiKey (https://github.com/douzebis/keepassyb, branch keepassyb), with
-# libyubiblob and the yb command from yb's v0.7.0 release.
+# libyubiblob and the yb command from a yb commit with the C ABI 4 (until
+# yb's v0.10.0 release).
 #
 # Everything comes from the nixpkgs that yb pins, so it works whatever the
 # host's channel, and libyubiblob and KeePassXC share their libraries.
 # To build against a local yb checkout instead: nix-shell --arg yb ../yb
 {
   yb ? builtins.fetchTarball {
-    url = "https://github.com/douzebis/yb/archive/refs/tags/v0.7.0.tar.gz";
-    sha256 = "0xpxnk9n6wzjh2ia4y3ca94a7zmp8rds08q2s2h92dgl4zlrhp9k";
+    url = "https://github.com/douzebis/yb/archive/f1a7229a60e1b7d325d79946172c69d8d5cae328.tar.gz";
+    sha256 = "1iq61xa2gd9s7q1ax37fh3a71w3bn3lkjslhd0xsx8y3gfhyql8k";
   },
   pkgs ? (import yb { }).nixpkgs,
 }:
